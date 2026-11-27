@@ -29,7 +29,7 @@ All mechanics below are empirically verified against live `PoE1/Data/` (`PoB 2.6
 
 | Concept | PoE1 3.30 (CORRECT HERE) | PoE2 (DO NOT APPLY!) |
 |---|---|---|
-| **Sockets & Supports** | Sockets/links live on **gear** (up to 6L); **duplicate support gems ARE legal** across different skill groups; gems level 1–20 / Exceptional 1–3 (corrupt 4); Awakened Empower/Enhance/Enlighten 1–4 (corrupt 5). | Skill-gem sockets; 1-copy-per-character support limit; Tier I/II/III. |
+| **Sockets & Supports** | Sockets/links live on **gear** (up to 6L); **duplicate support gems ARE legal** across different skill groups; gems level 1–20 / Exceptional 1–3 (corrupt 4); Awakened Empower/Enhance/Enlighten 1–4 (corrupt 5). | Skill-gem sockets; Tier I/II/III supports; only **Lineage** supports are limited per character (1 copy by default, raisable by modifiers) — ordinary supports may repeat across skills. |
 | **Damage Conversion** | Fixed one-way chain `Phys -> Lightning -> Cold -> Fire -> Chaos`; scales with **BOTH** source AND target `% inc` / `% more`. | 2-step conversion scaling ONLY with final damage type. |
 | **`Eldritch Battery` (`异能魔力`)** | Spend ES before Mana; ES protects Mana instead of Life; 50% less ES Recharge Rate. | Converts all ES into Maximum Mana. |
 | **`Chaos Inoculation` (`异灵之体`)** | Maximum Life = 1, Immune to Chaos (incl. Poison). Physical Bleed still affects character unless Bleed-immune; non-CI Chaos bypasses ES. | Chaos + Bleed immune; non-CI Chaos hits remove 2x ES. |

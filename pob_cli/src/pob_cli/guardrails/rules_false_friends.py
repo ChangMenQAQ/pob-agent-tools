@@ -34,10 +34,13 @@ SAME_NAME_FALSE_FRIENDS_POE1: tuple[FalseFriendRule, ...] = (
         summary=(
             "In PoE1, skill sockets/links live on **gear** (up to 6-link), support gems level 1-20 "
             "(Exceptional Supports Lv1-3 / corrupt 4; only Awakened Empower/Enhance/Enlighten remain at Lv1-4 / corrupt 5 since 3.28), "
-            "and **duplicate support gems ARE completely legal across different skill groups** (do NOT apply PoE2's 1-per-character limit)!"
+            "and **duplicate support gems ARE completely legal across different skill groups** (do NOT apply PoE2's Lineage-support limit)!"
         ),
         poe1_behavior="Gear holds linked sockets (up to 6L); multiple skill groups can each socket their own copy of the same support gem.",
-        poe2_behavior="Skill gems hold their own support sockets and enforce a 1-copy-per-character support limit.",
+        poe2_behavior=(
+            "Skill gems hold their own support sockets; only Lineage supports are limited per character "
+            "(1 copy by default, raisable by modifiers), ordinary supports may repeat across skills."
+        ),
     ),
     FalseFriendRule(
         rule_id="FF_POE1_DAMAGE_CONVERSION_CHAIN",
