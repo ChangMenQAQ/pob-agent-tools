@@ -2,8 +2,131 @@
 
 from __future__ import annotations
 
+import errno
+import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+
+_ERROR_ACCESS_DENIED = 5
+RUNTIME_DIR_PERMISSION_MARKER = "POB_RUNTIME_DIR"
+
+
+class RuntimeDirPermissionError(PermissionError):
+    """PermissionError carrying actionable `POB_RUNTIME_DIR` escape guidance while preserving OSError fields."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        original: OSError | None = None,
+        target_path: Path | str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.target_path = str(target_path) if target_path is not None else None
+        if original is not None:
+            self.errno = original.errno
+            self.strerror = original.strerror
+            self.filename = original.filename
+            self.filename2 = original.filename2
+            if hasattr(original, "winerror"):
+                self.winerror = original.winerror
+
+    def __str__(self) -> str:
+        return self.message
+
+
+def is_permission_error(exc: BaseException) -> bool:
+    """True when `exc` is PermissionError or an OSError with EACCES / WinError 5."""
+    if isinstance(exc, PermissionError):
+        return True
+    if isinstance(exc, OSError):
+        if exc.errno == errno.EACCES:
+            return True
+        if getattr(exc, "winerror", None) == _ERROR_ACCESS_DENIED:
+            return True
+    return False
+
+
+def has_runtime_dir_permission_hint(text: str) -> bool:
+    """True when `text` already includes the `POB_RUNTIME_DIR` escape guidance."""
+    return RUNTIME_DIR_PERMISSION_MARKER in text and (
+        "$env:POB_RUNTIME_DIR" in text or "POB_RUNTIME_DIR=" in text
+    )
+
+
+def format_runtime_dir_permission_hint(
+    target_path: Path | str | None = None,
+    *,
+    env_runtime_dir: str | None = None,
+) -> str:
+    """Format concise, actionable guidance to redirect `POB_RUNTIME_DIR` when writes are blocked."""
+    cur_env = os.environ.get("POB_RUNTIME_DIR", "").strip() if env_runtime_dir is None else env_runtime_dir.strip()
+    path_note = f"（目标路径: {target_path}）" if target_path else ""
+    if cur_env:
+        lead = (
+            f"提示：当前环境变量 `POB_RUNTIME_DIR`（{cur_env}）指向的路径不可写{path_note}，"
+            "可能是安全软件（杀软/受控文件夹访问）、客户端沙箱或目录权限拦截了写入。"
+            "请将 `POB_RUNTIME_DIR` 改指到其他用户可写目录后重试："
+        )
+    else:
+        lead = (
+            f"提示：默认运行时目录写入被拒绝{path_note}，"
+            "可能是安全软件（杀软/受控文件夹访问）或客户端沙箱拦截了默认目录写入。"
+            "可将 `POB_RUNTIME_DIR` 指向用户可写的工作区子目录后重试："
+        )
+    return (
+        f"{lead}\n"
+        '  PowerShell: $env:POB_RUNTIME_DIR = "./.pob-runtime"; pob bootstrap\n'
+        '  POSIX:      POB_RUNTIME_DIR="./.pob-runtime" pob bootstrap'
+    )
+
+
+def append_runtime_dir_permission_hint(
+    message: str,
+    exc: BaseException | None = None,
+    *,
+    target_path: Path | str | None = None,
+    env_runtime_dir: str | None = None,
+) -> str:
+    """Idempotently append `POB_RUNTIME_DIR` escape guidance onto `message` for permission errors."""
+    if exc is not None and not is_permission_error(exc):
+        return message
+    if has_runtime_dir_permission_hint(message):
+        return message
+    eff_target = target_path
+    if eff_target is None and exc is not None:
+        eff_target = (
+            getattr(exc, "target_path", None)
+            or getattr(exc, "filename", None)
+            or getattr(exc, "filename2", None)
+        )
+    hint = format_runtime_dir_permission_hint(eff_target, env_runtime_dir=env_runtime_dir)
+    base = message.rstrip()
+    return f"{base}\n{hint}" if base else hint
+
+
+def enrich_permission_error(
+    exc: OSError,
+    *,
+    target_path: Path | str | None = None,
+    env_runtime_dir: str | None = None,
+) -> OSError:
+    """Wrap a permission OSError in `RuntimeDirPermissionError` with idempotent `POB_RUNTIME_DIR` guidance."""
+    if not is_permission_error(exc):
+        return exc
+    if isinstance(exc, RuntimeDirPermissionError):
+        return exc
+    raw = str(exc).strip() or type(exc).__name__
+    eff_target = target_path or getattr(exc, "filename", None) or getattr(exc, "filename2", None)
+    msg = append_runtime_dir_permission_hint(
+        raw,
+        exc,
+        target_path=eff_target,
+        env_runtime_dir=env_runtime_dir,
+    )
+    return RuntimeDirPermissionError(msg, original=exc, target_path=eff_target)
 
 
 class DaemonRequestError(RuntimeError):

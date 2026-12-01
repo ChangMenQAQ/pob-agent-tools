@@ -14,11 +14,18 @@ import pytest
 from click.testing import CliRunner
 from engine_paths import find_runnable_engine
 
+from pob_cli.analyzer.prune_loss import (
+    branch_has_stats,
+    collapse_variants,
+    evaluate_loss_guardrails,
+    has_measurable_change,
+    sort_key_for_branch,
+)
 from pob_cli.analyzer.threshold_probes import (
     compute_mre_needed_for_aura,
     compute_threshold_probes,
 )
-from pob_cli.analyzer.tree_prune import evaluate_prune_guardrails, prune_tree
+from pob_cli.analyzer.tree_prune import _net_regen, evaluate_prune_guardrails, prune_tree
 from pob_cli.bridge_client import BridgeWorker
 from pob_cli.cli import main
 from pob_cli.formatters.diagnose_md import format_diagnose_markdown
@@ -186,6 +193,170 @@ def test_prune_guardrails_detect_attr_resist_mana_and_trigger_breaks() -> None:
     assert cost_zero["safe"] is True
 
 
+def test_prune_guardrails_flag_negative_net_regen_and_agnostic_lock() -> None:
+    # Real Lv98 CWS Chieftain numbers: dropping Blood Magic (57279) leaves ManaUnreserved >= ManaCost,
+    # but The Agnostic's 20%/s mana sacrifice turns NetManaRegen negative, so the pool empties.
+    base = {"Mana": 0, "ManaUnreserved": 0, "ManaCost": 0, "NetManaRegen": 0, "NetLifeRegen": 2722, "LifeUnreserved": 3491}
+    blood_magic_off = {
+        **base,
+        "Mana": 812,
+        "ManaUnreserved": 144,
+        "ManaCost": 47,
+        "NetManaRegen": -148,
+        "NetLifeRegen": 2747,
+        "LifeUnreserved": 6285,
+    }
+    res = evaluate_prune_guardrails(base, blood_magic_off, removed_ids={57279})
+    assert res["safe"] is False
+    assert any("NetManaRegen -148/s<0 with ManaCost 47" in v for v in res["violations"])
+    assert res["details"]["netManaRegen"] == {"before": 0, "after": -148, "cost": 47}
+
+    # A negative net regen with no cost to pay stays safe (e.g. pure degen into an unused pool).
+    no_cost = evaluate_prune_guardrails(base, {**blood_magic_off, "ManaCost": 0}, removed_ids={57279})
+    assert no_cost["safe"] is True
+    # Already-negative regen before the prune is not blamed on this branch.
+    pre_negative = evaluate_prune_guardrails({**base, "NetManaRegen": -20}, blood_magic_off, removed_ids={57279})
+    assert not any("NetManaRegen" in v for v in pre_negative["violations"])
+    # Missing stats (older kernels) never raise a false alarm.
+    legacy = evaluate_prune_guardrails({"ManaUnreserved": 0}, {"ManaUnreserved": 144, "ManaCost": 47})
+    assert legacy["safe"] is True
+
+    # The Agnostic (19732) is locked only when the build runs a CWS / Valyrium loop.
+    agnostic_off = {**base, "EnergyShield": 196}
+    locked = evaluate_prune_guardrails(base, agnostic_off, removed_ids={19732}, agnostic_locked=True)
+    assert locked["safe"] is False
+    assert "The Agnostic ES=0 lock (CWS)" in locked["violations"]
+    assert "BUILD-BRICK RISK" in locked["details"]["buildLock"]["caution"]
+    assert evaluate_prune_guardrails(base, agnostic_off, removed_ids={19732})["safe"] is True
+    assert evaluate_prune_guardrails(base, agnostic_off, removed_ids={57279}, agnostic_locked=True)["safe"] is True
+
+
+def test_prune_guardrails_fall_back_to_regen_recovery_without_self_dot() -> None:
+    # Without self damage over time PoB never sets Net*Regen (CalcDefence: TotalBuildDegen == 0),
+    # so the same Blood Magic drop must be caught from *RegenRecovery alone.
+    base = {"ManaUnreserved": 0, "ManaCost": 0, "ManaRegenRecovery": 0, "LifeRegenRecovery": 300}
+    cand = {**base, "ManaUnreserved": 144, "ManaCost": 47, "ManaRegenRecovery": -148, "LifeRegenRecovery": 320}
+    res = evaluate_prune_guardrails(base, cand, removed_ids={57279})
+    assert res["safe"] is False
+    assert any("NetManaRegen -148/s<0 with ManaCost 47" in v for v in res["violations"])
+    # Net*Regen wins over the fallback when PoB provides it (it also subtracts self DoT).
+    with_dot = evaluate_prune_guardrails(
+        {**base, "NetManaRegen": 5}, {**cand, "NetManaRegen": 2, "ManaRegenRecovery": -148}, removed_ids={57279}
+    )
+    assert not any("NetManaRegen" in v for v in with_dot["violations"])
+
+
+def test_prune_guardrails_flag_life_drain_without_life_cost() -> None:
+    # Righteous Fire style: regen out-paces the self burn until a regen branch is pruned; no skill costs life.
+    base = {"LifeCost": 0, "NetLifeRegen": 120.0, "LifeUnreserved": 5000}
+    rf_drain = {**base, "NetLifeRegen": -80.0}
+    res = evaluate_prune_guardrails(base, rf_drain, removed_ids={1234})
+    assert res["safe"] is False
+    assert "NetLifeRegen -80/s<0 (life drains)" in res["violations"]
+    assert res["details"]["netLifeRegen"] == {"before": 120.0, "after": -80.0}
+    # Builds that already drain before the prune (pure RF with flask sustain) are not blamed on the branch.
+    assert evaluate_prune_guardrails({**base, "NetLifeRegen": -50.0}, rf_drain, removed_ids={1234})["safe"] is True
+    # Fallback path: no self DoT, but a life-degen keystone pushes LifeRegenRecovery negative.
+    assert (
+        evaluate_prune_guardrails({"LifeRegenRecovery": 40.0}, {"LifeRegenRecovery": -10.0}, removed_ids={1})["safe"]
+        is False
+    )
+
+    # Energy Shield follows the life rule (CI / Eldritch Battery pools drain too), via Net or the fallback.
+    es = evaluate_prune_guardrails({"NetEnergyShieldRegen": 30.0}, {"NetEnergyShieldRegen": -12.0}, removed_ids={1})
+    assert "NetEnergyShieldRegen -12/s<0 (energy shield drains)" in es["violations"]
+    assert (
+        evaluate_prune_guardrails({"EnergyShieldRegenRecovery": 0.0}, {"EnergyShieldRegenRecovery": -5.0}, removed_ids={1})[
+            "safe"
+        ]
+        is False
+    )
+
+
+def test_prune_tree_survives_list_skills_failure() -> None:
+    # CWS-lock detection is optional: a failing `list_skills` must not fail the whole prune.
+    nodes_db = {
+        "1": {"id": 1, "type": "ClassStart", "name": "Marauder", "links": [2]},
+        "2": {"id": 2, "type": "Normal", "name": "Str", "stats": ["+10 to Strength"], "links": [1, 19732]},
+        "19732": {"id": 19732, "type": "Keystone", "name": "The Agnostic", "links": [2]},
+    }
+
+    class _FailingSkillsWorker:
+        def __init__(self) -> None:
+            self.lock = threading.RLock()
+
+        def get_cached_tree_data(self, _ver: Any = None) -> dict[str, Any]:
+            return {"nodes": nodes_db}
+
+        def call(self, method: str, params: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+            if method == "get_tree_state":
+                return {"treeVersion": "3_30", "allocatedNodes": [1, 2, 19732], "dynamicNodes": [], "overrides": {}, "sockets": []}
+            if method == "list_items":
+                return {"slots": [], "items": []}
+            if method == "list_skills":
+                raise RuntimeError("list_skills unavailable")
+            base = {"CombinedDPS": 1000.0, "TotalEHP": 10000.0}
+            results = [{"key": c["key"], "mode": "remove", "outputStats": base} for c in params["candidates"]]
+            return {"useFullDPS": False, "baseStats": base, "results": results, "elapsedMs": 1.0}
+
+    res = prune_tree(_FailingSkillsWorker(), top=10, max_branch_pts=3, include_unsafe=True)  # type: ignore[arg-type]
+    assert res["evaluatedCount"] > 0
+    # No gem evidence -> no CWS lock, so The Agnostic is judged on stats alone: no stat moved, so it is
+    # unverified (PoB shows no change), not unsafe.
+    assert any(19732 in c["nodeIds"] for c in res["unverifiedBranches"])
+    assert not any(19732 in c["nodeIds"] for c in res["unsafeBranches"])
+
+
+def test_has_agnostic_cws_loop_detects_equipped_gear_and_enabled_gems() -> None:
+    from pob_cli.analyzer.agnostic_lock import has_agnostic_cws_loop
+
+    cws_gems = {"groups": [{"enabled": True, "gems": [{"name": "Cast when Stunned", "enabled": True}]}]}
+    assert has_agnostic_cws_loop({}, cws_gems) is True
+    assert has_agnostic_cws_loop({}, {"groups": [{"enabled": False, "gems": cws_gems["groups"][0]["gems"]}]}) is False
+    assert has_agnostic_cws_loop({}, {"groups": [{"enabled": True, "gems": [{"nameZh": "晕眩时施放(辅)", "enabled": True}]}]}) is True
+    equipped = {"slots": [{"selItemId": 7}], "items": [{"id": 7, "title": "Valyrium Moonstone Ring"}]}
+    assert has_agnostic_cws_loop(equipped, {}) is True
+    unequipped = {"slots": [{"selItemId": 8}], "items": [{"id": 7, "title": "Valyrium"}, {"id": 8, "title": "Rare Ring"}]}
+    assert has_agnostic_cws_loop(unequipped, {}) is False
+
+
+def test_prune_tree_marks_agnostic_unsafe_for_cws_builds() -> None:
+    nodes_db = {
+        "1": {"id": 1, "type": "ClassStart", "name": "Marauder", "links": [2]},
+        "2": {"id": 2, "type": "Normal", "name": "Str", "stats": ["+10 to Strength"], "links": [1, 19732]},
+        "19732": {"id": 19732, "type": "Keystone", "name": "The Agnostic", "links": [2]},
+    }
+
+    class _FakeCwsWorker:
+        def __init__(self) -> None:
+            self.lock = threading.RLock()
+
+        def get_cached_tree_data(self, _ver: Any = None) -> dict[str, Any]:
+            return {"nodes": nodes_db}
+
+        def call(self, method: str, params: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+            if method == "get_tree_state":
+                return {"treeVersion": "3_30", "allocatedNodes": [1, 2, 19732], "dynamicNodes": [], "overrides": {}, "sockets": []}
+            if method == "list_items":
+                return {"slots": [], "items": []}
+            if method == "list_skills":
+                return {"groups": [{"enabled": True, "gems": [{"name": "Cast when Stunned", "enabled": True}]}]}
+            if method == "eval_node_paths":
+                base = {"CombinedDPS": 1000.0, "TotalEHP": 10000.0}
+                results = [
+                    {"key": c["key"], "mode": "remove", "outputStats": {**base, "TotalEHP": 10300.0}}
+                    for c in params["candidates"]
+                ]
+                return {"useFullDPS": False, "baseStats": base, "results": results, "elapsedMs": 1.0}
+            return {}
+
+    res = prune_tree(_FakeCwsWorker(), top=10, max_branch_pts=3, include_unsafe=True)  # type: ignore[arg-type]
+    agnostic = [c for c in res["unsafeBranches"] if 19732 in c["nodeIds"]]
+    assert agnostic, res
+    assert "The Agnostic ES=0 lock (CWS)" in agnostic[0]["guardrails"]["violations"]
+    assert not any(19732 in c["nodeIds"] for c in res["safeBranches"])
+
+
 def test_prune_tree_sorts_net_gain_and_empty_socket_first_and_separates_unsafe() -> None:
     nodes_db = {
         "1": {"id": 1, "type": "ClassStart", "name": "Witch", "links": [2]},
@@ -249,6 +420,50 @@ def test_prune_tree_sorts_net_gain_and_empty_socket_first_and_separates_unsafe()
     md_unsafe = format_tree_prune_markdown(res, include_unsafe=True)
     assert "Unsafe Branches" in md_unsafe
     assert "[UNSAFE: Dex -12 deficit]" in md_unsafe
+
+
+def test_prune_tree_dynamic_candidate_cap_prioritizes_and_scales_with_top() -> None:
+    nodes_db: dict[str, Any] = {
+        "1": {"id": 1, "type": "ClassStart", "name": "Witch", "links": [2]},
+        "2": {"id": 2, "type": "Normal", "name": "Hub", "links": [1, 20, 30, 40]},
+        "20": {"id": 20, "type": "Socket", "name": "Empty Socket", "links": [2]},
+        "30": {"id": 30, "type": "Notable", "name": "Wheel Notable", "group": 300, "links": [2]},
+        "31": {"id": 31, "type": "Mastery", "name": "Caster Mastery", "group": 300, "links": []},
+        "40": {"id": 40, "type": "Normal", "name": "Twig1", "links": [2, 41]},
+        "41": {"id": 41, "type": "Normal", "name": "Twig2", "links": [40]},
+    }
+    alloc = [1, 2, 20, 30, 31, 40, 41]
+    for i in range(50):
+        nid = 500 + i
+        nodes_db[str(nid)] = {"id": nid, "type": "Normal", "name": f"Leaf{i}", "links": [2]}
+        nodes_db["2"]["links"].append(nid)
+        alloc.append(nid)
+
+    class _FakeCapPruneWorker:
+        def __init__(self) -> None:
+            self.lock = threading.RLock()
+            self.last_keys: list[str] = []
+
+        def get_cached_tree_data(self, _ver: Any = None) -> dict[str, Any]:
+            return {"nodes": nodes_db}
+
+        def call(self, method: str, params: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+            if method == "get_tree_state":
+                return {"treeVersion": "3_30", "allocatedNodes": alloc, "dynamicNodes": [], "overrides": {}, "sockets": [{"nodeId": 20, "expansion": False}]}
+            if method == "list_items":
+                return {"slots": [{"nodeId": 20, "socketIndex": 1, "selItemId": 0}], "items": []}
+            if method == "list_skills":
+                return {"groups": []}
+            base = {"CombinedDPS": 1000.0, "TotalEHP": 10000.0}
+            self.last_keys = [c["key"] for c in params["candidates"]]
+            return {"useFullDPS": False, "baseStats": base, "results": [{"key": c["key"], "mode": "remove", "outputStats": base} for c in params["candidates"]], "elapsedMs": 1.0}
+
+    w = _FakeCapPruneWorker()
+    res_def = prune_tree(w, top=15, max_branch_pts=5)  # type: ignore[arg-type]
+    assert res_def["totalFound"] > 50 and res_def["evaluatedCount"] == 36
+    assert {"rm:20", "rm:31", "rm:40,41", "rm:30,31"}.issubset(w.last_keys)
+    res_big = prune_tree(w, top=50, max_branch_pts=5)  # type: ignore[arg-type]
+    assert res_big["evaluatedCount"] == res_big["totalFound"]
 
 
 def test_threshold_probes_mre_coc_suppression_accuracy_and_speed() -> None:
@@ -378,6 +593,16 @@ def test_real_engine_tree_prune_latency_guardrails_and_threshold_probes() -> Non
         assert prune_res["safeBranches"][0]["dpsPctPerPt"] == pytest.approx(0.0, abs=1e-6)
         assert prune_res["safeBranches"][0]["deallocCommand"] == "pob tree change --deallocate 6230"
 
+        # No self damage over time: PoB omits Net*Regen, so the sustain guardrail must still get
+        # *RegenRecovery from the eval kernel for both the base and every candidate.
+        ev = w.call("eval_node_paths", {"candidates": [{"key": "k6230", "mode": "remove", "nodeIds": [6230]}]})
+        base_st = ev["baseStats"]
+        cand_st = ev["results"][0]["outputStats"]
+        assert "NetManaRegen" not in base_st and "NetLifeRegen" not in base_st
+        for st in (base_st, cand_st):
+            assert isinstance(st.get("ManaRegenRecovery"), (int, float)) and st["ManaRegenRecovery"] > 0
+            assert isinstance(st.get("LifeRegenRecovery"), (int, float))
+
         # Zero mutation residue check.
         ts_after = w.call("get_tree_state", {})
         assert ts_after["allocatedNodes"] == ts_before["allocatedNodes"]
@@ -390,6 +615,39 @@ def test_real_engine_tree_prune_latency_guardrails_and_threshold_probes() -> Non
         assert probe_ms < 20.0 * slack, f"threshold_probes exceeded 20ms budget: {probe_ms:.3f}ms"
         assert probes["manaReservation"]["maxMana"] > 0
         assert probes["attributes"]["Int"]["current"] > 0
+    finally:
+        w.stop()
+
+
+@pytest.mark.skipif(_ENGINE_DIR is None, reason="No runnable PoB engine found")
+def test_real_engine_eval_kernel_exports_net_regen_with_self_degen() -> None:
+    assert _ENGINE_DIR is not None
+    # Same Witch skeleton plus an enabled Righteous Fire: TotalBuildDegen ~= 0, so PoB sets Net*Regen,
+    # which must win over *RegenRecovery (it also subtracts the self burn).
+    alloc_nodes = "58833,55373,38048,55906,6230,15144,918,28221,24643,33545,18033,46092,51923,48778,37671,27415,32710,49605"
+    xml_build = f"""<?xml version="1.0" encoding="UTF-8"?>
+<PathOfBuilding>
+  <Build level="90" targetVersion="3_0" className="Witch" ascendClassName="Elementalist" mainSocketGroup="1" viewMode="SKILLS"/>
+  <Tree activeSpec="1"><Spec title="Default" treeVersion="3_30" classId="3" ascendClassId="2" nodes="{alloc_nodes}"/></Tree>
+  <Skills activeSkillSet="1"><SkillSet id="1">
+    <Skill mainActiveSkill="1" enabled="true" label="Main"><Gem nameSpec="Arc" level="20" quality="20" enabled="true"/></Skill>
+    <Skill enabled="true" label="RF"><Gem nameSpec="Righteous Fire" level="20" quality="0" enabled="true"/></Skill>
+  </SkillSet></Skills>
+  <Items activeItemSet="1"><ItemSet id="1"/></Items>
+  <Config activeConfigSet="1"><ConfigSet id="1"/></Config>
+</PathOfBuilding>"""
+
+    w = BridgeWorker(_ENGINE_DIR)
+    w.start()
+    try:
+        w.call("import_code", {"code": xml_to_share_code(xml_build), "mode": "replace"})
+        ev = w.call("eval_node_paths", {"candidates": [{"key": "k6230", "mode": "remove", "nodeIds": [6230]}]})
+        base_st = ev["baseStats"]
+        assert isinstance(base_st.get("NetLifeRegen"), (int, float))
+        assert isinstance(base_st.get("LifeRegenRecovery"), (int, float))
+        # The self burn makes the net value strictly lower than regen-minus-regen-side-degens.
+        assert base_st["NetLifeRegen"] < base_st["LifeRegenRecovery"]
+        assert _net_regen(base_st, "Life") == base_st["NetLifeRegen"]
     finally:
         w.stop()
 
@@ -467,3 +725,119 @@ def test_real_engine_mre_probe_ground_truth_with_sovereignty_and_auras() -> None
         )
     finally:
         w.stop()
+
+
+def test_prune_loss_guardrails_flag_dps_ehp_max_hit_and_regen_losses() -> None:
+    base = {
+        "CombinedDPS": 1_000_000.0,
+        "TotalEHP": 600_000.0,
+        "PhysicalMaximumHitTaken": 24_000.0,
+        "FireMaximumHitTaken": 68_000.0,
+        "LifeRegenRecovery": 2_722.0,
+    }
+    small = {**base, "CombinedDPS": 960_000.0, "TotalEHP": 575_000.0, "LifeRegenRecovery": 2_500.0}
+    assert evaluate_loss_guardrails(base, small) == ([], {})
+
+    dps_cut = evaluate_loss_guardrails(base, {**base, "CombinedDPS": 940_000.0})[0]
+    assert dps_cut == ["DPS -6.0% > 5%"]
+    ehp_cut = evaluate_loss_guardrails(base, {**base, "TotalEHP": 265_000.0})[0]
+    assert ehp_cut and ehp_cut[0].startswith("EHP -55.8%")
+    # Armour wheel: TotalEHP unchanged, physical max hit -6.1%.
+    armour_cut, details = evaluate_loss_guardrails(base, {**base, "PhysicalMaximumHitTaken": 22_539.0})
+    assert armour_cut == ["Physical MaxHit -6.1% > 5%"]
+    assert details["maxHitLoss"]["lossPct"] == {"Physical": 6.09}
+    # Holy Fire mastery: regen per uncapped fire res, -21.5% life regen with no EHP/DPS change.
+    regen_cut = evaluate_loss_guardrails(base, {**base, "LifeRegenRecovery": 2_138.0})[0]
+    assert regen_cut == ["LifeRegen -21.5% > 10%"]
+    # NetLifeRegen wins over LifeRegenRecovery when PoB sets it; limits are configurable.
+    assert evaluate_loss_guardrails(
+        {**base, "NetLifeRegen": 1000.0}, {**base, "NetLifeRegen": 850.0}, max_regen_loss_pct=20.0
+    ) == ([], {})
+    assert evaluate_loss_guardrails(base, {**base, "CombinedDPS": 940_000.0}, max_dps_loss_pct=10.0) == ([], {})
+    # Gains and missing stats never trip a limit.
+    assert evaluate_loss_guardrails(base, {**base, "TotalEHP": 850_000.0}) == ([], {})
+    assert evaluate_loss_guardrails({}, {"TotalEHP": 1.0}) == ([], {})
+
+
+def test_prune_unverified_detection_and_worst_sort_and_variants() -> None:
+    base = {"CombinedDPS": 1000.0, "TotalEHP": 5000.0, "Armour": 100.0}
+    assert has_measurable_change(base, dict(base)) is False
+    assert has_measurable_change(base, {**base, "Armour": 90.0}) is True
+    assert has_measurable_change(base, {"CombinedDPS": 1000.0}) is False
+
+    nodes = {
+        1: {"type": "Socket", "stats": []},
+        2: {"type": "Normal", "stats": []},
+        3: {"type": "Mastery", "stats": []},
+        4: {"type": "Normal", "stats": ["15% increased Stun Threshold"]},
+    }
+    assert branch_has_stats((1, 2), nodes) is False
+    assert branch_has_stats((3,), nodes) is True
+    assert branch_has_stats((2, 4), nodes) is True
+
+    # `worst` ranks by the larger loss: -56% EHP must not beat -0.5% DPS.
+    safeguard = {"key": "a", "kind": "wheel", "points": 1, "dpsPctPerPt": 0.0, "ehpPctPerPt": -56.0, "nodeIds": [1]}
+    holy_fire = {"key": "b", "kind": "wheel", "points": 1, "dpsPctPerPt": -0.5, "ehpPctPerPt": 0.0, "nodeIds": [2]}
+    ranked = sorted([safeguard, holy_fire], key=lambda e: sort_key_for_branch(e, "worst"))
+    assert [e["key"] for e in ranked] == ["b", "a"]
+    ranked_dps = sorted([safeguard, holy_fire], key=lambda e: sort_key_for_branch(e, "dps"))
+    assert [e["key"] for e in ranked_dps] == ["a", "b"]
+
+    entries = [
+        {"key": "w1", "kind": "wheel", "wheel": "Unfaltering"},
+        {"key": "w2", "kind": "wheel_spur", "wheel": "Unfaltering"},
+        {"key": "l1", "kind": "leaf", "wheel": None},
+        {"key": "w3", "kind": "wheel_spur", "wheel": "Unfaltering"},
+        {"key": "m1", "kind": "mastery", "wheel": "Unfaltering"},
+        {"key": "c1", "kind": "leaf", "wheel": "Cluster"},
+        {"key": "c2", "kind": "leaf", "wheel": "Cluster"},
+    ]
+    collapsed = collapse_variants(entries)
+    assert [(e["key"], e["variantCount"]) for e in collapsed] == [("w1", 4), ("l1", 1), ("c1", 1), ("c2", 1)]
+    assert "variantCount" not in entries[0]
+
+
+def test_prune_tree_splits_safe_unverified_and_loss_unsafe() -> None:
+    nodes_db = {
+        "1": {"id": 1, "type": "ClassStart", "name": "Marauder", "links": [2]},
+        "2": {"id": 2, "type": "Normal", "name": "Str", "stats": ["+10 to Strength"], "links": [1, 3, 4, 5]},
+        "3": {"id": 3, "type": "Notable", "name": "Safeguard", "stats": ["+5% Block"], "links": [2]},
+        "4": {"id": 4, "type": "Notable", "name": "Unfaltering", "stats": ["50% increased Stun Threshold"], "links": [2]},
+        "5": {"id": 5, "type": "Notable", "name": "Fire", "stats": ["10% increased Fire Damage"], "links": [2]},
+    }
+    base = {"CombinedDPS": 1000.0, "TotalEHP": 10000.0}
+    by_removed = {
+        (3,): {**base, "TotalEHP": 4400.0},
+        (4,): dict(base),
+        (5,): {**base, "CombinedDPS": 995.0},
+    }
+
+    class _Worker:
+        def __init__(self) -> None:
+            self.lock = threading.RLock()
+
+        def get_cached_tree_data(self, _ver: Any = None) -> dict[str, Any]:
+            return {"nodes": nodes_db}
+
+        def call(self, method: str, params: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+            if method == "get_tree_state":
+                return {"treeVersion": "3_30", "allocatedNodes": [1, 2, 3, 4, 5], "dynamicNodes": [], "overrides": {}, "sockets": []}
+            if method in ("list_items", "list_skills"):
+                return {}
+            results = [
+                {"key": c["key"], "mode": "remove", "outputStats": by_removed.get(tuple(c["nodeIds"]), base)}
+                for c in params["candidates"]
+            ]
+            return {"useFullDPS": False, "baseStats": base, "results": results, "elapsedMs": 1.0}
+
+    res = prune_tree(_Worker(), top=10, max_branch_pts=1)  # type: ignore[arg-type]
+    status = {tuple(c["nodeIds"]): c["status"] for c in res["candidates"]}
+    assert status[(3,)] == "unsafe"
+    assert status[(4,)] == "unverified"
+    assert status[(5,)] == "safe"
+    assert res["sort"] == "worst"
+    assert res["lossLimits"] == {"dpsPct": 5.0, "ehpPct": 5.0, "lifeRegenPct": 10.0}
+    assert res["unverifiedCount"] == 1
+    md = format_tree_prune_markdown(res)
+    assert "Unverified Branches" in md and "UNVERIFIED" in md
+    assert "Loss limits" in md

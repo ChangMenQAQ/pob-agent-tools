@@ -8,23 +8,25 @@ from typing import Any
 from ..game_data.fact_cards import normalize_stat_lines
 from .bilingual import format_bilingual
 from .build_md import extract_custom_mods_330_notes
+from .dewater_md import format_dewater_summary_lines
 from .diagnose_compare_md import (
     _fmt_ask_grounding_line,
     _fmt_diagnose_fact_cards_and_upgrades,
     format_diagnose_compare_markdown,
 )
+from .notes_md import format_notes_markdown
 from .primitives import (
     _parse_numeric_or_none,
     fmt_delta,
     fmt_num,
     fmt_signed_pct,
     format_recency_stamp,
-    keep_rejected_warning,
     render_table,
     render_update_warning,
     restore_warning,
     strip_pob_escapes,
 )
+from .tree_md import format_tattoo_slots_summary_line
 
 
 def _fmt_diagnose_header(res: dict[str, Any], *, compact: bool) -> list[str]:
@@ -87,6 +89,9 @@ def _fmt_diagnose_header(res: dict[str, Any], *, compact: bool) -> list[str]:
             nh = f" ({panth['minorHint']})" if panth.get("minorHint") else ""
             p_parts.append(f"Minor `{panth['minor']}`{nh}")
         lines.append(f"- **Pantheon**: {' | '.join(p_parts)}")
+    ts_line = format_tattoo_slots_summary_line(res.get("tattooSlots"))
+    if ts_line:
+        lines.append(ts_line)
 
     asc_nodes = res.get("ascendancyNodes") or []
     if asc_nodes:
@@ -165,18 +170,13 @@ def _fmt_diagnose_baseline(res: dict[str, Any], *, compact: bool) -> list[str]:
     stripped = res.get("inflationStripped") or {}
     for cm_note in extract_custom_mods_330_notes(stripped, top_water, res):
         lines.append(f"\n> [3.30 CustomMods Note] {cm_note}")
-    auto_kept = stripped.get("autoKept") or []
-    if auto_kept:
-        lines.append("\n**Auto-Kept (Build-Guaranteed)**: " + "; ".join(str(x) for x in auto_kept))
-    kept = stripped.get("kept") or []
-    if kept:
-        lines.append("\n**Kept (--keep)**: " + "; ".join(kept))
-    noted_flasks = [str(f) for f in (stripped.get("flasks") or []) if "[" in str(f) and "]" in str(f)]
-    if noted_flasks:
-        lines.append("\n**Flask Dewater Notes**: " + "; ".join(noted_flasks))
-    rej = keep_rejected_warning(stripped)
-    if rej:
-        lines.extend(rej)
+    lines.extend(
+        format_dewater_summary_lines(
+            stripped,
+            cycle_envelope=res.get("cycleEnvelope"),
+            show_flask_notes=True,
+        )
+    )
     return lines
 
 
@@ -368,6 +368,9 @@ def format_diagnose_markdown(res: dict[str, Any], *, compact: bool = False) -> s
     lines.extend(_fmt_diagnose_gaps_and_mechanics(res, compact=compact))
     lines.extend(_fmt_diagnose_skills_and_gear(res, compact=compact))
     lines.extend(_fmt_diagnose_fact_cards_and_upgrades(res, compact=compact))
+    notes_md = format_notes_markdown(res)
+    if notes_md:
+        lines.append("\n" + notes_md)
     if not compact:
         env = res.get("env") or {}
         slot = str(env.get("slot") or res.get("targetSlot") or "main").strip() or "main"

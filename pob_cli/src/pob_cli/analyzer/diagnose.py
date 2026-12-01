@@ -23,12 +23,16 @@ from .diagnose_probes import (
     _detect_dead_main_supports,
     _extract_trigger_attack_aps,
     _gaps_from_agent_probe,
+    _gaps_from_unsupported_mods,
     _probe_agent_build,
+    _probe_unsupported_mods,
     detect_volatile_vaal_opportunity,
 )
 from .inspectors import inspect_items
+from .notes import fetch_build_notes
 from .pitfalls_core import _detect_build_mechanics_and_pitfalls
 from .pitfalls_triggers import deduplicate_trigger_gaps
+from .static_checks import collect_passive_point_issues
 from .summary import _is_tincture_item, extract_summary
 from .tree_helpers import apply_node_override
 from .tree_inspect import inspect_tree
@@ -244,6 +248,10 @@ def _assemble_diagnose_mechanics(
     probe_gaps = _gaps_from_agent_probe(agent_probe)
     if agent_probe is not None:
         build_mechanics["agentProbe"] = agent_probe
+    unsup_scan = _probe_unsupported_mods(worker)
+    unsup_gaps = _gaps_from_unsupported_mods(unsup_scan)
+    if isinstance(unsup_scan, dict) and int(unsup_scan.get("totalCount") or 0) > 0:
+        build_mechanics["unsupportedMods"] = unsup_scan
     from .threshold_probes import compute_threshold_probes
 
     build_mechanics["_thresholdProbes"] = compute_threshold_probes(
@@ -293,7 +301,7 @@ def _assemble_diagnose_mechanics(
                 audit_extra_trig.append(ag)
 
     existing_gap_msgs = {str(g.get("message") or "") for g in gaps}
-    for mgap in (*diag_mech_gaps, *audit_extra_trig, *dead_sup_gaps, *probe_gaps):
+    for mgap in (*diag_mech_gaps, *audit_extra_trig, *dead_sup_gaps, *probe_gaps, *unsup_gaps):
         if mgap["message"] not in existing_gap_msgs:
             existing_gap_msgs.add(mgap["message"])
             gaps.append(mgap)
@@ -320,6 +328,8 @@ def _attach_diagnose_socket_fields(
         out_diag["socketSummary"] = sock_summary
     if isinstance(nearby_socks, list):
         out_diag["nearbySockets"] = nearby_socks
+    if isinstance(tree_summary.get("tattooSlots"), dict):
+        out_diag["tattooSlots"] = tree_summary["tattooSlots"]
     bm = out_diag.get("buildMechanics")
     if isinstance(bm, dict) and "_thresholdProbes" in bm:
         out_diag["thresholdProbes"] = bm.pop("_thresholdProbes")
@@ -364,14 +374,10 @@ def diagnose_build(
     with worker.lock:
         all_skills_res, cfg_res_diag, items_raw_res, tree_state_diag = _call_batch(
             worker,
-            [
-                ("list_skills", {}),
-                ("list_config", {}),
-                ("list_items", {}),
-                ("get_tree_state", {}),
-            ],
+            [("list_skills", {}), ("list_config", {}), ("list_items", {}), ("get_tree_state", {})],
             raise_on_error=False,
         )
+        notes_payload = fetch_build_notes(worker)
     if not isinstance(all_skills_res, dict) or all_skills_res.get("_error"):
         all_skills_res = {"groups": [summary["mainGroup"]] if summary.get("mainGroup") else []}
     if not isinstance(cfg_res_diag, dict) or cfg_res_diag.get("_error"):
@@ -380,18 +386,11 @@ def diagnose_build(
         items_raw_res = {"items": [], "slots": []}
 
     info = summary.get("buildInfo") or {}
-    pts = info.get("points") or {}
-    used_pts, used_max = int(pts.get("used") or 0), int(pts.get("usedMax") or 0)
-
     gaps = [g for g in (audit.get("healthIssues") or []) if g.get("category") != "TriggerOverspeed"]
-    if used_max > 0 and used_pts < used_max:
-        gaps.append(
-            {
-                "category": "Points",
-                "severity": "LOW",
-                "message": f"Unallocated passive points: {used_pts}/{used_max} ({used_max - used_pts} remaining)",
-            }
-        )
+    existing_pts = {g.get("message") for g in gaps if g.get("category") == "Points"}
+    for pt_gap in collect_passive_point_issues(info, include_unallocated=True):
+        if pt_gap["message"] not in existing_pts:
+            gaps.append(pt_gap)
 
     mg = summary.get("mainGroup") or {}
     main_gems_raw = [
@@ -476,6 +475,7 @@ def diagnose_build(
                 stats=stats_full, skills_res=all_skills_res, items_res=items_raw_res,
                 build_info=info, tree_summary=tree_summary,
                 equipped_slots_raw=items_info.get("equippedSlots"), alloc_node_stats=alloc_node_stats,
+                worker=worker,
             )[0]
             if auto_keep
             else {}
@@ -514,9 +514,12 @@ def diagnose_build(
         "topGems": top_gems,
         "rankErrors": rank_errors,
         "restoreCheck": audit.get("restoreCheck"),
+        **notes_payload,
     }
     if build_mechanics.get("agentProbe") is not None:
         out_diag["agentProbe"] = build_mechanics["agentProbe"]
+    if audit.get("cycleEnvelope") is not None:
+        out_diag["cycleEnvelope"] = audit["cycleEnvelope"]
     if ask_grounding is not None:
         out_diag["askGrounding"] = ask_grounding
     _attach_diagnose_socket_fields(out_diag, top_nodes, tree_summary)

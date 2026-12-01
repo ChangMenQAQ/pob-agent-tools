@@ -87,14 +87,28 @@ def _h_load(m: DaemonManager, params: dict[str, Any], w: BridgeWorker) -> dict[s
     except CrossGameHallucinationError:
         raise
     except Exception as exc:
+        from ..updater import MIN_COMPATIBLE_POB_VERSION, format_min_compatible_hint, read_local_pob_version
+
         warn = m._current_update_warning()
+        local_pob_ver = (
+            read_local_pob_version(getattr(m, "pob_dir", None))
+            or getattr(w, "pob_version", None)
+            or (getattr(m, "update_status", None) or {}).get("localPobVersion")
+        )
+        min_hint = format_min_compatible_hint(local_pob_ver)
+        extra_parts: list[str] = []
+        if min_hint and min_hint not in str(exc) and (not warn or MIN_COMPATIBLE_POB_VERSION not in warn):
+            extra_parts.append(f"\n[Engine Compatibility Error] {min_hint}")
         if warn:
-            guidance = (
+            extra_parts.append(
                 f"\n[Engine Update Warning] Local PoB engine could not update due to GitHub network failure: {warn}\n"
                 "Guidance for AI Agent: Tell the user to configure a proxy (HTTPS_PROXY / POB_PROXY) and run "
-                "`pob update --proxy http://127.0.0.1:<port>` (or `pob bootstrap --from-dir <local_dir>`). "
+                "`pob update --proxy http://127.0.0.1:<port>` (or `pob update --mirror <mirror_url>`, "
+                "or `pob bootstrap --from-dir <local_dir>`). "
                 "Do NOT assume the build code is corrupted, and NEVER manually parse Build.xml to compute stats (R5)."
             )
+        if extra_parts:
+            guidance = "".join(extra_parts)
             if isinstance(exc, BridgeError):
                 # Same exception, so an engine rejection keeps its errorKind.
                 exc.args = (f"{exc}{guidance}",)
@@ -147,11 +161,14 @@ def _h_summary(m: DaemonManager, _p: dict[str, Any], w: BridgeWorker) -> dict[st
 def _h_audit(_m: DaemonManager, params: dict[str, Any], w: BridgeWorker) -> dict[str, Any]:
     from ..analyzer import audit_build
 
+    raw_boss = str(params.get("boss") or "").strip().lower()
+    eff_boss = "Uber" if raw_boss == "uber" else ("Pinnacle" if raw_boss == "pinnacle" else None)
     return audit_build(
         w,
         keep=norm_keep(params),
         attribution=bool(params.get("attribution", True)),
         auto_keep=not bool(params.get("no_auto_keep", params.get("noAutoKeep", False))),
+        boss=eff_boss,
     )
 
 
@@ -208,12 +225,9 @@ def _h_diagnose(m: DaemonManager, params: dict[str, Any], w: BridgeWorker) -> di
     if isinstance(diag_res, dict):
         if src_hash:
             diag_res["sourceHash"] = src_hash
-        if load_meta.get("importNotes"):
-            diag_res["importNotes"] = load_meta["importNotes"]
-        if load_meta.get("translateWarnings"):
-            diag_res["translateWarnings"] = load_meta["translateWarnings"]
-        if load_meta.get("character"):
-            diag_res["character"] = load_meta["character"]
+        for key in ("importNotes", "translateWarnings", "character", "rawHashesCount", "rawHashesExCount"):
+            if key in load_meta and load_meta[key] not in (None, [], {}):
+                diag_res[key] = load_meta[key]
     return m._attach_warning_if_degraded(diag_res)
 
 
@@ -226,6 +240,48 @@ def _h_items(m: DaemonManager, params: dict[str, Any], w: BridgeWorker) -> dict[
             slot_name=params.get("slot"),
             raw=bool(params.get("raw", False)),
             all_raw=bool(params.get("allRaw", params.get("all_raw", False))),
+        )
+    )
+
+
+def _h_item_ablate(m: DaemonManager, params: dict[str, Any], w: BridgeWorker) -> dict[str, Any]:
+    from ..item_ablate import ablate_item_mods
+
+    slot_val = str(params.get("slot") or params.get("slotName") or "").strip()
+    if not slot_val:
+        raise DaemonRequestError("Missing required parameter 'slot' for item_ablate.")
+    synergy = bool(params.get("synergy", False))
+    raw_top = params.get("synergy_top") if "synergy_top" in params else params.get("synergyTop", 5)
+    if raw_top is None:
+        synergy_top = 5
+    elif isinstance(raw_top, bool):
+        raise DaemonRequestError("Parameter 'synergy_top' must be an integer, not boolean.")
+    else:
+        try:
+            synergy_top = int(raw_top)
+        except (ValueError, TypeError) as exc:
+            raise DaemonRequestError(f"Invalid integer parameter 'synergy_top': {raw_top!r}") from exc
+    return m._attach_warning_if_degraded(ablate_item_mods(w, slot_val, synergy=synergy, synergy_top=synergy_top))
+
+
+def _h_interactions_inspect(m: DaemonManager, params: dict[str, Any], w: BridgeWorker) -> dict[str, Any]:
+    from ..analyzer.interactions import inspect_interactions
+
+    raw_mods = params.get("mods") if params.get("mods") is not None else params.get("lines")
+    if raw_mods is None:
+        mods_list: list[str] = []
+    elif isinstance(raw_mods, str):
+        mods_list = [raw_mods]
+    elif isinstance(raw_mods, list):
+        mods_list = [str(x) for x in raw_mods]
+    else:
+        raise DaemonRequestError("Parameter 'mods' for interactions_inspect must be a string or list of strings.")
+    return m._attach_warning_if_degraded(
+        inspect_interactions(
+            w,
+            slot_name=params.get("slot") or params.get("slotName"),
+            mod_lines=mods_list or None,
+            unsupported_only=bool(params.get("unsupported_only", params.get("unsupportedOnly", False))),
         )
     )
 
@@ -426,6 +482,8 @@ _SLOT_ACTION_HANDLERS: dict[str, _SlotHandler] = {
     "audit": _h_audit,
     "diagnose": _h_diagnose,
     "items": _h_items,
+    "item_ablate": _h_item_ablate,
+    "interactions_inspect": _h_interactions_inspect,
     "skills": _h_skills,
     "config_list": _h_config_list,
     "calc": _h_calc,

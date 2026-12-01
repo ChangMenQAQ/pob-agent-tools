@@ -8,10 +8,17 @@ import os
 import statistics
 from typing import Any
 
-from ..trade_client import MAX_FETCH_IDS, MAX_FETCH_MANY, NoResults, TradeError, localize_query_for_tw
+from ..trade_client import (
+    MAX_FETCH_IDS,
+    MAX_FETCH_MANY,
+    NoResults,
+    TradeError,
+    filter_securable_rows,
+    localize_query_for_tw,
+)
 from ..trade_eval import listing_age_hours
 from ..trade_query import build_query
-from .common import _is_securable_row, _price_of
+from .common import _price_of
 
 # The trade site stops matching at this many listings and sorts only those, so the "cheapest"
 # page of a search that hits it is not the real floor.
@@ -88,7 +95,7 @@ def _fetch_fresh(
     for start in range(0, min(len(ids), scan_cap), MAX_FETCH_IDS):
         if len(fresh) >= want:
             break
-        chunk = client.fetch(ids[start : start + MAX_FETCH_IDS], query_id)
+        chunk = filter_securable_rows(client.fetch(ids[start : start + MAX_FETCH_IDS], query_id))
         fetched += len(chunk)
         # No readable time is not proof of freshness: the server window is wider than max_age.
         fresh.extend(
@@ -100,7 +107,7 @@ def _fetch_fresh(
 def _search_rows(
     client: Any, league: str, body: dict[str, Any], *, want: int, max_age: float | None
 ) -> tuple[str, int, list[dict[str, Any]], int]:
-    """Search, then fetch up to ``want`` listings (only fresh ones when ``max_age`` is set).
+    """Search, then fetch up to ``want`` Instant Buyout listings (only fresh ones when ``max_age`` is set).
 
     Returns (query id, total matches, rows, rows fetched).
     """
@@ -109,7 +116,7 @@ def _search_rows(
     ids = [str(item) for item in found.get("result") or []]
     total = int(found.get("total") or len(ids))
     if max_age is None:
-        rows = client.fetch_many(ids, query_id, limit=want)
+        rows = filter_securable_rows(client.fetch_many(ids, query_id, limit=want))
         return query_id, total, rows, len(rows)
     rows, fetched = _fetch_fresh(client, ids, query_id, want=want, max_age=max_age)
     return query_id, total, rows, fetched
@@ -143,23 +150,13 @@ def _deduped_seller_prices(rows: list[dict[str, Any]], rates: dict[str, float]) 
 def _market_chaos(
     cheapest: list[dict[str, Any]],
     rates: dict[str, float],
-    *,
-    status: str | None = None,
 ) -> float | None:
-    """Going price in chaos: 1-seller-1-vote median of the 10 cheapest listings, any age.
+    """Going price in chaos: 1-seller-1-vote median of the 10 cheapest Instant Buyout listings.
 
-    When ``status == "available"`` and at least 5 distinct-seller Instant Buyout (``securable``)
-    listings exist in the fetched batch, compute the median from those securable listings so
-    fake low whisper price-fixers cannot depress the bargain anchor. None under 5 votes.
+    Strictly considers ``securable`` listings only so in-person/whisper price-fixers never
+    depress the bargain anchor. Returns None when fewer than 5 distinct sellers exist.
     """
-    if status == "available":
-        securable_prices = _deduped_seller_prices(
-            [row for row in cheapest if _is_securable_row(row)],
-            rates,
-        )
-        if len(securable_prices) >= 5:
-            return statistics.median(securable_prices)
-    prices = _deduped_seller_prices(cheapest, rates)
+    prices = _deduped_seller_prices(filter_securable_rows(cheapest), rates)
     return statistics.median(prices) if len(prices) >= 5 else None
 
 
@@ -250,7 +247,7 @@ def _fetch_with_fresh_and_market(
             except TradeError:
                 cheapest = []
         capped = market_total >= RESULT_CAP
-        market = None if capped else _market_chaos(cheapest, rates, status=query_args.get("status"))
+        market = None if capped else _market_chaos(cheapest, rates)
         market_note = (
             f"median of the {len(cheapest)} cheapest listings (any age) is {market:g} chaos; "
             f"BARGAIN = at least {bargain:g}% below that (price only - judge the item by the PoB columns)"

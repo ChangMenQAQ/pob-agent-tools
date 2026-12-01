@@ -308,7 +308,8 @@ def cmd_calc(
     explicit_selector = group is not None or skill is not None
 
     def _header(total: int) -> list[str]:
-        out = [f"### Calcs Breakdown for `{kw_disp}` ({total} matches)"]
+        actor_tag = " [Actor: Minion]" if res.get("actor") == "minion" else ""
+        out = [f"### Calcs Breakdown for `{kw_disp}`{actor_tag} ({total} matches)"]
         calcs_skill = res.get("calcsSkill")
 
         def _named(group_no: Any, grp_lbl: Any, active: Any) -> str:
@@ -322,7 +323,7 @@ def cmd_calc(
                 calcs_skill.get("labelZh") or calcs_skill.get("label"),
                 calcs_skill.get("skillLabelZh") or calcs_skill.get("skillLabel"),
             )
-            out.append(f"- Calcs tab skill: {shown}")
+            out.append(f"- Calcs tab skill: {shown}{actor_tag}")
             if calcs_skill.get("isMainSkill") is False and not explicit_selector:
                 main = _named(
                     calcs_skill.get("mainSocketGroup"),
@@ -333,6 +334,8 @@ def cmd_calc(
                     f"> [WARN] These rows are for {shown}, the skill selected in PoB's Calcs tab, not the "
                     f"main skill ({main}). `pob summary` reports the main skill."
                 )
+        if res.get("minionHint"):
+            out.append(f"- Hint: {res['minionHint']}")
         return out
 
     def _append_calc_match(lines_out: list[str], m: dict[str, Any]) -> None:
@@ -404,7 +407,10 @@ _DIAGNOSE_JSON_KEYS: dict[str, tuple[str, ...]] = {
         "original",
         "dewateredPinnacle",
         "inflationStripped",
+        "cycleEnvelope",
         "topWaterSources",
+        "notes",
+        "notesMeta",
     ),
     "gaps": ("healthGaps", "thresholdProbes", "core_synergies", "buildMechanics", "agentProbe", "socketSummary"),
     "items": ("equippedItems",),
@@ -438,8 +444,17 @@ def _slice_diagnose_json(res: dict[str, Any], section: str) -> dict[str, Any]:
 def _slice_diagnose_markdown(full_md: str, section: str) -> str:
     if section == "all":
         return full_md
-    parts = full_md.split("\n#### ")
-    if len(parts) <= 1:
+    notes_marker = "\n#### Author Notes (作者备注)"
+    notes_block = ""
+    body_md = full_md
+    if notes_marker in full_md:
+        body_md, rest = full_md.split(notes_marker, 1)
+        tip_marker = "\n\n_Tip: run `"
+        if tip_marker in rest:
+            rest, _ = rest.split(tip_marker, 1)
+        notes_block = "#### Author Notes (作者备注)" + rest
+    parts = body_md.split("\n#### ")
+    if len(parts) <= 1 and not notes_block:
         return full_md
     preamble = parts[0]
     if section == "summary":
@@ -465,6 +480,8 @@ def _slice_diagnose_markdown(full_md: str, section: str) -> str:
         )
         if keep_sec:
             matched.append("#### " + raw_sec)
+    if section == "summary" and notes_block:
+        matched.append(notes_block)
     if not matched:
         return f"{header}\n\n_(no {section} entries)_"
     return header + "\n\n" + "\n\n".join(matched)

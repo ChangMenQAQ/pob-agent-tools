@@ -13,7 +13,13 @@ from typing import TYPE_CHECKING, Any
 
 from ..bridge_client import BridgeError, BridgeRejectedError
 from ..bridge_protocol import ENGINE_REJECTED_HINT
-from ..errors import CrossGameHallucinationError, DaemonRequestError, LegacyPatchTrapError
+from ..errors import (
+    CrossGameHallucinationError,
+    DaemonRequestError,
+    LegacyPatchTrapError,
+    enrich_permission_error,
+    is_permission_error,
+)
 from ..guardrails import redact_secrets
 from .runtime import (
     GAME_ID,
@@ -48,10 +54,24 @@ def make_handler(manager: DaemonManager) -> type[BaseHTTPRequestHandler]:
             except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
                 pass
 
+        def _drain_small_body(self, max_bytes: int = 65536) -> None:
+            # Drain unread POST bodies before closing on early 4xx responses so
+            # Windows Winsock sends FIN instead of TCP RST (WinError 10053).
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return
+            if 0 < length <= max_bytes:
+                try:
+                    self.rfile.read(length)
+                except OSError:
+                    pass
+
         def do_POST(self) -> None:
             token = self.headers.get("X-PoB-Token", "")
             foreign_token = self.headers.get("X-PoB2-Token", "")
             if foreign_token and not token:
+                self._drain_small_body()
                 exc = CrossGameHallucinationError(
                     game=GAME_ID,
                     detected_game="poe2",
@@ -67,10 +87,12 @@ def make_handler(manager: DaemonManager) -> type[BaseHTTPRequestHandler]:
                 self._send_json(400, {**exc.to_dict(), "type": "CrossGameHallucinationError"})
                 return
             if not secrets.compare_digest(token, manager.token):
+                self._drain_small_body()
                 self._send_json(403, {"ok": False, "error": "Forbidden: invalid or missing X-PoB-Token"})
                 return
 
             if self.path != "/rpc":
+                self._drain_small_body()
                 self._send_json(404, {"ok": False, "error": "Not found"})
                 return
 
@@ -168,7 +190,12 @@ def _serve_daemon(
 
     rt_dir = _get_runtime_dir(runtime_dir)
     # A runtime dir the daemon creates is private (0700 on POSIX; the mode is ignored on Windows).
-    rt_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        rt_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as exc:
+        if is_permission_error(exc):
+            raise enrich_permission_error(exc, target_path=rt_dir) from exc
+        raise
     boot_err_file = _daemon_boot_error_file(rt_dir)
     state_file = _daemon_state_file(rt_dir)
     existing_state = _daemon_pkg.read_daemon_state(rt_dir)

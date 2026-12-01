@@ -426,6 +426,7 @@ def decode_batch_responses(
     *,
     check_tv_mismatch: Callable[[str], str | None],
     sync_state: Callable[[str, dict[str, Any] | None, dict[str, Any]], None],
+    min_version_hint: Callable[[], str | None] | None = None,
 ) -> tuple[list[dict[str, Any]], BridgeError | None, bool]:
     """Assemble ordered batch RPC results, capturing the first error (classified like a single RPC's)."""
     results: list[dict[str, Any]] = [{} for _ in range(len(calls))]
@@ -448,6 +449,10 @@ def decode_batch_responses(
                 tv_hint = check_tv_mismatch(str(params.get("code") or ""))
                 if tv_hint and tv_hint not in str(exc):
                     exc.args = (f"{exc} | {tv_hint}",)
+                min_hint = min_version_hint() if min_version_hint is not None else None
+                if min_hint and min_hint not in str(exc):
+                    exc.args = (f"{exc}\n{min_hint}",)
+                    err_text = f"{err_text}\n{min_hint}"
             results[idx] = {"ok": False, "error": err_text, "_error": err_text, "method": method}
             if first_error is None:
                 first_error = exc

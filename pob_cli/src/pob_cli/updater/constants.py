@@ -14,6 +14,11 @@ from .. import __version__
 
 USER_AGENT = f"pob4agents/{__version__} (+https://github.com/exilemoulei/pob4agents)"
 
+# Minimum Path of Building Community version compatible with this CLI release
+# (update when a new PoE1 league/tree or bridge feature raises the engine floor).
+MIN_COMPATIBLE_POB_VERSION = "2.69.0"
+_POB_SEMVER_RE = re.compile(r"^[vV]?(\d+)\.(\d+)(?:\.(\d+))?(?:[.\-+_].*)?$")
+
 POBTOOLS_LATEST_URL = "https://github.com/Hsiung-Shao/PobTools-zh/releases/latest"
 POBTOOLS_DOWNLOAD_BASE = "https://github.com/Hsiung-Shao/PobTools-zh/releases/download"
 POB_MANIFEST_URL = "https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding/master/manifest.xml"
@@ -186,3 +191,25 @@ def _is_version_newer(remote: str | None, local: str | None) -> bool:
     r_pad = r + (0,) * (max_len - len(r))
     loc_pad = loc + (0,) * (max_len - len(loc))
     return r_pad > loc_pad
+
+
+def parse_pob_version(ver: str | None) -> tuple[int, int, int] | None:
+    """Parse a PoB semantic version string (e.g. '2.69.0', 'v2.67.2') into (major, minor, patch), or None."""
+    if not isinstance(ver, str):
+        return None
+    m = _POB_SEMVER_RE.match(ver.strip())
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+
+
+def is_pob_version_below_min(
+    local_version: str | None,
+    min_version: str = MIN_COMPATIBLE_POB_VERSION,
+) -> bool:
+    """Return True iff both versions parse as PoB semver and local_version < min_version."""
+    loc = parse_pob_version(local_version)
+    req = parse_pob_version(min_version)
+    if loc is None or req is None:
+        return False
+    return loc < req

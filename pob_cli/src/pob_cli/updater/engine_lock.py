@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
+from ..errors import append_runtime_dir_permission_hint
 from .constants import UpdateError
 from .self_update import _lock
 
@@ -49,7 +50,12 @@ def engine_update_lock(engine_dir: Path) -> Iterator[None]:
         eng.mkdir(parents=True, exist_ok=True)
         fh = open(eng / LOCK_FILENAME, "a+b")
     except OSError as exc:
-        raise EngineLockError(f"Cannot write to the engine folder {eng}: {exc}") from exc
+        msg = append_runtime_dir_permission_hint(
+            f"Cannot write to the engine folder {eng}: {exc}",
+            exc,
+            target_path=eng,
+        )
+        raise EngineLockError(msg) from exc
     with fh:
         try:
             _lock(fh)

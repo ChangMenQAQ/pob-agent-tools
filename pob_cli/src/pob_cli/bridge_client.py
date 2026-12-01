@@ -37,7 +37,9 @@ from .os_util import win_hidden_subprocess_kwargs
 from .updater import (
     build_engine_command,
     detect_source_checkout_root,
+    format_min_compatible_hint,
     get_runtime_dir,
+    read_local_pob_version,
     resolve_engine_root,
 )
 
@@ -404,6 +406,7 @@ class BridgeWorker:
                 raw_responses,
                 check_tv_mismatch=self._check_tree_version_mismatch,
                 sync_state=self._sync_state_from_rpc,
+                min_version_hint=self._min_pob_version_hint,
             )
 
             if had_import_error:
@@ -446,14 +449,26 @@ class BridgeWorker:
     def _check_tree_version_mismatch(self, code: str) -> str | None:
         return check_tree_version_mismatch(code, self.game_dir, self.pob_version)
 
+    def _min_pob_version_hint(self) -> str | None:
+        local_ver = read_local_pob_version(self.pob_root) or self.pob_version
+        return format_min_compatible_hint(local_ver)
+
+    def _attach_min_pob_hint(self, exc: BridgeError) -> BridgeError:
+        hint = self._min_pob_version_hint()
+        if hint and hint not in str(exc):
+            exc.args = (f"{exc}\n{hint}",)
+        return exc
+
     def _import_precheck(self, code: str) -> BridgeError | None:
         """Why `code` cannot be imported before the engine sees it, or None."""
         validate_import_xml_guardrail(code)
         mismatch = self._check_tree_version_mismatch(code)
         if mismatch:  # the user's build needs a newer tree than this engine has
-            return BridgeRejectedError(f"RPC 'import_code' failed: {mismatch}", kind="request")
+            return self._attach_min_pob_hint(
+                BridgeRejectedError(f"RPC 'import_code' failed: {mismatch}", kind="request")
+            )
         staging = stage_tree_versions_hint(code, self.game_dir)  # offline or a failed download: a fault
-        return BridgeError(f"RPC 'import_code' failed: {staging}") if staging else None
+        return self._attach_min_pob_hint(BridgeError(f"RPC 'import_code' failed: {staging}")) if staging else None
 
     def _rpc_precheck(self, method: str, params: dict[str, Any] | None) -> BridgeError | None:
         if method == "import_code":
@@ -516,6 +531,7 @@ class BridgeWorker:
                     tv_hint = self._check_tree_version_mismatch(code)
                     if tv_hint and tv_hint not in str(exc):
                         exc.args = (f"{exc} | {tv_hint}",)
+                    self._attach_min_pob_hint(exc)
                     raise
             if (pre_error := self._rpc_precheck(method, params)) is not None:
                 raise pre_error
@@ -526,6 +542,10 @@ class BridgeWorker:
         norm = normalize_lang(lang)
         with self._lock:
             return apply_worker_locale(self, norm)
+
+    def get_notes(self) -> dict[str, Any]:
+        """Read build author notes via PoB's `get_notes` RPC."""
+        return self.call("get_notes", {})
 
     def get_cached_tree_data(self, tree_version: str | None = None) -> dict[str, Any]:
         """Fetch and cache static tree_data for the active tree version."""

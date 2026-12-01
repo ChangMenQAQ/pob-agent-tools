@@ -22,6 +22,14 @@ local STAT_KEYS = {
 	"ManaReservationEfficiency",
 	"ManaCost",
 	"LifeCost",
+	"NetManaRegen",
+	"NetLifeRegen",
+	"NetEnergyShieldRegen",
+	-- CalcDefence only sets Net*Regen when TotalBuildDegen ~= 0; *RegenRecovery is always set and
+	-- already nets out regen-side degens (e.g. The Agnostic), so it is the fallback without self DoT.
+	"ManaRegenRecovery",
+	"LifeRegenRecovery",
+	"EnergyShieldRegenRecovery",
 	"Str",
 	"Dex",
 	"Int",
@@ -54,6 +62,10 @@ local STAT_KEYS = {
 	"ColdMaximumHitTaken",
 	"LightningMaximumHitTaken",
 	"ChaosMaximumHitTaken",
+	"Armour",
+	"Evasion",
+	"BlockChance",
+	"SpellBlockChance",
 }
 
 local function finite_num(v)

@@ -64,6 +64,7 @@ def cmd_lang(
 ) -> None:
     """Get or set display language (`zh-CN`/`zh-TW`/`en`) and trade realm (`global`/`tw`)."""
     from .daemon import call_daemon, read_daemon_state
+    from .errors import append_runtime_dir_permission_hint, is_permission_error
     from .locale_cfg import (
         TW_REALM_CONFIRM_PROMPT,
         get_active_lang,
@@ -92,12 +93,23 @@ def cmd_lang(
             raise click.ClickException(
                 f"Language {target_lang!r} is not installed in this engine (available: {', '.join(installed)})."
             )
-        persisted_info = set_active_lang(target_lang, runtime_dir=rt_dir)
+        try:
+            persisted_info = set_active_lang(target_lang, runtime_dir=rt_dir)
+        except OSError as exc:
+            detail = append_runtime_dir_permission_hint(str(exc).strip() or type(exc).__name__, exc)
+            err = click.ClickException(detail)
+            err.exit_code = DAEMON_FAILURE_EXIT_CODE if is_permission_error(exc) else 1
+            raise err from exc
     if trade_realm is not None and trade_realm.strip():
         try:
             persisted_realm = set_active_realm(trade_realm, runtime_dir=rt_dir)
         except ValueError as exc:
             raise click.ClickException(str(exc)) from exc
+        except OSError as exc:
+            detail = append_runtime_dir_permission_hint(str(exc).strip() or type(exc).__name__, exc)
+            err = click.ClickException(detail)
+            err.exit_code = DAEMON_FAILURE_EXIT_CODE if is_permission_error(exc) else 1
+            raise err from exc
 
     eff_lang, eff_src = get_active_lang(rt_dir)
     eff_realm, realm_src = get_active_realm(rt_dir)

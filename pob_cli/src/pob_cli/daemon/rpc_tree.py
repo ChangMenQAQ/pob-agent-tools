@@ -47,9 +47,18 @@ def _h_tree_prune(_m: DaemonManager, params: dict[str, Any], w: BridgeWorker) ->
         max_branch_pts=int(params["max_branch_pts"])
         if params.get("max_branch_pts") is not None
         else (int(params["maxBranchPts"]) if params.get("maxBranchPts") is not None else 5),
-        sort_by=str(params.get("sort") or "dps"),
+        sort_by=str(params.get("sort") or "worst"),
         include_unsafe=bool(params.get("include_unsafe", params.get("includeUnsafe", False))),
         target_slot=str(params.get("target") or getattr(w, "slot_name", None) or "main"),
+        **{
+            kw: float(params[key])
+            for key, kw in (
+                ("max_dps_loss", "max_dps_loss_pct"),
+                ("max_ehp_loss", "max_ehp_loss_pct"),
+                ("max_regen_loss", "max_regen_loss_pct"),
+            )
+            if params.get(key) is not None
+        },
     )
 
 
@@ -84,9 +93,19 @@ def _h_tree_rank_wheels(_m: DaemonManager, params: dict[str, Any], w: BridgeWork
     )
 
 
+def _h_tree_tattoo_slots(_m: DaemonManager, params: dict[str, Any], w: BridgeWorker) -> dict[str, Any]:
+    from ..analyzer.tattoo_slots import inspect_build_tattoo_slots
+
+    return inspect_build_tattoo_slots(
+        w,
+        target_slot=str(params.get("target") or getattr(w, "slot_name", None) or "main"),
+    )
+
+
 TREE_ACTION_HANDLERS: dict[str, _SlotHandler] = {
     "tree": _h_tree,
     "tree_prune": _h_tree_prune,
     "tree_diff": _h_tree_diff,
     "tree_rank_wheels": _h_tree_rank_wheels,
+    "tree_tattoo_slots": _h_tree_tattoo_slots,
 }

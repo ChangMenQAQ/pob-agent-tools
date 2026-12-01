@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+from .borrow import (
+    TWO_HANDED_TYPES,
+    apply_borrow_in_place,
+    borrow_from_ref,
+    capture_ref_bundle,
+)
 from .compare import (
     EXTERNAL_ENV_WHITELIST,
-    TWO_HANDED_TYPES,
     _apply_env_config,
     _build_pair_table,
     _extract_env_config,
     _extract_env_config_from_cfg,
     _run_worker_pair,
-    borrow_from_ref,
     compare_builds,
 )
 from .gem_caveats import (
@@ -59,7 +63,9 @@ __all__ = [
     "_run_worker_pair",
     "_safe_dist",
     "_safe_float",
+    "apply_borrow_in_place",
     "borrow_from_ref",
+    "capture_ref_bundle",
     "compare_builds",
     "compute_sadism_per_ailment_pct",
     "compute_sadism_stats",

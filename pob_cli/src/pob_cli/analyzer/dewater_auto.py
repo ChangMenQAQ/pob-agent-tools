@@ -153,6 +153,9 @@ def infer_auto_keep_and_flask_notes(
     tree_summary: dict[str, Any] | None = None,
     equipped_slots_raw: list[dict[str, Any]] | None = None,
     alloc_node_stats: list[tuple[str, list[str]]] | None = None,
+    extra_mod_lines: list[str] | None = None,
+    worker: Any = None,
+    minion_itemsets: dict[str, Any] | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Infer build-guaranteed config auto-keep reasons and the notes on flasks whose stripping needs a word."""
     st = stats or {}
@@ -255,6 +258,39 @@ def infer_auto_keep_and_flask_notes(
         auto_keep["usepowercharges"] = "Farrul's Fur Aspect of the Cat sustain"
     elif has_ralakesh and ("maximum power charges" in mods_low or ("maximum endurance charges" not in mods_low and "maximum frenzy charges" not in mods_low)):
         auto_keep["usepowercharges"] = "Ralakesh's Impatience"
+
+    from .dewater_mechanics import infer_on_hit_auto_keeps
+    from .dewater_provenance import infer_v2_static_auto_keeps
+
+    for k, reason in infer_v2_static_auto_keeps(
+        stats=st,
+        skills_res=skills_res,
+        node_names=node_names,
+        item_blob=item_blob,
+        mod_lines=tok["all_mod_lines"],
+        mods_low=mods_low,
+        endurance_duration=_finite_float(st.get("EnduranceChargesDuration"), default=10.0) or 10.0,
+    ).items():
+        auto_keep.setdefault(k, reason)
+
+    eff_extra_lines = extra_mod_lines
+    if eff_extra_lines is None:
+        if minion_itemsets is not None:
+            from .pitfalls_ag import extract_ag_on_hit_mod_lines
+
+            eff_extra_lines = extract_ag_on_hit_mod_lines(minion_itemsets)
+        elif worker is not None:
+            from .pitfalls_ag import extract_ag_on_hit_mod_lines, fetch_minion_itemsets
+
+            eff_extra_lines = extract_ag_on_hit_mod_lines(fetch_minion_itemsets(worker))
+
+    for k, reason in infer_on_hit_auto_keeps(
+        stats=st,
+        skills_res=skills_res,
+        mod_lines=tok["all_mod_lines"],
+        extra_mod_lines=eff_extra_lines,
+    ).items():
+        auto_keep.setdefault(k, reason)
 
     flask_notes: dict[str, str] = {}
     if isinstance(items_res, dict):
@@ -391,7 +427,7 @@ def dewater_smart_in_place(
 ) -> dict[str, list[str]]:
     """Run build-mechanism-aware smart dewatering in place (or bare dewatering when `auto_keep=False`)."""
     if not auto_keep:
-        return dewater_build_in_place(worker, keep=keep)
+        return dewater_build_in_place(worker, keep=keep, auto_keep_live=False)
 
     missing_keys: list[str] = []
     missing_calls: list[tuple[str, dict[str, Any]]] = []
@@ -438,10 +474,15 @@ def dewater_smart_in_place(
         tree_summary=eff_tree,
         equipped_slots_raw=eff_raw,
         alloc_node_stats=alloc_st,
+        worker=worker,
     )
     return dewater_build_in_place(
         worker,
         keep=keep,
         auto_keep_reasons=ak_reasons,
         flask_notes=flask_notes,
+        equipped_slots_raw=eff_raw,
+        tree_summary=eff_tree,
+        alloc_node_stats=alloc_st,
+        auto_keep_live=True,
     )

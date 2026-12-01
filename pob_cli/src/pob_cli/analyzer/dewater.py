@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import math
+import re
 from collections.abc import Iterable
 from typing import Any
 
@@ -11,18 +12,29 @@ from ..bridge_client import BridgeWorker
 from ..formatters import _parse_numeric_or_none
 from ..snapshot import (
     _call_batch,
-    _finite_float,
     _json_safe_stat,
     _safe_min_ele_max_hit,
     verify_build,
 )
-from .constants import _KEEP_KEYWORDS, POB_GEM_FLAG_DEFAULTS
+from .constants import _KEEP_KEYWORDS
+from .dewater_provenance import (
+    evaluate_flask_provenance,
+    fetch_dewater_provenance,
+    is_close_range_main_skill,
+)
 from .dewater_steps import (
     _dewater_config_and_custom_mods,
     _dewater_flasks,
     _dewater_skills,
-    _normalize_custom_mod_blocks,
 )
+from .dewater_steps import (
+    _extract_probe_state as _extract_probe_state,
+)
+from .dewater_steps import (
+    _rpc_error_text as _rpc_error_text,
+)
+
+_COUPLED_KEEP_RE = re.compile(r"[a-z0-9_]+(?:\+[a-z0-9_]+)+")
 
 
 def _normalize_keep(keep: Iterable[str] | str | None) -> set[str]:
@@ -34,7 +46,11 @@ def _normalize_keep(keep: Iterable[str] | str | None) -> set[str]:
     for tok in tokens:
         for part in str(tok).split(","):
             p = part.strip().lower()
-            if p:
+            if not p:
+                continue
+            if _COUPLED_KEEP_RE.fullmatch(p):
+                out.update(p.split("+"))
+            else:
                 out.add(p)
     return out
 
@@ -59,13 +75,23 @@ def dewater_build_in_place(
     *,
     auto_keep_reasons: dict[str, str] | None = None,
     flask_notes: dict[str, str] | None = None,
+    equipped_slots_raw: list[dict[str, Any]] | None = None,
+    tree_summary: dict[str, Any] | None = None,
+    alloc_node_stats: list[tuple[str, list[str]]] | None = None,
+    auto_keep_live: bool = True,
+    boss: str | None = None,
 ) -> dict[str, list[str]]:
-    """Strip PoB inflation ('water') in place and set enemyIsBoss='Pinnacle'."""
+    """Strip PoB inflation ('water') in place and set enemyIsBoss (default 'Pinnacle')."""
     stripped, _records = dewater_build_with_records(
         worker,
         keep=keep,
         auto_keep_reasons=auto_keep_reasons,
         flask_notes=flask_notes,
+        equipped_slots_raw=equipped_slots_raw,
+        tree_summary=tree_summary,
+        alloc_node_stats=alloc_node_stats,
+        auto_keep_live=auto_keep_live,
+        boss=boss,
     )
     return stripped
 
@@ -77,16 +103,23 @@ def dewater_build_with_records(
     has_bloodsoaked_blade: bool | None = None,
     auto_keep_reasons: dict[str, str] | None = None,
     flask_notes: dict[str, str] | None = None,
+    equipped_slots_raw: list[dict[str, Any]] | None = None,
+    tree_summary: dict[str, Any] | None = None,
+    alloc_node_stats: list[tuple[str, list[str]]] | None = None,
+    auto_keep_live: bool = True,
+    boss: str | None = None,
+    provenance: dict[str, Any] | None = None,
 ) -> tuple[dict[str, list[str]], list[dict[str, Any]]]:
-    """De-water in place (2 pipelined RPC batches) and return reversible per-item records."""
+    """De-water in place (2 pipelined RPC batches + optional Pass 2 clamp) and return reversible records."""
     keep_set = _normalize_keep(keep)
-    stripped: dict[str, list[str]] = {
+    stripped: dict[str, Any] = {
         "config": [],
         "flasks": [],
         "skills": [],
         "party": [],
         "kept": [],
         "autoKept": [],
+        "autoClamped": [],
         "keepRejected": [],
     }
     records: list[dict[str, Any]] = []
@@ -101,6 +134,18 @@ def dewater_build_with_records(
             ("get_party", {}),
         ],
     )
+    eff_provenance = provenance if isinstance(provenance, dict) else fetch_dewater_provenance(worker)
+    flask_verdict = evaluate_flask_provenance(
+        worker,
+        items_res,
+        provenance=eff_provenance,
+        equipped_slots_raw=equipped_slots_raw,
+        has_bloodsoaked_blade=has_bloodsoaked_blade,
+        auto_keep_sustain=auto_keep_live,
+    )
+    eff_auto_keep = dict(auto_keep_reasons or {})
+    if flask_verdict.get("alchemistsGeniusReason"):
+        eff_auto_keep.setdefault("buffalchemistsgenius", str(flask_verdict["alchemistsGeniusReason"]))
 
     mutations: list[tuple[str, dict[str, Any]]] = []
     _dewater_config_and_custom_mods(
@@ -110,7 +155,10 @@ def dewater_build_with_records(
         stripped,
         mutations,
         records,
-        auto_keep_reasons=auto_keep_reasons,
+        auto_keep_reasons=eff_auto_keep or None,
+        auto_keep_live=auto_keep_live,
+        is_close_range=is_close_range_main_skill(skills_res, eff_provenance),
+        boss=boss,
     )
     _dewater_flasks(
         worker,
@@ -122,8 +170,19 @@ def dewater_build_with_records(
         records,
         has_bloodsoaked_blade=has_bloodsoaked_blade,
         flask_notes=flask_notes,
+        equipped_slots_raw=equipped_slots_raw,
+        flask_verdict=flask_verdict,
     )
-    _dewater_skills(skills_res, keep_set, known, stripped, mutations, records)
+    _dewater_skills(
+        skills_res,
+        keep_set,
+        known,
+        stripped,
+        mutations,
+        records,
+        items_res=items_res,
+        provenance=eff_provenance,
+    )
 
     party_fields = party_res.get("fields", {})
     non_empty_party = [k for k, v in party_fields.items() if str(v or "").strip()]
@@ -139,104 +198,36 @@ def dewater_build_with_records(
     if mutations:
         _call_batch(worker, mutations)
 
-    ig_reason = (auto_keep_reasons or {}).get("conditionenemyignited") or ""
-    if "IgniteChance" in ig_reason and any(
-        s.lower().startswith("conditionenemyignited=") for s in stripped.get("autoKept", [])
-    ):
-        _revoke_flask_inflated_ignite(worker, cfg_res, stripped, records)
+    from .dewater_clamp import run_pass2_clamp_and_verify
 
+    pass2_applied = run_pass2_clamp_and_verify(
+        worker,
+        cfg_res,
+        keep_set,
+        stripped,
+        records,
+        auto_keep_reasons=eff_auto_keep or None,
+        skills_res=skills_res,
+        flask_verdict=flask_verdict,
+        tree_summary=tree_summary,
+        equipped_slots_raw=equipped_slots_raw,
+        alloc_node_stats=alloc_node_stats,
+        auto_keep_live=auto_keep_live,
+    )
+
+    stripped["pass2Applied"] = pass2_applied
     stripped["keepRejected"] = _unmatched_keep(keep_set, known)
     return stripped, records
 
 
-def _revoke_flask_inflated_ignite(
-    worker: BridgeWorker,
-    cfg_res: dict[str, Any],
-    stripped: dict[str, list[str]],
-    records: list[dict[str, Any]],
-) -> None:
-    """Revoke `conditionEnemyIgnited` auto-keep if post-dewater `IgniteChance` fell below 100%."""
-    ig_var = "conditionEnemyIgnited"
-    ig_val: Any = True
-    for sec in cfg_res.get("sections", []):
-        for item in sec.get("items", []):
-            if str(item.get("var") or "").lower() == "conditionenemyignited":
-                ig_var = str(item["var"])
-                ig_val = item.get("value")
-                break
-    try:
-        st_batch = _call_batch(worker, [("get_stats", {})], raise_on_error=False)
-    except Exception:
-        return
-    if not st_batch or not isinstance(st_batch[0], dict) or st_batch[0].get("_error"):
-        return
-    post_stats = st_batch[0].get("stats")
-    if not isinstance(post_stats, dict):
-        return
-    post_ig = max(
-        _finite_float(post_stats.get("IgniteChance")),
-        _finite_float(post_stats.get("EnemyIgniteChance")),
-    )
-    if post_ig >= 100.0:
-        return
-    _call_batch(worker, [("reset_config", {"var": ig_var})])
-    stripped["autoKept"] = [
-        s for s in stripped.get("autoKept", []) if not s.lower().startswith("conditionenemyignited=")
-    ]
-    stripped["config"].append(f"{ig_var}={ig_val!r} -> reset (post-dewater IgniteChance {post_ig:.0f}% < 100%)")
-    records.append(
-        {
-            "dimension": "config",
-            "key": ig_var,
-            "label": f"{ig_var}={ig_val!r}",
-            "restore": [("set_config", {"var": ig_var, "value": ig_val})],
-            "revert": [("reset_config", {"var": ig_var})],
-            "probe": {"kind": "config", "var": ig_var},
-            "original": ig_val,
-        }
-    )
-
-
 def _probe_rpc_method(probe: dict[str, Any]) -> str:
     kind = probe.get("kind")
-    if kind in ("config", "customMods"):
+    if kind in ("config", "config_multi", "customMods"):
         return "list_config"
     if kind == "flask":
         return "list_items"
     if kind == "gem":
         return "list_skills"
-    raise ValueError(f"unknown probe kind {kind!r}")
-
-
-def _extract_probe_state(probe: dict[str, Any], res: dict[str, Any]) -> Any:
-    kind = probe.get("kind")
-    if kind == "customMods":
-        return _normalize_custom_mod_blocks(res.get("customMods", []))
-    if kind == "config":
-        for sec in res.get("sections", []):
-            for item in sec.get("items", []):
-                if item.get("var") == probe["var"]:
-                    return item.get("value")
-        return None
-    if kind == "flask":
-        for slot in res.get("slots", []):
-            if slot.get("name") == probe["slot"]:
-                return bool(slot.get("active"))
-        return None
-    if kind == "gem":
-        for group in res.get("groups", []):
-            if group.get("index") != probe["group"]:
-                continue
-            for gem in group.get("gems", []):
-                if gem.get("index") == probe["index"]:
-                    state: dict[str, Any] = {}
-                    for f in probe["fields"]:
-                        if f == "mainActiveSkill":
-                            state[f] = int(group.get("mainActiveSkill") or 1)
-                        else:
-                            state[f] = bool(gem.get(f, POB_GEM_FLAG_DEFAULTS.get(f, False)))
-                    return state
-        return None
     raise ValueError(f"unknown probe kind {kind!r}")
 
 
@@ -274,11 +265,3 @@ def verify_restored(
 ) -> dict[str, Any]:
     """Check that rolling back to ``before_code`` really reproduced the original build."""
     return verify_build(worker, before_digest, code=before_code or "")
-
-
-def _rpc_error_text(res: Any) -> str | None:
-    if not isinstance(res, dict):
-        return None
-    if res.get("ok") is False or res.get("_error"):
-        return str(res.get("error") or res.get("_error") or "RPC failed")
-    return None

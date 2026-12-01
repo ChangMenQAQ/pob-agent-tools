@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import updater as _updater
+from ..errors import enrich_permission_error, is_permission_error
 from ..locale_cfg import current_lang, normalize_lang
 from ..os_util import _is_pid_alive as _is_pid_alive
 from ..updater import detect_source_checkout_root, get_runtime_dir
@@ -59,6 +60,16 @@ def _prune_old_indexes(cache_dir: Path, pattern: str, keep: Path) -> None:
             pass
 
 
+def _mkdir_runtime_dir(path: Path) -> Path:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    except OSError as exc:
+        if is_permission_error(exc):
+            raise enrich_permission_error(exc, target_path=path) from exc
+        raise
+
+
 def _shared_cache_dir(
     runtime_dir: Path | None = None,
     *,
@@ -67,25 +78,19 @@ def _shared_cache_dir(
     """Resolve shared engine-scoped cache dir via updater.get_shared_cache_dir if present."""
     env_cache = os.environ.get("POB_CACHE_DIR", "").strip()
     if env_cache:
-        cache_dir = Path(env_cache)
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        return cache_dir
+        return _mkdir_runtime_dir(Path(env_cache))
 
     fn = getattr(_updater, "get_shared_cache_dir", None)
     if callable(fn):
         if pob_root is not None:
             try:
-                cache_dir = Path(fn(runtime_dir, pob_root=pob_root))
-                cache_dir.mkdir(parents=True, exist_ok=True)
-                return cache_dir
+                return _mkdir_runtime_dir(Path(fn(runtime_dir, pob_root=pob_root)))
             except TypeError:
                 # Older/in-flight updater.get_shared_cache_dir without pob_root kwarg:
                 # fall through to local explicit-pob_root check below.
                 pass
         else:
-            cache_dir = Path(fn(runtime_dir))
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            return cache_dir
+            return _mkdir_runtime_dir(Path(fn(runtime_dir)))
 
     rt = resolve_runtime_dir(runtime_dir)
     eng_candidate: Path | None = Path(pob_root) if pob_root is not None else None
@@ -115,9 +120,7 @@ def _shared_cache_dir(
         except OSError:
             pass
 
-    cache_dir = rt / "cache"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    return cache_dir
+    return _mkdir_runtime_dir(rt / "cache")
 
 
 def _holds_game_data(root: Path) -> bool:

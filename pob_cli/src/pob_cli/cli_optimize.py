@@ -1,4 +1,4 @@
-"""Batch, sweep, matrix, ROI ranking, A/B compare, and borrow Click commands for `pob` CLI."""
+"""Batch, sweep, matrix, and ROI ranking Click commands for `pob` CLI."""
 
 from __future__ import annotations
 
@@ -12,13 +12,12 @@ from .cli_common import (
     _emit_text,
     _merge_keep_tokens,
     _output_options,
-    _prepare_load_source_with_stage,
     _read_json_input,
-    _ref_stage_options,
     _target_option,
     invoke_daemon,
 )
-from .formatters import format_mutation_report, keep_rejected_warning, restore_warning
+from .cli_compare import cmd_borrow, cmd_compare
+from .formatters import format_dewater_summary_lines, format_mutation_report, restore_warning
 
 
 @click.command("batch")
@@ -40,6 +39,14 @@ from .formatters import format_mutation_report, keep_rejected_warning, restore_w
     help="Comma-separated readouts to attach (e.g. 'summary,audit,audit:full,matrix,calc:DPS;Mana,export').",
 )
 @_target_option(allow_slot_alias=True)
+@click.option(
+    "--ref-target",
+    "ref_target",
+    type=_SLOT_SLUG_TYPE,
+    default="ref",
+    show_default=True,
+    help="Reference build slot slug for `op: 'borrow'` steps (default: 'ref').",
+)
 @click.option("--json", "as_json", is_flag=True, help="Output raw JSON.")
 @_output_options
 def cmd_batch(
@@ -50,6 +57,7 @@ def cmd_batch(
     keep: tuple[str, ...],
     return_spec: str | None,
     target: str,
+    ref_target: str,
     as_json: bool,
     compact: bool,
     out_path: str | None,
@@ -59,6 +67,8 @@ def cmd_batch(
     ops = parsed.get("ops") if isinstance(parsed, dict) else parsed
     if not isinstance(ops, list):
         raise click.UsageError('Batch input must be a JSON list of operation objects (or `{"ops": [...]}`).')
+    if not ops:
+        raise click.ClickException("Batch operations list cannot be empty.")
 
     json_keep = parsed.get("keep") if isinstance(parsed, dict) else None
     eff_keep = _merge_keep_tokens(json_keep, keep)
@@ -74,6 +84,7 @@ def cmd_batch(
     return_sections = ret_parts or None
     params: dict[str, Any] = {
         "target": target,
+        "ref_target": ref_target,
         "ops": ops,
         "apply": apply,
         "no_undo": no_undo,
@@ -102,11 +113,13 @@ def cmd_batch(
                     parts.append(r_warn)
                 stripped = sec_val.get("inflationStripped")
                 if isinstance(stripped, dict):
-                    kept = stripped.get("kept") or []
-                    if kept:
-                        parts.append("**Kept (--keep)**: " + "; ".join(kept))
-                    for line in keep_rejected_warning(stripped):
-                        parts.append(line)
+                    parts.extend(
+                        format_dewater_summary_lines(
+                            stripped,
+                            cycle_envelope=sec_val.get("cycleEnvelope"),
+                            leading_newline=False,
+                        )
+                    )
             elif sec_name == "export":
                 code_str = (
                     sec_val
@@ -135,7 +148,21 @@ def cmd_batch(
     multiple=True,
     help="Keep build-guaranteed items in audit/matrix/Pinnacle scenarios.",
 )
+@click.option(
+    "--no-auto-keep",
+    "no_auto_keep",
+    is_flag=True,
+    help="Disable automatic mechanism-based config retention in Pinnacle/Uber scenarios.",
+)
 @_target_option(allow_slot_alias=True)
+@click.option(
+    "--ref-target",
+    "ref_target",
+    type=_SLOT_SLUG_TYPE,
+    default="ref",
+    show_default=True,
+    help="Reference build slot slug for `op: 'borrow'` steps (default: 'ref').",
+)
 @click.option("--json", "as_json", is_flag=True, help="Output raw JSON.")
 @_output_options
 def cmd_sweep(
@@ -145,7 +172,9 @@ def cmd_sweep(
     calc_keywords: tuple[str, ...],
     scenario: str | None,
     keep: tuple[str, ...],
+    no_auto_keep: bool,
     target: str,
+    ref_target: str,
     as_json: bool,
     compact: bool,
     out_path: str | None,
@@ -174,6 +203,8 @@ def cmd_sweep(
 
     if not isinstance(variants, list):
         raise click.UsageError('Sweep input must be a JSON list of variant objects (or `{"variants": [...]}`).')
+    if not variants:
+        raise click.ClickException("Sweep variants list cannot be empty.")
 
     if base_ops_str:
         parsed_base = _read_json_input(None, base_ops_str, label="--base-ops")
@@ -187,6 +218,7 @@ def cmd_sweep(
     eff_keep = _merge_keep_tokens(json_keep, keep)
     params: dict[str, Any] = {
         "target": target,
+        "ref_target": ref_target,
         "variants": variants,
         "base_ops": base_ops,
         "calc_keywords": eff_calcs or None,
@@ -194,6 +226,8 @@ def cmd_sweep(
     }
     if eff_keep:
         params["keep"] = eff_keep
+    if no_auto_keep:
+        params["no_auto_keep"] = True
     res = invoke_daemon("sweep", params, timeout=300.0)
     if as_json:
         _emit_json(res, compact=compact, out_path=out_path)
@@ -428,128 +462,6 @@ def cmd_rank_gems(
     if skipped_legacy:
         body += f"\n_Filtered legacy 3.28+ removed Awakened supports (pass --include-legacy to show): {', '.join(skipped_legacy[:8])}_"
     _emit_text(body, out_path=out_path)
-
-
-@click.command("compare")
-@click.argument("ref_source", required=False)
-@click.option(
-    "--keep",
-    "keep",
-    multiple=True,
-    help="Keep build-guaranteed config/flask/skill/customMods/party items during dewatering (repeatable or comma-separated).",
-)
-@click.option(
-    "--no-auto-keep",
-    "no_auto_keep",
-    is_flag=True,
-    help="Disable automatic mechanism-based config retention during Pinnacle dewatering.",
-)
-@_target_option(allow_slot_alias=True)
-@click.option(
-    "--ref-target",
-    "ref_target",
-    type=_SLOT_SLUG_TYPE,
-    default="ref",
-    show_default=True,
-    help="Reference build slot slug (default: 'ref').",
-)
-@_ref_stage_options
-@click.option("--json", "as_json", is_flag=True, help="Output raw JSON.")
-@_output_options
-def cmd_compare(
-    ref_source: str | None,
-    keep: tuple[str, ...],
-    no_auto_keep: bool,
-    target: str,
-    ref_target: str,
-    ref_stage: str | None,
-    ref_spec: str | None,
-    ref_item_set: str | None,
-    ref_skill_set: str | None,
-    as_json: bool,
-    compact: bool,
-    out_path: str | None,
-) -> None:
-    """Compare target build vs reference build across 3 baselines + tree/skill/equipment diffs."""
-    from .formatters import format_compare_markdown
-
-    params: dict[str, Any] = {"target": target, "ref_target": ref_target}
-    if keep:
-        params["keep"] = list(keep)
-    if no_auto_keep:
-        params["no_auto_keep"] = True
-    ref_frag: dict[str, str | None] = {}
-    if ref_source:
-        resolved_src, resolved_xml_code, ref_frag = _prepare_load_source_with_stage(ref_source)
-        if resolved_xml_code is not None:
-            params["ref_xml_code"] = resolved_xml_code
-        else:
-            params["ref_source"] = resolved_src
-    for pkey, fkey, cli_val in (
-        ("ref_stage", "stage", ref_stage),
-        ("ref_spec", "spec", ref_spec),
-        ("ref_item_set", "item_set", ref_item_set),
-        ("ref_skill_set", "skill_set", ref_skill_set),
-    ):
-        eff = cli_val if (cli_val is not None and cli_val.strip()) else ref_frag.get(fkey)
-        if eff and eff.strip():
-            params[pkey] = eff.strip()
-
-    res = invoke_daemon("compare", params)
-    if as_json:
-        _emit_json(res, compact=compact, out_path=out_path)
-        return
-
-    _emit_text(format_compare_markdown(res, target=target, ref_target=ref_target), out_path=out_path)
-
-
-@click.command("borrow")
-@click.option("--item-slot", "item_slot", help="Comma-separated equipment slot(s) to borrow from reference into target (e.g. 'Weapon 1,Amulet').")
-@click.option("--skill-group", "skill_group", help="Skill group ('main', index, or label) to borrow from reference into target.")
-@click.option("--apply", is_flag=True, help="Persist borrowed items/skills into target build.")
-@_target_option(allow_slot_alias=True)
-@click.option(
-    "--ref-target",
-    "ref_target",
-    type=_SLOT_SLUG_TYPE,
-    default="ref",
-    show_default=True,
-    help="Reference build slot slug (default: 'ref').",
-)
-@click.option("--json", "as_json", is_flag=True, help="Output raw JSON.")
-@_output_options
-def cmd_borrow(
-    item_slot: str | None,
-    skill_group: str | None,
-    apply: bool,
-    target: str,
-    ref_target: str,
-    as_json: bool,
-    compact: bool,
-    out_path: str | None,
-) -> None:
-    """Borrow items and/or a skill group from reference slot into target slot and compute exact delta."""
-    slots = [x.strip() for x in item_slot.split(",") if x.strip()] if item_slot else []
-    res = invoke_daemon(
-        "borrow",
-        {
-            "target": target,
-            "ref_target": ref_target,
-            "item_slots": slots,
-            "skill_group": skill_group,
-            "apply": apply,
-        },
-    )
-    if as_json:
-        _emit_json(res, compact=compact, out_path=out_path)
-        return
-
-    notices = (res.get("detail") or {}).get("notices") or []
-    report = format_mutation_report(f"Borrow from Reference Build (`{ref_target}` -> `{target}`)", res)
-    if notices:
-        notice_block = "\n#### Transplant Notices\n" + "\n".join(f"- {n}" for n in notices)
-        report += notice_block
-    _emit_text(report, out_path=out_path)
 
 
 def register_optimize_commands(group: click.Group) -> None:

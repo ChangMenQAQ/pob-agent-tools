@@ -33,10 +33,17 @@ from .client import (
 from .client import (
     _read_stats_cache as _read_stats_cache,
 )
+from .league_meta import (
+    extract_listing_trade_meta,
+    filter_securable_rows,
+    is_securable_listing,
+    resolve_trade_league,
+)
 from .ratelimit import TradeRateLimiter
 from .tw_names import (
     clear_tw_name_cache,
     localize_query_for_tw,
+    map_tw_league,
     to_tw_trade_name,
     unmapped_tw_ascii_fields,
 )
@@ -130,8 +137,13 @@ __all__ = [
     "_env_cookie",
     "_make_httpx_client",
     "clear_tw_name_cache",
+    "extract_listing_trade_meta",
+    "filter_securable_rows",
+    "is_securable_listing",
     "localize_query_for_tw",
+    "map_tw_league",
     "redact",
+    "resolve_trade_league",
     "seller_url",
     "tempfile",
     "to_tw_trade_name",

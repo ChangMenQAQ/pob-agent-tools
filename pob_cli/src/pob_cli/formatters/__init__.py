@@ -11,9 +11,14 @@ from .build_md import (
     _extract_metrics_block,
     _format_calc_cell,
     _safe_min_ele_max_hit,
-    format_compare_markdown,
     format_matrix_markdown,
     format_sweep_markdown,
+)
+from .compare_md import format_compare_markdown
+from .dewater_md import (
+    format_compare_dewater_lines,
+    format_cycle_burst_line,
+    format_dewater_summary_lines,
 )
 from .diagnose_compare_md import (
     format_diagnose_compare_markdown,
@@ -22,6 +27,7 @@ from .diagnose_compare_md import (
 from .diagnose_md import format_diagnose_markdown
 from .gamedata_md import format_game_data
 from .mutation_md import format_cautions, format_mutation_report
+from .price_md import render_single_price_markdown
 from .primitives import (
     LARGE_JSON_STDOUT_BYTES,
     POB_ESCAPE_RE,
@@ -67,7 +73,10 @@ __all__ = [
     "fmt_signed_pct",
     "format_bilingual",
     "format_cautions",
+    "format_compare_dewater_lines",
     "format_compare_markdown",
+    "format_cycle_burst_line",
+    "format_dewater_summary_lines",
     "format_diagnose_compare_markdown",
     "format_diagnose_markdown",
     "format_game_data",
@@ -79,6 +88,7 @@ __all__ = [
     "format_tree_markdown",
     "keep_rejected_warning",
     "lookup_localized_name",
+    "render_single_price_markdown",
     "render_table",
     "render_update_warning",
     "restore_warning",

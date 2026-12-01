@@ -8,6 +8,7 @@ from typing import Any
 from ..bridge_client import BridgeWorker
 from ..guardrails import GuardrailScope, check_input, check_input_item_raw, validate_url
 from ..snapshot import BuildScope
+from .batch_ops_borrow import BORROW_OP_KINDS, _op_borrow
 from .batch_ops_skills import (
     _op_add_group,
     _op_delete_group,
@@ -15,6 +16,7 @@ from .batch_ops_skills import (
     _op_set_group,
     _op_skill,
 )
+from .batch_types import resolve_flask_active_state
 from .batch_validate import validate_batch_op
 from .build_state import (
     _apply_class_ascendancy_in_place,
@@ -29,9 +31,11 @@ from .common import (
     _resolve_slot_from_items,
 )
 from .config import _apply_config_in_place
+from .item_db import _search_item_db_items
 from .item_edit import _apply_edit_item_mods_in_place
-from .items import _apply_anoint_in_place, _parse_flask_slots, _search_item_db_items
+from .items import _apply_anoint_in_place, _parse_flask_slots
 from .strict_args import opt_bool, parse_replace_mods, parse_token_list
+from .tattoos import _CLEAR_TOKENS, _attach_req_deficits, apply_tattoo_in_place
 from .tree import _apply_tree_changes_in_place, _resolve_node_token
 
 _BatchOpHandler = Callable[[BridgeWorker, dict[str, Any], _BatchCache, int], dict[str, Any]]
@@ -72,10 +76,14 @@ def _op_config(w: BridgeWorker, op: dict[str, Any], cache: _BatchCache, idx: int
 
 
 def _op_flask(w: BridgeWorker, op: dict[str, Any], cache: _BatchCache, idx: int) -> dict[str, Any]:
-    f_sel = op.get("index")
+    f_sel: Any = None
+    for k in ("index", "flask_index", "flaskIndex", "slot", "flask"):
+        if op.get(k) is not None:
+            f_sel = op[k]
+            break
     if f_sel is None:
-        f_sel = op.get("flask_index") if "flask_index" in op else op.get("flaskIndex", "all")
-    act = opt_bool(op, "active", default=True)
+        f_sel = "all"
+    act = resolve_flask_active_state(op, default=True)
     slots = _parse_flask_slots(f_sel)
     _call_batch(w, [("set_slot_active", {"slotName": s_name, "active": act}) for s_name in slots])
     cache.invalidate("items")
@@ -223,6 +231,29 @@ def _op_tree(w: BridgeWorker, op: dict[str, Any], cache: _BatchCache, idx: int) 
     if tree_cautions:
         step_entry["cautions"] = tree_cautions
     return step_entry
+
+
+def _op_tattoo(w: BridgeWorker, op: dict[str, Any], cache: _BatchCache, idx: int) -> dict[str, Any]:
+    node_val = op.get("node") if op.get("node") is not None else op.get("nodeId", op.get("node_id", op.get("id")))
+    if node_val is None or not str(node_val).strip():
+        raise ValueError(f"Batch op 'tattoo' at step {idx} requires 'node'.")
+    tattoo_val = op.get("tattoo") if op.get("tattoo") is not None else op.get("name")
+    reset_flag = opt_bool(op, "reset", "clear", default=False)
+    strict_req = opt_bool(op, "strictReq", "strict_req", default=False)
+    is_clear = bool(reset_flag) or (tattoo_val is not None and str(tattoo_val).strip().lower() in _CLEAR_TOKENS)
+    before_stats = {} if is_clear else ((w.call("get_stats", {}) or {}).get("stats") or {})
+    res = apply_tattoo_in_place(
+        w,
+        node=node_val,
+        tattoo=tattoo_val,
+        reset=reset_flag,
+        show_legacy=opt_bool(op, "showLegacy", "show_legacy", default=False),
+        cache=cache,
+    )
+    if not is_clear:
+        after_stats = (w.call("get_stats", {}) or {}).get("stats") or {}
+        _attach_req_deficits(res, before_stats, after_stats, strict_req=strict_req, hint_flag="`strictReq`")
+    return {"step": idx, "op": "tattoo", **res}
 
 
 def _op_tree_reset(w: BridgeWorker, op: dict[str, Any], cache: _BatchCache, idx: int) -> dict[str, Any]:
@@ -385,6 +416,8 @@ def _op_skill_rm(w: BridgeWorker, op: dict[str, Any], cache: _BatchCache, idx: i
 
 
 _BATCH_OP_HANDLERS: dict[str, _BatchOpHandler] = {
+    "borrow": _op_borrow,
+    "transplant": _op_borrow,
     "config": _op_config,
     "config_set": _op_config,
     "flask": _op_flask,
@@ -400,6 +433,8 @@ _BATCH_OP_HANDLERS: dict[str, _BatchOpHandler] = {
     "item_anoint": _op_anoint,
     "tree": _op_tree,
     "tree_change": _op_tree,
+    "tattoo": _op_tattoo,
+    "tree_tattoo": _op_tattoo,
     "tree_reset": _op_tree_reset,
     "reset_tree": _op_tree_reset,
     "import_tree_url": _op_import_tree_url,
@@ -443,6 +478,8 @@ def op_scope(op: Any) -> BuildScope:
         return BuildScope.ACTIVE_SETS
     kind = str(op.get("op") or op.get("type") or op.get("action") or "").strip().lower().replace("-", "_")
     if kind == "switch_main" and any(op.get(k) is not None for k in _SET_SWITCH_KEYS):
+        return BuildScope.SETS
+    if kind in BORROW_OP_KINDS and any(bool(op.get(k)) for k in ("tree", "borrow_tree", "borrowTree")):
         return BuildScope.SETS
     return _OP_SCOPES.get(kind, BuildScope.ACTIVE_SETS)
 

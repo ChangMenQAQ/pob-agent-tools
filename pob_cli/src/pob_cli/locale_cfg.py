@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import threading
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -225,13 +226,9 @@ def current_lang(runtime_dir: Path | None = None) -> str:
     return get_active_lang(runtime_dir)[0]
 
 
-def set_active_lang(lang: str, runtime_dir: Path | None = None) -> dict[str, Any]:
-    """Normalize `lang`, atomically persist `<runtime_dir>/config.json`, and return status dict."""
-    norm = normalize_lang(lang)
-    rt_dir = resolve_runtime_dir_l0(runtime_dir)
-    rt_dir.mkdir(parents=True, exist_ok=True)
+def _persist_runtime_config(rt_dir: Path, updates: dict[str, Any]) -> Path:
     cfg_path = rt_dir / "config.json"
-
+    rt_dir.mkdir(parents=True, exist_ok=True)
     payload: dict[str, Any] = {}
     if cfg_path.is_file():
         try:
@@ -241,15 +238,23 @@ def set_active_lang(lang: str, runtime_dir: Path | None = None) -> dict[str, Any
         except (OSError, ValueError, TypeError):
             payload = {}
 
-    payload["lang"] = norm
+    payload.update(updates)
     tmp_path = cfg_path.with_name(f".config.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp_path, cfg_path)
     except Exception:
-        tmp_path.unlink(missing_ok=True)
+        with suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
         raise
+    return cfg_path
 
+
+def set_active_lang(lang: str, runtime_dir: Path | None = None) -> dict[str, Any]:
+    """Normalize `lang`, atomically persist `<runtime_dir>/config.json`, and return status dict."""
+    norm = normalize_lang(lang)
+    rt_dir = resolve_runtime_dir_l0(runtime_dir)
+    cfg_path = _persist_runtime_config(rt_dir, {"lang": norm})
     return {"lang": norm, "configPath": str(cfg_path)}
 
 
@@ -327,25 +332,5 @@ def set_active_realm(realm: str, runtime_dir: Path | None = None) -> dict[str, A
     """Normalize `realm`, atomically persist `<runtime_dir>/config.json["realm"]`, and return status dict."""
     norm = normalize_realm(realm)
     rt_dir = resolve_runtime_dir_l0(runtime_dir)
-    rt_dir.mkdir(parents=True, exist_ok=True)
-    cfg_path = rt_dir / "config.json"
-
-    payload: dict[str, Any] = {}
-    if cfg_path.is_file():
-        try:
-            existing = json.loads(cfg_path.read_text(encoding="utf-8"))
-            if isinstance(existing, dict):
-                payload = dict(existing)
-        except (OSError, ValueError, TypeError):
-            payload = {}
-
-    payload["realm"] = norm
-    tmp_path = cfg_path.with_name(f".config.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp_path, cfg_path)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
-
+    cfg_path = _persist_runtime_config(rt_dir, {"realm": norm})
     return {"realm": norm, "tradeBaseUrl": REALM_TRADE_BASE_URLS[norm], "configPath": str(cfg_path)}

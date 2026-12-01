@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import os
 import sys
-from typing import Any
+from typing import Any, NoReturn
 
 import click
 
@@ -25,6 +24,49 @@ from .cli_lang import (
 from .cli_lang import (
     cmd_lang as cmd_lang,
 )
+from .os_util import env_flag
+
+
+def _fail_lifecycle_error(
+    message: str,
+    exc: BaseException,
+    *,
+    as_json: bool = False,
+    compact: bool = False,
+    out_path: str | None = None,
+    exit_code: int = DAEMON_FAILURE_EXIT_CODE,
+) -> NoReturn:
+    """Emit a clean lifecycle failure (text or JSON envelope) with idempotent `POB_RUNTIME_DIR` guidance."""
+    from .errors import (
+        append_runtime_dir_permission_hint,
+        format_runtime_dir_permission_hint,
+        has_runtime_dir_permission_hint,
+        is_permission_error,
+    )
+    from .updater.engine_lock import EngineBusyError
+
+    is_perm = not isinstance(exc, EngineBusyError) and (
+        is_permission_error(exc) or has_runtime_dir_permission_hint(message)
+    )
+    full_msg = append_runtime_dir_permission_hint(message, exc) if is_perm else message
+    if as_json:
+        payload: dict[str, Any] = {
+            "ok": False,
+            "error": full_msg,
+            "errorKind": "runtime_dir_permission" if is_perm else "daemon",
+        }
+        if is_perm:
+            target = (
+                getattr(exc, "target_path", None)
+                or getattr(exc, "filename", None)
+                or getattr(exc, "filename2", None)
+            )
+            payload["hint"] = format_runtime_dir_permission_hint(target)
+        _emit_json(payload, compact=compact, out_path=out_path, sanitize=False)
+        raise click.exceptions.Exit(exit_code) from exc
+    err = click.ClickException(full_msg)
+    err.exit_code = exit_code
+    raise err from exc
 
 
 @click.command("_daemon", hidden=True)
@@ -95,9 +137,7 @@ def cmd_serve(
         raise click.exceptions.Exit(1) from exc
     except (OSError, RuntimeError) as exc:
         detail = str(exc).strip() or type(exc).__name__
-        err = click.ClickException(f"PoB daemon failed to start: {detail}")
-        err.exit_code = DAEMON_FAILURE_EXIT_CODE
-        raise err from exc
+        _fail_lifecycle_error(f"PoB daemon failed to start: {detail}", exc)
 
 
 @click.command("bootstrap")
@@ -157,21 +197,28 @@ def cmd_bootstrap(
         )
     except EngineGateError as exc:
         detail = str(exc).strip() or type(exc).__name__
-        err = click.ClickException(f"PoB engine bootstrap gate check failed: {detail}")
-        err.exit_code = DAEMON_FAILURE_EXIT_CODE
-        raise err from exc
+        _fail_lifecycle_error(
+            f"PoB engine bootstrap gate check failed: {detail}",
+            exc,
+            as_json=as_json,
+            compact=compact,
+            out_path=out_path,
+        )
     except EngineLockError as exc:  # busy or read-only engine folder: nothing wrong with the request
-        err = click.ClickException(str(exc).strip() or type(exc).__name__)
-        err.exit_code = DAEMON_FAILURE_EXIT_CODE
-        raise err from exc
+        detail = str(exc).strip() or type(exc).__name__
+        _fail_lifecycle_error(detail, exc, as_json=as_json, compact=compact, out_path=out_path)
     except UpdateError as exc:
         detail = str(exc).strip() or type(exc).__name__
         raise click.ClickException(detail) from exc
     except OSError as exc:
         detail = str(exc).strip() or type(exc).__name__
-        err = click.ClickException(f"PoB engine bootstrap failed: {detail}")
-        err.exit_code = DAEMON_FAILURE_EXIT_CODE
-        raise err from exc
+        _fail_lifecycle_error(
+            f"PoB engine bootstrap failed: {detail}",
+            exc,
+            as_json=as_json,
+            compact=compact,
+            out_path=out_path,
+        )
     warn = get_update_warning(res)
     if warn:
         res["updateWarning"] = warn
@@ -191,6 +238,12 @@ def cmd_bootstrap(
             ["Updated Files", res.get("updatedFilesCount") if res.get("updatedFilesCount") is not None else "-"],
             ["Source", res.get("source") or "github"],
         ]
+        if res.get("failureStage"):
+            rows.append(["Failure Stage", res["failureStage"]])
+        if res.get("targetUrl"):
+            rows.append(["Target URL", res["targetUrl"]])
+        if res.get("networkError"):
+            rows.append(["Network Error", res["networkError"]])
         body = "### PoB Engine Bootstrap\n" + render_table(["Field", "Value"], rows)
         _emit_text(_prepend_warning(body, res), out_path=out_path)
 
@@ -220,11 +273,20 @@ def cmd_update(
     import http.client
 
     from .daemon import DaemonRequestError, call_daemon, emit_stderr_update_alert, read_daemon_state
-    from .errors import CrossGameHallucinationError
+    from .errors import (
+        CrossGameHallucinationError,
+        has_runtime_dir_permission_hint,
+        is_permission_error,
+    )
     from .formatters import render_table
-    from .updater import STATE_BOOTSTRAP_MISSING, check_and_apply_updates, get_update_warning
+    from .updater import (
+        STATE_BOOTSTRAP_MISSING,
+        EngineLockError,
+        check_and_apply_updates,
+        get_update_warning,
+    )
 
-    eff_offline = bool(offline or os.environ.get("POB_OFFLINE", "").strip().lower() in ("1", "true", "yes", "on"))
+    eff_offline = bool(offline or env_flag("POB_OFFLINE"))
     res: dict[str, Any] | None = None
     if read_daemon_state() is not None:
         try:
@@ -248,21 +310,35 @@ def cmd_update(
         except (RuntimeError, OSError, http.client.HTTPException, ValueError) as exc:
             if "not running" not in str(exc).lower():
                 detail = str(exc).strip() or type(exc).__name__
-                err = click.ClickException(
-                    f"PoB daemon failure during 'update': {detail}\n"
-                    "Run `pob stop` and retry; check daemon logs in the runtime directory if this persists."
+                is_perm = is_permission_error(exc) or has_runtime_dir_permission_hint(detail)
+                msg = (
+                    f"PoB daemon failure during 'update': {detail}"
+                    if is_perm
+                    else (
+                        f"PoB daemon failure during 'update': {detail}\n"
+                        "Run `pob stop` and retry; check daemon logs in the runtime directory if this persists."
+                    )
                 )
-                err.exit_code = DAEMON_FAILURE_EXIT_CODE
-                raise err from exc
+                _fail_lifecycle_error(msg, exc, as_json=as_json, compact=compact, out_path=out_path)
 
     if res is None:
-        res = check_and_apply_updates(
-            check_only=check_only,
-            force=force,
-            proxy=proxy,
-            mirror=mirror,
-            offline=eff_offline,
-        )
+        try:
+            res = check_and_apply_updates(
+                check_only=check_only,
+                force=force,
+                proxy=proxy,
+                mirror=mirror,
+                offline=eff_offline,
+            )
+        except (EngineLockError, OSError) as exc:
+            detail = str(exc).strip() or type(exc).__name__
+            _fail_lifecycle_error(
+                f"PoB engine update failed: {detail}",
+                exc,
+                as_json=as_json,
+                compact=compact,
+                out_path=out_path,
+            )
         warn = get_update_warning(res)
         if warn:
             res["updateWarning"] = warn
@@ -301,11 +377,43 @@ def cmd_update(
 def cmd_status(as_json: bool, compact: bool, out_path: str | None) -> None:
     """Show daemon status, engine versions, update state, and loaded builds across slots."""
     from .daemon import emit_stderr_update_alert
+    from .errors import has_runtime_dir_permission_hint, is_permission_error
     from .formatters import render_table
     from .guardrails import get_auth_env_status
+    from .updater import MIN_COMPATIBLE_POB_VERSION, apply_min_compat_to_status
 
-    res = invoke_daemon("status")
-    upd = res.get("updateStatus") or {}
+    try:
+        res = invoke_daemon("status")
+    except click.ClickException as exc:
+        if as_json:
+            cause = exc.__cause__
+            is_perm = (cause is not None and is_permission_error(cause)) or has_runtime_dir_permission_hint(exc.message)
+            if is_perm:
+                _fail_lifecycle_error(
+                    exc.message,
+                    cause or exc,
+                    as_json=True,
+                    compact=compact,
+                    out_path=out_path,
+                    exit_code=exc.exit_code,
+                )
+        raise
+    except OSError as exc:
+        detail = str(exc).strip() or type(exc).__name__
+        _fail_lifecycle_error(
+            f"PoB daemon failure during 'status': {detail}",
+            exc,
+            as_json=as_json,
+            compact=compact,
+            out_path=out_path,
+        )
+    m = res.get("main", {})
+    m_hello = m.get("hello") or {}
+    upd_raw = res.get("updateStatus") if isinstance(res.get("updateStatus"), dict) else {}
+    pob_ver_raw = upd_raw.get("localPobVersion") or m_hello.get("pobVersion")
+    apply_min_compat_to_status(res, pob_ver_raw)
+    upd = res["updateStatus"]
+    below_min = bool(upd.get("belowMinCompatible"))
     if str(upd.get("state") or "").startswith("degraded_") or res.get("updateWarning"):
         emit_stderr_update_alert(upd)
 
@@ -313,10 +421,8 @@ def cmd_status(as_json: bool, compact: bool, out_path: str | None) -> None:
         _emit_json(res, compact=compact, out_path=out_path)
         return
 
-    m = res.get("main", {})
-    m_hello = m.get("hello") or {}
-
-    pob_ver = upd.get("localPobVersion") or m_hello.get("pobVersion") or "-"
+    pob_ver = pob_ver_raw or "-"
+    min_ver = upd.get("minCompatiblePobVersion") or MIN_COMPATIBLE_POB_VERSION
     tools_ver = upd.get("pobToolsVersion") or "-"
     data_ver = upd.get("dataVersion") or "-"
     upd_state = upd.get("state") or "-"
@@ -364,9 +470,10 @@ def cmd_status(as_json: bool, compact: bool, out_path: str | None) -> None:
         f"POE_CN_COOKIE={'set' if auth.get('poeCnCookie') else 'unset'}\n"
     )
     lang_lbl = res.get("lang") or "-"
+    pob_lbl = f"{pob_ver}` (below min `{min_ver}`)" if below_min else f"{pob_ver}`"
     header = (
         f"Daemon PID: `{res.get('pid')}` | Uptime: `{res.get('uptimeSec')}s` | "
-        f"PoB: `{pob_ver}` | PobTools: `{tools_ver}` | Data: `{data_ver}` | Lang: `{lang_lbl}` | Update: `{upd_state}`\n"
+        f"PoB: `{pob_lbl} | PobTools: `{tools_ver}` | Data: `{data_ver}` | Lang: `{lang_lbl}` | Update: `{upd_state}`\n"
     )
     body = header + auth_line + render_table(["Slot", "State", "Class", "Ascendancy", "Level", "Undo/Redo"], rows)
     _emit_text(_prepend_warning(body, res), out_path=out_path)

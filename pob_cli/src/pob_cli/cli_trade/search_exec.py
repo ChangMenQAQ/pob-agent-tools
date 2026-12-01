@@ -13,7 +13,13 @@ from ..cli_common import _emit_json
 from ..errors import BootstrapMissingError, CrossGameHallucinationError
 from ..guardrails import GuardrailScope, check_input, validate_url
 from ..locale_cfg import current_realm
-from ..trade_client import TradeError, localize_query_for_tw, seller_url, unmapped_tw_ascii_fields
+from ..trade_client import (
+    TradeError,
+    extract_listing_trade_meta,
+    localize_query_for_tw,
+    seller_url,
+    unmapped_tw_ascii_fields,
+)
 from ..trade_eval import Candidate, compare_items, score_deltas, verify_candidates_batch
 from ..trade_item import (
     build_english_item_text,
@@ -26,7 +32,10 @@ from ..trade_query import (
     OPEN_AFFIX_ID,
     OPEN_PREFIX_ID,
     OPEN_SUFFIX_ID,
+    apply_exact_item_filters,
     build_query,
+    is_uncategorized_trade_slot,
+    merge_armour_filters,
     plan_stats,
 )
 from ..trade_query.auto_query import apply_cli_filters_to_auto_query as _apply_cli_filters_to_auto_query
@@ -36,9 +45,9 @@ from .common import (
     _conversion_payload,
     _err_utf8,
     _is_known_slot,
-    _listing_trade_meta,
     _price_of,
     _trade_error,
+    _uncategorized_slot_note,
     _weighted_sum_of,
 )
 from .fresh_bargain import _fetch_with_fresh_and_market, _price_chaos
@@ -59,19 +68,10 @@ def _validate_search_inputs(
     no_compare: bool,
     current_item_file: str | None,
     sort_by: str,
-    status: str = "available",
-    securable: bool = False,
     max_per_seller: int = 2,
     item_name: str | None = None,
     item_type: str | None = None,
-) -> tuple[str, str] | None:
-    if securable:
-        status_src = ctx.get_parameter_source("status")
-        if status_src != click.core.ParameterSource.DEFAULT and status != "securable":
-            _err_utf8(f"--securable conflicts with --status {status!r}; omit --status or pass --status securable.")
-            ctx.exit(1)
-            return None
-        status = "securable"
+) -> str | None:
     if max_per_seller < 0:
         _err_utf8("--max-per-seller must be 0 or greater.")
         ctx.exit(1)
@@ -109,7 +109,7 @@ def _validate_search_inputs(
         _err_utf8(f"Unknown slot {slot!r}; pass a known --slot, --category, or --no-category.")
         ctx.exit(1)
         return None
-    return sort_by, status
+    return sort_by
 
 
 def _build_candidates_from_rows(
@@ -129,6 +129,9 @@ def _build_candidates_from_rows(
 ) -> list[Candidate]:
     candidates: list[Candidate] = []
     for row in rows:
+        listing_meta = extract_listing_trade_meta(row)
+        if listing_meta["tradeMode"] != "securable":
+            continue
         raw_item = row.get("item") or {}
         try:
             text = build_english_item_text(raw_item, realm=realm)
@@ -152,7 +155,9 @@ def _build_candidates_from_rows(
 
         deltas = compare_items(current, item, weights=weight_map, preferred=preferred)
         amount, price_currency = _price_of(row)
-        trade_mode, gold_fee, price_type = _listing_trade_meta(row)
+        trade_mode = listing_meta["tradeMode"]
+        gold_fee = listing_meta["goldFee"]
+        price_type = listing_meta["priceType"]
         candidate = Candidate(
             raw=row,
             item=item,
@@ -303,11 +308,14 @@ def _build_effective_trade_query(
     item_name: str | None,
     item_type: str | None,
     corrupted: str | None,
+    exact_filters: dict[str, Any] | None = None,
+    armour_filters: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[Any, dict[str, Any], dict[str, Any], int | None]:
     plan = plan_stats(
         requests,
         entries,
         slot=slot,
+        category=resolved_category,
         allow_conversion=allow_conversion,
         convert_to=convert_to,
         rarity=rarity,
@@ -327,6 +335,8 @@ def _build_effective_trade_query(
         "name": item_name,
         "item_type": item_type,
         "corrupted": corrupted,
+        **(exact_filters or {}),
+        "armour_filters": armour_filters,
     }
     is_auto = isinstance(auto_query_body, dict)
     auto_complexity: int | None = None
@@ -363,7 +373,10 @@ def _build_effective_trade_query(
             name=item_name,
             item_type=item_type,
             corrupted=corrupted,
+            armour_filters=merge_armour_filters(plan.armour_filters, armour_filters) or None,
         )
+        if exact_filters:
+            apply_exact_item_filters(query, **exact_filters)
         if str(search_sort).startswith("sum"):
             merged_stats = (query.get("query") or {}).get("stats") or []
             if not any(isinstance(g, dict) and g.get("type") == "weight" for g in merged_stats):
@@ -417,6 +430,8 @@ def _execute_trade_api_query(
     item_name: str | None = None,
     item_type: str | None = None,
     corrupted: str | None = None,
+    exact_filters: dict[str, Any] | None = None,
+    armour_filters: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     import pob_cli.cli_trade as _ct
 
@@ -434,12 +449,13 @@ def _execute_trade_api_query(
             "realm": eff_realm,
         }
         try:
-            league_name = _ct._resolve_league(league, **resolve_kw)
+            league_name, league_warning = _ct.resolve_trade_league(league, **resolve_kw)
         except TradeError as exc:
             _trade_error(ctx, exc)
             return None
-        league_warning = getattr(client, "league_warning", None)
-        league_warning = league_warning if isinstance(league_warning, str) and league_warning else None
+        if not league_warning:
+            client_warn = getattr(client, "league_warning", None)
+            league_warning = client_warn if isinstance(client_warn, str) and client_warn else None
         if league_warning:
             _err_utf8(f"Warning: {league_warning}")
         try:
@@ -510,12 +526,17 @@ def _execute_trade_api_query(
                 item_name=item_name,
                 item_type=item_type,
                 corrupted=corrupted,
+                exact_filters=exact_filters,
+                armour_filters=armour_filters,
             )
             is_auto = isinstance(auto_query_body, dict)
         except ValueError as exc:
             _err_utf8(str(exc))
             ctx.exit(1)
             return None
+
+        for hint in getattr(plan, "hints", ()):
+            _err_utf8(f"Hint: {hint}")
 
         if dump_query:
             payload = {
@@ -530,6 +551,10 @@ def _execute_trade_api_query(
                 "benchOptions": bench_options,
                 "query": query,
             }
+            if getattr(plan, "hints", None):
+                payload["hints"] = plan.hints
+            if resolved_category is None and is_uncategorized_trade_slot(slot):
+                payload["slotNote"] = _uncategorized_slot_note(slot)
             if is_auto:
                 payload["autoQuery"] = True
                 payload["complexity"] = auto_complexity

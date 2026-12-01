@@ -9,9 +9,63 @@ from typing import Any
 from ..bridge_client import BridgeWorker
 from ..game_data.tree_graph import PrunableBranch, build_passive_graph, find_prunable_branches
 from ..snapshot import _call_batch
+from .agnostic_lock import AGNOSTIC_BRICK_CAUTION, THE_AGNOSTIC_NODE_ID, has_agnostic_cws_loop
+from .prune_loss import (
+    DEFAULT_MAX_DPS_LOSS_PCT,
+    DEFAULT_MAX_EHP_LOSS_PCT,
+    DEFAULT_MAX_REGEN_LOSS_PCT,
+    branch_has_stats,
+    collapse_variants,
+    evaluate_loss_guardrails,
+    has_measurable_change,
+    sort_key_for_branch,
+)
 from .tree_sockets import enrich_tree_sockets
 
-_MAX_EVAL_CANDIDATES = 80
+_DEFAULT_MIN_EVAL_CANDIDATES = 36
+
+
+def _prioritize_prune_branches(branches: list[PrunableBranch], limit: int) -> list[PrunableBranch]:
+    """Prioritize empty sockets, leaf masteries, distinct dead-end wheels, and short 1-3pt twigs within `limit`."""
+    if len(branches) <= limit:
+        return branches
+
+    empty_socks: list[PrunableBranch] = []
+    masteries: list[PrunableBranch] = []
+    wheel_cands: list[PrunableBranch] = []
+    multi_pt_twigs: list[PrunableBranch] = []
+    one_pt_leaves: list[PrunableBranch] = []
+    rest: list[PrunableBranch] = []
+
+    for br in branches:
+        if br.kind == "empty_socket" or br.includes_empty_socket_ids:
+            empty_socks.append(br)
+        elif br.kind == "mastery":
+            masteries.append(br)
+        elif br.kind in ("wheel", "wheel_spur"):
+            wheel_cands.append(br)
+        elif br.kind == "twig" and 2 <= br.points <= 3:
+            multi_pt_twigs.append(br)
+        elif br.kind in ("twig", "leaf") and br.points <= 3:
+            one_pt_leaves.append(br)
+        else:
+            rest.append(br)
+
+    # Pick one representative (fewest points) per distinct dead-end wheel before secondary sub-branches.
+    wheel_cands.sort(key=lambda b: (0 if b.kind == "wheel" else 1, b.points, b.node_ids))
+    distinct_wheels: list[PrunableBranch] = []
+    extra_wheels: list[PrunableBranch] = []
+    seen_wheels: set[str] = set()
+    for br in wheel_cands:
+        wkey = br.wheel_name or br.key
+        if wkey not in seen_wheels:
+            seen_wheels.add(wkey)
+            distinct_wheels.append(br)
+        else:
+            extra_wheels.append(br)
+
+    ordered = empty_socks + masteries + distinct_wheels + multi_pt_twigs + one_pt_leaves + extra_wheels + rest
+    return ordered[:limit]
 
 
 def _num(val: Any) -> float | None:
@@ -27,11 +81,25 @@ def _num(val: Any) -> float | None:
         return None
 
 
+def _net_regen(stats: dict[str, Any], res: str) -> float | None:
+    """Net `res` regen per second: `Net{res}Regen` when PoB set it, else `{res}RegenRecovery`.
+
+    PoB's CalcDefence only sets `Net*Regen` when the build has self damage over time
+    (`TotalBuildDegen ~= 0`); without it `*RegenRecovery` (regen minus regen-side degens such as
+    The Agnostic's mana sacrifice) is the same value and is always present.
+    """
+    net = _num(stats.get(f"Net{res}Regen"))
+    return net if net is not None else _num(stats.get(f"{res}RegenRecovery"))
+
+
 def evaluate_prune_guardrails(
     base_stats: dict[str, Any],
     cand_stats: dict[str, Any],
+    *,
+    removed_ids: set[int] | None = None,
+    agnostic_locked: bool = False,
 ) -> dict[str, Any]:
-    """Check attribute requirements, elemental resist caps, mana/life reservation, and hit/trigger cliffs."""
+    """Check attributes, resist caps, mana/life reservation and sustain, build locks, and hit/trigger cliffs."""
     violations: list[str] = []
     details: dict[str, Any] = {}
 
@@ -102,6 +170,30 @@ def evaluate_prune_guardrails(
         details["lifeUnreserved"] = {"before": base_lu, "after": round(new_lu, 1)}
         violations.append(f"LifeUnreserved {new_lu:.0f}<=0")
 
+    # 3b. Sustain: a removal that turns net regen from >= 0 to negative.
+    # Mana: only matters while skills pay mana (e.g. dropping Blood Magic re-enables The Agnostic's
+    # 20%/s mana sacrifice, draining a pool PoB's static ManaUnreserved >= ManaCost check reports as full).
+    # Life / Energy Shield: a continuous drain (e.g. Righteous Fire out-pacing regen) is fatal with or
+    # without LifeCost, so the pool rule does not depend on a skill cost.
+    base_mnet = _net_regen(base_stats, "Mana")
+    new_mnet = _net_regen(cand_stats, "Mana")
+    mana_cost = _num(cand_stats.get("ManaCost")) or 0.0
+    if base_mnet is not None and new_mnet is not None and base_mnet >= -0.5 and new_mnet < -0.5 and mana_cost > 0.0:
+        details["netManaRegen"] = {"before": round(base_mnet, 1), "after": round(new_mnet, 1), "cost": mana_cost}
+        violations.append(f"NetManaRegen {new_mnet:.0f}/s<0 with ManaCost {mana_cost:.0f}")
+
+    for res, label in (("Life", "life"), ("EnergyShield", "energy shield")):
+        base_net = _net_regen(base_stats, res)
+        new_net = _net_regen(cand_stats, res)
+        if base_net is not None and new_net is not None and base_net >= -0.5 and new_net < -0.5:
+            details[f"net{res}Regen"] = {"before": round(base_net, 1), "after": round(new_net, 1)}
+            violations.append(f"Net{res}Regen {new_net:.0f}/s<0 ({label} drains)")
+
+    # 3c. Build-locked keystones the static stat diff cannot see (CWS needs The Agnostic's ES=0 lock).
+    if agnostic_locked and THE_AGNOSTIC_NODE_ID in (removed_ids or set()):
+        details["buildLock"] = {"nodeId": THE_AGNOSTIC_NODE_ID, "caution": AGNOSTIC_BRICK_CAUTION}
+        violations.append("The Agnostic ES=0 lock (CWS)")
+
     # 4. HitChance & Trigger cliff check.
     base_hit = _num(base_stats.get("HitChance"))
     new_hit = _num(cand_stats.get("HitChance"))
@@ -143,39 +235,37 @@ def _branch_label(br: PrunableBranch, nodes: dict[int, dict[str, Any]]) -> tuple
     return " + ".join(names_en), (" + ".join(names_zh) if names_zh else None)
 
 
-def _sort_key_for_branch(entry: dict[str, Any], sort_by: str) -> tuple[Any, ...]:
-    is_empty = 0 if entry.get("kind") == "empty_socket" else 1
-    dps_pt = float(entry.get("dpsPctPerPt") or 0.0)
-    ehp_pt = float(entry.get("ehpPctPerPt") or 0.0)
-    pts = int(entry.get("points") or 1)
-    # Least loss (highest signed Δ%/pt; negative loss = positive gain) sorts first!
-    if sort_by == "ehp":
-        return (-round(ehp_pt, 6), is_empty, -round(dps_pt, 6), -pts, entry.get("nodeIds") or [])
-    if sort_by == "pts":
-        return (-pts, is_empty, -round(dps_pt, 6), -round(ehp_pt, 6), entry.get("nodeIds") or [])
-    return (-round(dps_pt, 6), is_empty, -round(ehp_pt, 6), -pts, entry.get("nodeIds") or [])
-
-
 def prune_tree(
     worker: BridgeWorker,
     *,
     top: int = 15,
     max_branch_pts: int = 5,
-    sort_by: str = "dps",
+    sort_by: str = "worst",
     include_unsafe: bool = False,
     include_occupied_sockets: bool = False,
     target_slot: str = "main",
+    max_dps_loss_pct: float = DEFAULT_MAX_DPS_LOSS_PCT,
+    max_ehp_loss_pct: float = DEFAULT_MAX_EHP_LOSS_PCT,
+    max_regen_loss_pct: float = DEFAULT_MAX_REGEN_LOSS_PCT,
 ) -> dict[str, Any]:
     """Identify and rank connectivity-preserving prunable passive branches with safety guardrails (<0.5s)."""
     t0 = time.perf_counter()
-    sort_norm = (sort_by or "dps").strip().lower()
-    if sort_norm not in ("dps", "ehp", "pts"):
-        raise ValueError(f"Invalid sort mode {sort_by!r}; expected 'dps', 'ehp', or 'pts'.")
+    sort_norm = (sort_by or "worst").strip().lower()
+    if sort_norm not in ("worst", "dps", "ehp", "pts"):
+        raise ValueError(f"Invalid sort mode {sort_by!r}; expected 'worst', 'dps', 'ehp', or 'pts'.")
     max_pts = max(1, min(12, int(max_branch_pts)))
     top_n = max(1, int(top))
 
     with worker.lock:
         tree_state, items_res = _call_batch(worker, [("get_tree_state", {}), ("list_items", {})])
+        # CWS-lock detection is an optional enhancement: a failing `list_skills` degrades to
+        # "no gem evidence" instead of failing the whole prune.
+        skills_res: dict[str, Any] = {}
+        skills_batch = _call_batch(worker, [("list_skills", {})], raise_on_error=False)
+        sk = skills_batch[0] if skills_batch else None
+        if isinstance(sk, dict) and sk.get("ok") is not False and not sk.get("error") and not sk.get("_error"):
+            skills_res = sk
+        agnostic_locked = has_agnostic_cws_loop(items_res or {}, skills_res)
         tree_version = tree_state.get("treeVersion")
         nodes_db = worker.get_cached_tree_data(tree_version).get("nodes", {})
         dynamic_nodes = tree_state.get("dynamicNodes") or []
@@ -204,8 +294,9 @@ def prune_tree(
             include_occupied_sockets=include_occupied_sockets,
         )
 
-        # Bound batch size to keep total latency well under 0.5s while prioritizing high-value prune shapes.
-        eval_branches = branches[:_MAX_EVAL_CANDIDATES]
+        # Bound batch size to keep 123pt trees under <0.9s while scaling automatically with `--top`.
+        eval_cap = max(_DEFAULT_MIN_EVAL_CANDIDATES, top_n * 2)
+        eval_branches = _prioritize_prune_branches(branches, eval_cap)
         eval_payload = [
             {"key": br.key, "mode": "remove", "nodeIds": list(br.node_ids)}
             for br in eval_branches
@@ -246,7 +337,26 @@ def prune_tree(
         ehp_pct = (ehp_delta / base_ehp * 100.0) if base_ehp > 0.0 else 0.0
         pts = max(1, br.points)
 
-        guardrails = evaluate_prune_guardrails(base_stats, out_st)
+        guardrails = evaluate_prune_guardrails(
+            base_stats, out_st, removed_ids=set(br.node_ids), agnostic_locked=agnostic_locked
+        )
+        loss_viol, loss_details = evaluate_loss_guardrails(
+            base_stats,
+            out_st,
+            dps_key=dps_key,
+            max_dps_loss_pct=max_dps_loss_pct,
+            max_ehp_loss_pct=max_ehp_loss_pct,
+            max_regen_loss_pct=max_regen_loss_pct,
+        )
+        if loss_viol:
+            guardrails["violations"].extend(loss_viol)
+            guardrails["details"].update(loss_details)
+            guardrails["safe"] = False
+        # No stat PoB reports moved, yet the branch has effects: PoB does not model them (e.g. "cannot be
+        # crit if stunned recently", stun threshold). Zero measured loss is not proof the points are free.
+        status = "safe" if guardrails["safe"] else "unsafe"
+        if status == "safe" and not has_measurable_change(base_stats, out_st) and branch_has_stats(br.node_ids, graph.nodes):
+            status = "unverified"
         lbl_en, lbl_zh = _branch_label(br, graph.nodes)
         ids_csv = ",".join(str(x) for x in br.node_ids)
 
@@ -270,14 +380,19 @@ def prune_tree(
                 "ehpDelta": round(ehp_delta, 2),
                 "ehpPct": round(ehp_pct, 3),
                 "ehpPctPerPt": round(ehp_pct / pts, 3),
-                "safe": guardrails["safe"],
+                "safe": status == "safe",
+                "status": status,
                 "guardrails": guardrails,
                 "deallocCommand": f"pob tree change{target_flag} --deallocate {ids_csv}",
             }
         )
 
-    safe_list = sorted([c for c in all_candidates if c["safe"]], key=lambda c: _sort_key_for_branch(c, sort_norm))
-    unsafe_list = sorted([c for c in all_candidates if not c["safe"]], key=lambda c: _sort_key_for_branch(c, sort_norm))
+    def _ranked(status: str) -> list[dict[str, Any]]:
+        return sorted(
+            [c for c in all_candidates if c["status"] == status], key=lambda c: sort_key_for_branch(c, sort_norm)
+        )
+
+    safe_list, unsafe_list, unverified_list = _ranked("safe"), _ranked("unsafe"), _ranked("unverified")
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     out: dict[str, Any] = {
@@ -291,9 +406,17 @@ def prune_tree(
         "evaluatedCount": len(all_candidates),
         "safeCount": len(safe_list),
         "unsafeCount": len(unsafe_list),
-        "safeBranches": safe_list[:top_n],
-        "unsafeBranches": unsafe_list[:top_n],
-        "candidates": safe_list + unsafe_list,
+        "unverifiedCount": len(unverified_list),
+        "lossLimits": {
+            "dpsPct": max_dps_loss_pct,
+            "ehpPct": max_ehp_loss_pct,
+            "lifeRegenPct": max_regen_loss_pct,
+        },
+        # Display lists keep one branch per wheel (best-ranked); `candidates` keeps every variant.
+        "safeBranches": collapse_variants(safe_list)[:top_n],
+        "unsafeBranches": collapse_variants(unsafe_list)[:top_n],
+        "unverifiedBranches": collapse_variants(unverified_list)[:top_n],
+        "candidates": safe_list + unverified_list + unsafe_list,
         "socketSummary": socket_summary,
         "elapsedMs": elapsed_ms,
         "luaEvalMs": eval_res.get("elapsedMs"),

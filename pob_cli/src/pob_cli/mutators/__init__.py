@@ -45,6 +45,14 @@ from .config import (
     _split_custom_mod_lines,
     modify_config,
 )
+from .item_db import (
+    DB_STAT_SORT_MAX,
+    ITEM_DB_TEMPLATE_NOTE,
+    _search_item_db_items,
+    list_item_db_sorts,
+    query_item_db,
+    search_and_try_item_db,
+)
 from .item_edit import (
     _apply_edit_item_mods_in_place,
     _edit_raw_item_mods,
@@ -54,10 +62,7 @@ from .item_edit import (
 from .items import (
     _apply_anoint_in_place,
     _parse_flask_slots,
-    _search_item_db_items,
     anoint_item,
-    query_item_db,
-    search_and_try_item_db,
     set_flask_active,
     try_item,
     unequip_item,
@@ -86,6 +91,7 @@ from .skills_resolve import (
     _resolve_gem_specs_batch,
 )
 from .sweep_report import _compact_sweep_summary, _extract_compact_calcs, _json_safe_num, _safe_ele_max_hit
+from .tattoos import apply_tattoo_in_place, apply_tree_tattoo
 from .tree import (
     _apply_tree_changes_in_place,
     _resolve_node_token,
@@ -93,7 +99,12 @@ from .tree import (
     modify_tree,
 )
 
+edit_raw_item_mods = _edit_raw_item_mods
+resolve_slot_from_items = _resolve_slot_from_items
+
 __all__ = [
+    "DB_STAT_SORT_MAX",
+    "ITEM_DB_TEMPLATE_NOTE",
     "LOADOUT_SENTINELS",
     "_ENEMY_IS_BOSS_ALIASES",
     "_BatchCache",
@@ -150,16 +161,21 @@ __all__ = [
     "add_skill_gem",
     "add_skill_group",
     "anoint_item",
+    "apply_tattoo_in_place",
+    "apply_tree_tattoo",
     "capture_digest",
     "change_tree",
     "create_new_build",
     "edit_item_mods",
+    "edit_raw_item_mods",
+    "list_item_db_sorts",
     "modify_config",
     "modify_skill",
     "modify_tree",
     "query_item_db",
     "remove_skill_gem",
     "replace_skill_group",
+    "resolve_slot_from_items",
     "run_batch",
     "run_sweep",
     "search_and_try_item_db",

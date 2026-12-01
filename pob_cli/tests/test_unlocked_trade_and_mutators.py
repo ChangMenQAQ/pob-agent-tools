@@ -154,7 +154,7 @@ def test_max_fetch_many_100_chunks_over_20_ids_with_rate_limiter(tmp_path: Path)
         state_hits = ((hit_num - 1) % 4) + 1
         return httpx.Response(
             200,
-            json={"result": [{"id": item_id} for item_id in batch]},
+            json={"result": [{"id": item_id, "listing": {"fee": 1000}} for item_id in batch]},
             headers={
                 "X-Rate-Limit-Policy": "trade-fetch-request-limit",
                 "X-Rate-Limit-Rules": "Ip",
@@ -193,7 +193,7 @@ def test_trade_search_surrogate_k_forwards_prefilter_k_and_raises_default_fetch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(cli_trade, "load_trade_stats", lambda *_a, **_kw: (MOCK_STATS, "mock"))
-    monkeypatch.setattr(cli_trade, "_resolve_league", lambda *_a, **_kw: "Keepers")
+    monkeypatch.setattr(cli_trade, "resolve_trade_league", lambda *_a, **_kw: ("Keepers", None))
 
     all_rows = {
         f"id_{i}": {
@@ -207,7 +207,7 @@ def test_trade_search_surrogate_k_forwards_prefilter_k_and_raises_default_fetch(
                 "identified": True,
                 "explicitMods": [f"+{20 + i} to maximum Life"],
             },
-            "listing": {"account": {"name": f"Seller#{i}"}, "price": {"amount": 10 + i, "currency": "chaos"}},
+            "listing": {"fee": 1000, "account": {"name": f"Seller#{i}"}, "price": {"amount": 10 + i, "currency": "chaos"}},
         }
         for i in range(70)
     }

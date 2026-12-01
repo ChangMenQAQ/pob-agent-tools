@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..errors import enrich_permission_error, is_permission_error
 from .bootstrap import _apply_staged_files_with_gate
 from .constants import (
     _AUTO_CHECK_TIMEOUT_SPEC,
@@ -320,6 +321,8 @@ def _apply_and_finalize_update(
         )
     except Exception as exc:
         shutil.rmtree(staging_dir, ignore_errors=True)
+        if is_permission_error(exc):
+            raise enrich_permission_error(exc, target_path=write_dir) from exc
         return _save_degraded_state(
             STATE_DEGRADED_NETWORK,
             local_vers=local_vers,

@@ -11,7 +11,9 @@ from ..guardrails import get_auth_env_status
 from ..locale_cfg import get_active_lang, normalize_lang, set_active_lang
 from ..snapshot import history_of
 from ..updater import (
+    apply_min_compat_to_status,
     is_valid_engine_dir,
+    read_local_pob_version,
     resolve_engine_root,
 )
 from .runtime import GAME_ID, UPDATE_RECHECK_INTERVAL_SEC, _daemon_state_file, write_private_json
@@ -321,6 +323,14 @@ def build_status_payload(manager: DaemonManager) -> dict[str, Any]:
             "hasLoadedBuild": False,
         }
         eff_lang, eff_src = get_active_lang(getattr(manager, "runtime_dir", None))
+        disk_pob_ver = read_local_pob_version(pob_dir_val)
+        main_hello = (main_entry.get("hello") if isinstance(main_entry, dict) else None) or {}
+        local_pob_ver = (
+            disk_pob_ver
+            or upd_copy.get("localPobVersion")
+            or getattr(main_w, "pob_version", None)
+            or main_hello.get("pobVersion")
+        )
         res: dict[str, Any] = {
             "game": GAME_ID,
             "pid": os.getpid(),
@@ -338,4 +348,6 @@ def build_status_payload(manager: DaemonManager) -> dict[str, Any]:
             "ref": ref_entry,
             "slots": slots_status,
         }
-        return manager._attach_warning_if_degraded(res)
+        out = manager._attach_warning_if_degraded(res)
+        apply_min_compat_to_status(out, local_pob_ver, disk_pob_version=disk_pob_ver)
+        return out

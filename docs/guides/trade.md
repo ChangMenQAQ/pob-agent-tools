@@ -3,6 +3,7 @@
 `pob trade` and `pob bench` extend `pob` with a **read-only** official Path of Exile 1 market upgrade workflow verified through the local headless PoB engine.
 
 - **Read-only**: never whispers sellers, buys items, sends game input, or mutates your build unless you explicitly run `pob item try --apply`.
+- **Instant Buyout (`securable`) Only**: all PoE1 trade queries (`search`, `appraise`, `shopping-list`, `cluster`, and `timeless search --trade`) are hard-locked to Faustus Merchant's Tab Instant Buyout (`status: {"option": "securable"}`), and any non-`securable` (In-Person/whisper) listing is filtered out on return. Listings display `[一口价 · N,NNNG]` / `[一口價 · N,NNNG]` / `[Instant · N,NNNG]`.
 - **PoB is ground truth**: real DPS/EHP deltas come strictly from headless PoB (`trade_eval_items` single-snapshot batch verification); `-` means **not verified**, never `0` upgrade.
 - **Optimization order**: run `pob audit` / `pob summary` (and check `rank-nodes`, `rank-gems`, `anoint`, `bench`) before shopping so you target real gaps rather than inflated config numbers.
 
@@ -54,10 +55,8 @@ Resolves English or Chinese modifier text to an official PoE1 trade stat ID with
 | `--want "text\|中文"` | — | Soft preference boosting comparison score (no trade filter). |
 | `--weight cat=val` | — | Override mod scoring weights (`life`, `resist`, `damage`, `speed`, `crit`, `skill_level`, ...). |
 | `--budget` / `--currency` | `chaos_equiv` | Price cap. `chaos_equiv` omits `price.option` so GGG evaluates Chaos Orb Equivalent across Chaos/Divine/Alch; pass `chaos` or `divine` for exact currency. |
-| `--status` | `available` | PoE1 3.30 trade status: `available` (instant buyout + online), `securable` (instant buyout only), `online`, `onlineleague`, `any`. |
-| `--securable` | off | Shortcut for `--status securable` (Faustus Merchant's Tab instant Gold buyout). Listings display `[一口价 · N,NNNG]` / `[Instant · N,NNNG]` vs `[私聊]` / `[Whisper]`, and `available` searches report a `Price floor:` note (`priceFloorNote`) when Whisper-only listings sit below 70% of the Instant Buyout floor. |
 | `--max-age` | off | Only listings indexed within this many hours, e.g. `15`. Sends the smallest site "Listed" window that covers it, drops the rest (and any listing with no readable time) locally, and keeps fetching (up to 5 pages, or 10 with a `--fetch-limit` above 50) until `--fetch-limit` fresh listings are found. If nothing is that fresh, the older listings are shown instead and the report says so (`staleFallback` in `--json`). The report shows each listing's seller and how long ago it was listed. |
-| `--bargain` | off | Percent, e.g. `30`. Flags listings at least that far below the going price (1-seller-1-vote median of the 10 cheapest listings of the same search, any age; on `available`, prefers `securable` Instant Buyout listings when >=5 distinct sellers exist) and lists them first. A search that matches 10,000 or more listings (the site's cap) has no reliable floor, so nothing is flagged and the `Market:` line says to narrow it. Price only: judge the item itself by the PoB columns. Costs one more search, unless the main search already is cheapest-first with no `--max-age`. Pair with `--max-age` to catch underpriced fresh listings. |
+| `--bargain` | off | Percent, e.g. `30`. Flags listings at least that far below the going price (1-seller-1-vote median of the 10 cheapest Instant Buyout `securable` listings of the same search, any age; requires >=5 distinct sellers) and lists them first. A search that matches 10,000 or more listings (the site's cap) has no reliable floor, so nothing is flagged and the `Market:` line says to narrow it. Price only: judge the item itself by the PoB columns. Costs one more search, unless the main search already is cheapest-first with no `--max-age`. Pair with `--max-age` to catch underpriced fresh listings. |
 | `--max-per-seller` | `2` | Maximum distinct listings retained per seller account before PoB verification (`0` = unlimited). Exact same-seller clones (identical normalized mods & price) collapse automatically (`(+N dup)` / `sellerDuplicatesCollapsed`), and any capped 3rd+ listings are reported via `Seller cap:` in Markdown and `sellerCappedDropped` in JSON. |
 | `--league` | auto | Defaults to current softcore trade league via `poe.ninja` / trade API. A rate limit or cookie/Cloudflare block during that lookup exits `4` / `3`; any other lookup failure falls back to `Standard` (`標準模式` on `--realm tw`) with a warning (stderr, a Markdown banner, `leagueWarning` in JSON), so pass `--league` explicitly when you see it. |
 | `--rarity` / `--ilvl-min` | `nonunique` / `0` | Rarity (`nonunique`, `rare`, `unique`; `any` disables) and minimum item level. |
@@ -77,6 +76,12 @@ Resolves English or Chinese modifier text to an official PoE1 trade stat ID with
 | `--json` / `--verbose` | off | RFC-8259 strict JSON output / HTTP request logging (cookies never logged). |
 
 Each candidate's `Trade listing` link is the same search narrowed to that listing's seller account, so it opens on that item instead of the whole result list (a seller with several matching listings gets a link showing all of them).
+
+### `pob trade plan <search.json>... --budget N [--score dps=W,ehp=W] [--divine-rate C] [--top 10] [--json]`
+
+Plans one budget across several slots without calling the trade API again. Save each slot's `pob trade search --pob on --json --out <slot>.json`, then pass the files: the plan keeps listings with a chaos price and a PoB result, scores each as `Σ W × Δ%` (default `dps=1,ehp=0.25`, the same blend as `--sort pob`), and picks at most one listing per slot so the total score is highest within `--budget` chaos. Searches for the same slot under different spellings (`ring1`, `Ring 1`) count as one slot, and a listing found in two files is bought once. It also lists the best score per chaos across all slots.
+
+A search saved without `--sort price` or `--bargain` has no chaos price for Divine listings; pass `--divine-rate <chaos per Divine>` to price them, otherwise they are skipped and counted. Each delta was verified alone against the current build, so the combined gain is an estimate: apply the picks one at a time with `pob item try` to confirm.
 
 ### `pob trade convert (--text T | --file f) --to fire|cold|lightning [--out f] [--force] [--json]`
 

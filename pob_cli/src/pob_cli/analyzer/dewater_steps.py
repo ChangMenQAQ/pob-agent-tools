@@ -6,7 +6,6 @@ import math
 import re
 from typing import Any
 
-from ..bridge_client import BridgeWorker
 from ..formatters import strip_pob_escapes
 from .constants import (
     _POB_TRUTHY_CONFIG_DEFAULTS,
@@ -17,15 +16,13 @@ from .constants import (
     POB_GEM_FLAG_DEFAULTS,
     TEMPORARY_SKILL_PATTERNS,
 )
-from .summary import (
-    _has_bloodsoaked_blade_keystone,
-    _has_mageblood_equipped,
-    _is_tincture_item,
-)
+from .dewater_provenance import _dewater_flasks as _dewater_flasks
 
 
 def _same_state(a: Any, b: Any) -> bool:
     """Compare a read-back value with the expected one (PoB stores unset checks as nil)."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same_state(a[k], b[k]) for k in a)
     if isinstance(a, (dict, list)) or isinstance(b, (dict, list)):
         return a == b
     if isinstance(a, bool) or isinstance(b, bool) or a is None or b is None:
@@ -137,9 +134,15 @@ def _dewater_config_and_custom_mods(
     records: list[dict[str, Any]],
     *,
     auto_keep_reasons: dict[str, str] | None = None,
+    auto_keep_live: bool = True,
+    is_close_range: bool = False,
+    boss: str | None = None,
 ) -> None:
+    from .dewater_clamp import pass1_config_action
+
     current_boss = None
     had_preset_boss_skills = False
+    target_boss = boss if boss in ("Pinnacle", "Uber") else "Pinnacle"
 
     for sec in cfg_res.get("sections", []):
         for item in sec.get("items", []):
@@ -173,9 +176,31 @@ def _dewater_config_and_custom_mods(
             if var.lower() in keep_set:
                 stripped["kept"].append(f"{var}={val!r} (kept)")
                 continue
-            auto_reason = (auto_keep_reasons or {}).get(var.lower())
-            if auto_reason:
-                stripped.setdefault("autoKept", []).append(f"{var}={val!r} (auto-kept: {auto_reason})")
+            action, target_val, reason = pass1_config_action(
+                var,
+                val,
+                auto_keep_live=auto_keep_live,
+                is_close_range=is_close_range,
+                auto_keep_reasons=auto_keep_reasons,
+            )
+            if action == "keep":
+                stripped.setdefault("autoKept", []).append(f"{var}={val!r} (auto-kept: {reason})")
+                continue
+            if action == "clamp":
+                stripped.setdefault("autoClamped", []).append(f"{var}={val!r} -> {target_val!r} ({reason})")
+                stripped["config"].append(f"{var}={val!r} -> {target_val!r} ({reason})")
+                mutations.append(("set_config", {"var": var, "value": target_val}))
+                records.append(
+                    {
+                        "dimension": "config",
+                        "key": var,
+                        "label": f"{var}={val!r} -> {target_val!r} ({reason})",
+                        "restore": [("set_config", {"var": var, "value": val})],
+                        "revert": [("set_config", {"var": var, "value": target_val})],
+                        "probe": {"kind": "config", "var": var},
+                        "original": val,
+                    }
+                )
                 continue
             if var == "presetBossSkills":
                 had_preset_boss_skills = True
@@ -196,11 +221,11 @@ def _dewater_config_and_custom_mods(
     if "enemyisboss" in keep_set:
         stripped["kept"].append(f"enemyIsBoss={current_boss!r} (kept)")
     else:
-        if current_boss != "Pinnacle":
-            stripped["config"].append(f"enemyIsBoss={current_boss!r} -> 'Pinnacle'")
-        mutations.append(("set_config", {"var": "enemyIsBoss", "value": "Pinnacle"}))
+        if current_boss != target_boss:
+            stripped["config"].append(f"enemyIsBoss={current_boss!r} -> {target_boss!r}")
+        mutations.append(("set_config", {"var": "enemyIsBoss", "value": target_boss}))
         if had_preset_boss_skills:
-            mutations.append(("set_config", {"var": "enemyIsBoss", "value": "Pinnacle"}))
+            mutations.append(("set_config", {"var": "enemyIsBoss", "value": target_boss}))
 
     custom_mods = cfg_res.get("customMods", [])
     blocks = _normalize_custom_mod_blocks(custom_mods)
@@ -270,66 +295,6 @@ def _dewater_config_and_custom_mods(
             records.append(rec_entry)
 
 
-def _dewater_flasks(
-    worker: BridgeWorker,
-    items_res: dict[str, Any],
-    keep_set: set[str],
-    known: dict[str, str],
-    stripped: dict[str, list[str]],
-    mutations: list[tuple[str, dict[str, Any]]],
-    records: list[dict[str, Any]],
-    *,
-    has_bloodsoaked_blade: bool | None,
-    flask_notes: dict[str, str] | None = None,
-) -> None:
-    has_mb = _has_mageblood_equipped(items_res)
-    items_by_id = {it["id"]: it for it in items_res.get("items", [])}
-    for slot in items_res.get("slots", []):
-        if slot.get("isFlask") and slot.get("name"):
-            known[str(slot["name"]).lower()] = str(slot["name"])
-    if has_mb:
-        return
-    has_active_tincture = any(
-        slot.get("isFlask")
-        and slot.get("active")
-        and _is_tincture_item(items_by_id.get(slot.get("selItemId") or 0))
-        for slot in items_res.get("slots", [])
-    )
-    bloodsoaked_active = (
-        bool(has_bloodsoaked_blade)
-        if has_bloodsoaked_blade is not None
-        else (_has_bloodsoaked_blade_keystone(worker) if has_active_tincture else False)
-    )
-    for slot in items_res.get("slots", []):
-        if slot.get("isFlask") and slot.get("active"):
-            slot_name = slot["name"]
-            item = items_by_id.get(slot.get("selItemId") or 0, {})
-            item_title = strip_pob_escapes(item.get("titleZh") or item.get("title") or item.get("name") or slot_name)
-            if "flasks" in keep_set or slot_name.lower() in keep_set:
-                stripped["kept"].append(f"{slot_name} ({item_title}) (kept)")
-                continue
-            if bloodsoaked_active and _is_tincture_item(item):
-                stripped["kept"].append(
-                    f"{slot_name} ({item_title}) (kept: Bloodsoaked Blade sustained Tincture; Tinctures != Flasks)"
-                )
-                continue
-            f_note = (flask_notes or {}).get(slot_name)
-            note_suffix = f" [{f_note}]" if f_note else ""
-            stripped["flasks"].append(f"{slot_name} ({item_title}) -> active=False{note_suffix}")
-            mutations.append(("set_slot_active", {"slotName": slot_name, "active": False}))
-            records.append(
-                {
-                    "dimension": "flasks",
-                    "key": slot_name,
-                    "label": f"{slot_name} ({item_title})",
-                    "restore": [("set_slot_active", {"slotName": slot_name, "active": True})],
-                    "revert": [("set_slot_active", {"slotName": slot_name, "active": False})],
-                    "probe": {"kind": "flask", "slot": slot_name},
-                    "original": True,
-                }
-            )
-
-
 def _dewater_skills(
     skills_res: dict[str, Any],
     keep_set: set[str],
@@ -337,7 +302,13 @@ def _dewater_skills(
     stripped: dict[str, list[str]],
     mutations: list[tuple[str, dict[str, Any]]],
     records: list[dict[str, Any]],
+    *,
+    items_res: dict[str, Any] | None = None,
+    provenance: dict[str, Any] | None = None,
 ) -> None:
+    from .dewater_provenance import has_corpse_source, is_offering_gem
+
+    corpse_ok = has_corpse_source(skills_res, items_res, provenance=provenance)
     main_socket_group = skills_res.get("mainSocketGroup")
     for group in skills_res.get("groups", []):
         g_idx = group["index"]
@@ -365,6 +336,7 @@ def _dewater_skills(
                 or "瓦尔" in combined_lower
             )
             is_temp = any(pat in combined_lower for pat in TEMPORARY_SKILL_PATTERNS)
+            is_unfed_offering = is_offering_gem(gem) and not corpse_ok
             original_vaal_g1 = bool(gem.get("enableGlobal1", POB_GEM_FLAG_DEFAULTS["enableGlobal1"]))
             is_active_vaal = is_vaal and original_vaal_g1
 
@@ -397,14 +369,15 @@ def _dewater_skills(
                         next_skill = cand_next
 
             disp = strip_pob_escapes(gem.get("nameZh") or gem.get("name") or gem.get("nameSpec") or "")
-            if not (is_temp or is_active_vaal or selected_main_is_vaal):
+            if not (is_temp or is_unfed_offering or is_active_vaal or selected_main_is_vaal):
                 continue
             if any(n.lower() in keep_set for n in names if n):
                 stripped["kept"].append(f"Group #{g_idx} Gem #{gem['index']} ({disp}) (kept)")
                 continue
             gem_ref = {"group": g_idx, "index": gem["index"]}
-            if is_temp:
-                stripped["skills"].append(f"Group #{g_idx} Gem #{gem['index']} ({disp}) -> enabled=False")
+            if is_temp or is_unfed_offering:
+                reason_tag = " (no single-boss corpse source)" if (is_unfed_offering and not is_temp) else ""
+                stripped["skills"].append(f"Group #{g_idx} Gem #{gem['index']} ({disp}) -> enabled=False{reason_tag}")
                 mutations.append(("set_gem", {**gem_ref, "enabled": False}))
                 records.append(
                     {
@@ -459,3 +432,51 @@ def _dewater_skills(
                         "original": orig_state,
                     }
                 )
+
+
+def _extract_probe_state(probe: dict[str, Any], res: dict[str, Any]) -> Any:
+    kind = probe.get("kind")
+    if kind == "customMods":
+        return _normalize_custom_mod_blocks(res.get("customMods", []))
+    if kind == "config":
+        for sec in res.get("sections", []):
+            for item in sec.get("items", []):
+                if item.get("var") == probe["var"]:
+                    return item.get("value")
+        return None
+    if kind == "config_multi":
+        found: dict[str, Any] = {str(v): None for v in probe.get("vars", [])}
+        for sec in res.get("sections", []):
+            for item in sec.get("items", []):
+                v = item.get("var")
+                if v in found:
+                    found[v] = item.get("value")
+        return found
+    if kind == "flask":
+        for slot in res.get("slots", []):
+            if slot.get("name") == probe["slot"]:
+                return bool(slot.get("active"))
+        return None
+    if kind == "gem":
+        for group in res.get("groups", []):
+            if group.get("index") != probe["group"]:
+                continue
+            for gem in group.get("gems", []):
+                if gem.get("index") == probe["index"]:
+                    state: dict[str, Any] = {}
+                    for f in probe["fields"]:
+                        if f == "mainActiveSkill":
+                            state[f] = int(group.get("mainActiveSkill") or 1)
+                        else:
+                            state[f] = bool(gem.get(f, POB_GEM_FLAG_DEFAULTS.get(f, False)))
+                    return state
+        return None
+    raise ValueError(f"unknown probe kind {kind!r}")
+
+
+def _rpc_error_text(res: Any) -> str | None:
+    if not isinstance(res, dict):
+        return None
+    if res.get("ok") is False or res.get("_error"):
+        return str(res.get("error") or res.get("_error") or "RPC failed")
+    return None

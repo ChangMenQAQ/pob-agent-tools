@@ -137,6 +137,11 @@ _LAZY_SUBCOMMANDS: dict[str, tuple[str, str, str]] = {
         "cmd_calc",
         "Search PoB Calcs breakdown tables and formulas by one or more English/Chinese keywords.",
     ),
+    "interactions": (
+        ".cli_interactions",
+        "cmd_interactions",
+        "Inspect ModParser flag compatibility, conditional premises, and PoB uncomputed red mods.",
+    ),
     "item": (
         ".cli_mutate_items",
         "grp_item",
@@ -177,18 +182,23 @@ _LAZY_SUBCOMMANDS: dict[str, tuple[str, str, str]] = {
         "cmd_rank_nodes",
         "Rank unallocated passive tree nodes by ROI per point (`pathPower`) and total gain (`power`).",
     ),
+    "weights": (
+        ".cli_weights",
+        "cmd_weights",
+        "PoB-verified stat weights: DPS/EHP gain of each probe mod line (0-residue rollback).",
+    ),
     "rank-gems": (
         ".cli_optimize",
         "cmd_rank_gems",
         "Rank support/active candidate gems for a skill group by DPS gain.",
     ),
     "compare": (
-        ".cli_optimize",
+        ".cli_compare",
         "cmd_compare",
         "Compare target build vs reference build across 3 baselines + tree/skill/equipment diffs.",
     ),
     "borrow": (
-        ".cli_optimize",
+        ".cli_compare",
         "cmd_borrow",
         "Borrow items and/or a skill group from reference slot into target slot and compute exact delta.",
     ),
@@ -227,6 +237,11 @@ _LAZY_SUBCOMMANDS: dict[str, tuple[str, str, str]] = {
         "cmd_self_update",
         "Update pob itself to the latest release (standalone builds; others get their update command).",
     ),
+    "changelog": (
+        ".cli_self_update",
+        "cmd_changelog",
+        "Show bilingual author release notes bundled with pob (zero network, zero daemon).",
+    ),
     "trade": (
         ".cli_trade",
         "trade_group",
@@ -246,6 +261,11 @@ _LAZY_SUBCOMMANDS: dict[str, tuple[str, str, str]] = {
         ".cli_map_regex",
         "cmd_map_regex",
         "Generate <=250-char 0-false-positive T16/T17 map filter regex tailored to your PoB build.",
+    ),
+    "rebalance": (
+        ".cli_rebalance",
+        "cmd_rebalance",
+        "Solve attribute & resistance deficits via PoB CoW-verified Bench/Harvest/Catalyst/Tattoo steps (zero-buy).",
     ),
     "help": (
         ".cli_help",

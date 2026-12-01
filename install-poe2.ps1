@@ -1,0 +1,518 @@
+<#
+.SYNOPSIS
+    One-click installer and updater for pob24agents (standalone Windows x64 `pob2.exe` for Path of Exile 2).
+
+.EXAMPLE
+    irm https://raw.githubusercontent.com/exilemoulei/pob4agents/main/install-poe2.ps1 | iex
+
+.EXAMPLE
+    $env:POB2_PROXY = "http://127.0.0.1:7890"
+    irm https://raw.githubusercontent.com/exilemoulei/pob4agents/main/install-poe2.ps1 | iex
+
+.EXAMPLE
+    $env:POB2_GITHUB_MIRROR = "https://gh-proxy.com"
+    irm "$env:POB2_GITHUB_MIRROR/https://raw.githubusercontent.com/exilemoulei/pob4agents/main/install-poe2.ps1" | iex
+
+.EXAMPLE
+    $env:POB2_SOURCE = "gitcode"
+    irm https://raw.gitcode.com/exilemoulei/pob4agents/raw/main/install-poe2.ps1 | iex
+#>
+[CmdletBinding()]
+param(
+    [string]$Version = $env:POB2_VERSION,
+    [string]$InstallDir = $env:POB2_INSTALL_DIR,
+    [string]$Proxy = $(if ($env:POB2_PROXY) { $env:POB2_PROXY } elseif ($env:HTTPS_PROXY) { $env:HTTPS_PROXY } else { $env:HTTP_PROXY }),
+    [string]$Mirror = $env:POB2_GITHUB_MIRROR,
+    [string]$Source = $env:POB2_SOURCE,
+    [switch]$NoPath,
+    # Check the Ed25519 verifier against the RFC 8032 test vectors and exit (used by CI).
+    [switch]$SelfTest
+)
+
+$ErrorActionPreference = "Stop"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$Repo = "exilemoulei/pob4agents"
+function Resolve-ReleaseSource([string]$RawSource) {
+    if (-not $RawSource) { return "github" }
+    $cleaned = $RawSource.Trim().ToLowerInvariant()
+    if (-not $cleaned) { return "github" }
+    if ($cleaned -ne "github" -and $cleaned -ne "gitcode") {
+        throw "Invalid POB2_SOURCE '$RawSource': expected 'github' or 'gitcode'."
+    }
+    return $cleaned
+}
+
+function Get-ChannelManifestUrl([string]$ResolvedSource) {
+    if ($ResolvedSource -eq "gitcode") {
+        return "https://raw.gitcode.com/$Repo/raw/main/bucket/pob2.json"
+    }
+    return "https://raw.githubusercontent.com/$Repo/main/bucket/pob2.json"
+}
+
+function Get-ReleaseBaseUrl([string]$ResolvedSource, [string]$TagName) {
+    if ($ResolvedSource -eq "gitcode") {
+        return "https://gitcode.com/$Repo/releases/download/$TagName"
+    }
+    return "https://github.com/$Repo/releases/download/$TagName"
+}
+
+$ResolvedSource = Resolve-ReleaseSource $Source
+$ChannelManifestUrl = Get-ChannelManifestUrl $ResolvedSource
+if (-not $InstallDir) {
+    if ($env:LOCALAPPDATA) {
+        $InstallDir = Join-Path $env:LOCALAPPDATA "pob24agents\bin"
+    } else {
+        $InstallDir = Join-Path (Join-Path $HOME ".pob24agents") "bin"
+    }
+}
+
+function Resolve-MirrorPrefix([string]$RawMirror) {
+    if (-not $RawMirror) { return $null }
+    $cleaned = $RawMirror.Trim()
+    if (-not $cleaned) { return $null }
+    if ($cleaned -match '[\s\x00-\x1f\x7f]') {
+        throw "Invalid POB2_GITHUB_MIRROR '$cleaned': must not contain whitespace or control characters."
+    }
+    $uri = $null
+    if (-not [Uri]::TryCreate($cleaned, [UriKind]::Absolute, [ref]$uri)) {
+        throw "Invalid POB2_GITHUB_MIRROR '$cleaned': expected http(s)://host[/path]."
+    }
+    if (($uri.Scheme -ne "http" -and $uri.Scheme -ne "https") -or -not $uri.Host) {
+        throw "Invalid POB2_GITHUB_MIRROR '$cleaned': expected http(s)://host[/path]."
+    }
+    if ($uri.Query -or $uri.Fragment) {
+        throw "Invalid POB2_GITHUB_MIRROR '$cleaned': query strings and fragments are not allowed."
+    }
+    return $cleaned.TrimEnd("/")
+}
+
+function Apply-Mirror([string]$Url, [string]$OverrideMirror = $Mirror) {
+    $prefix = Resolve-MirrorPrefix $OverrideMirror
+    if (-not $prefix) { return $Url }
+    if ($Url.StartsWith("https://github.com/") -or $Url.StartsWith("https://raw.githubusercontent.com/")) {
+        return "$prefix/$Url"
+    }
+    return $Url
+}
+
+$MetadataTimeoutSec = 60
+$ArchiveTimeoutSec = 300
+
+function Download-File([string]$Url, [string]$OutFile, [string]$ProxyUrl, [int]$TimeoutSec = $ArchiveTimeoutSec) {
+    $iwrParams = @{ Uri = $Url; OutFile = $OutFile; Headers = @{ "User-Agent" = "pob2-installer/1.0" }; TimeoutSec = $TimeoutSec }
+    if ($PSVersionTable.PSVersion.Major -lt 6) { $iwrParams["UseBasicParsing"] = $true }
+    if ($ProxyUrl) { $iwrParams["Proxy"] = $ProxyUrl }
+    Invoke-WebRequest @iwrParams
+}
+
+function Resolve-LatestTag([string]$ProxyUrl, [int]$TimeoutSec = $MetadataTimeoutSec) {
+    # PoE2 channel discovery reads bucket/pob2.json $.version (never /releases/latest or api.github.com).
+    $manifestUrl = Apply-Mirror $ChannelManifestUrl
+    $iwrParams = @{ Uri = $manifestUrl; Headers = @{ "User-Agent" = "pob2-installer/1.0" }; TimeoutSec = $TimeoutSec }
+    if ($PSVersionTable.PSVersion.Major -lt 6) { $iwrParams["UseBasicParsing"] = $true }
+    if ($ProxyUrl) { $iwrParams["Proxy"] = $ProxyUrl }
+    $resp = Invoke-WebRequest @iwrParams
+    $raw = if ($resp.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($resp.Content) } else { [string]$resp.Content }
+    $data = $raw | ConvertFrom-Json
+    $ver = if ($data -and $data.version) { ([string]$data.version).Trim() } else { "" }
+    if (-not $ver) {
+        throw "Could not resolve latest PoE2 version from $manifestUrl (missing version field)."
+    }
+    return "poe2-v$ver"
+}
+
+# Release signing keys: base64 raw Ed25519 public keys, strictly matching RELEASE_PUBLIC_KEYS in
+# pob2_cli/src/pob2_cli/updater/signature.py.
+$ReleasePublicKeys = @("fvwea+k3NZ54EzRFCoMYgvZLy3XTkKGXxo2UPmsNZIM=")
+$TagPattern = '^poe2-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\z'
+
+# --- Ed25519 signature check (RFC 8032, section 5.1.7): verification only, plain PowerShell -------
+$Big = [System.Numerics.BigInteger]
+$EdP = $Big::Pow(2, 255) - $Big::new(19)
+$EdL = $Big::Pow(2, 252) + $Big::Parse("27742317777372353535851937790883648493")
+$Ed2P255 = $Big::Pow(2, 255)
+
+function Ed-Mod($a) {
+    $r = [System.Numerics.BigInteger]::Remainder($a, $EdP)
+    if ($r.Sign -lt 0) { $r = $r + $EdP }
+    return $r
+}
+
+function Ed-Inv($a) {
+    return [System.Numerics.BigInteger]::ModPow((Ed-Mod $a), $EdP - 2, $EdP)
+}
+
+$EdD = Ed-Mod ($Big::new(-121665) * (Ed-Inv $Big::new(121666)))
+$EdSqrtM1 = $Big::ModPow(2, $Big::Divide($EdP - 1, 4), $EdP)
+
+function Ed-Add($p, $q) {
+    $a = Ed-Mod (($p[1] - $p[0]) * ($q[1] - $q[0]))
+    $b = Ed-Mod (($p[1] + $p[0]) * ($q[1] + $q[0]))
+    $c = Ed-Mod ($p[3] * $q[3] * 2 * $EdD)
+    $d = Ed-Mod ($p[2] * $q[2] * 2)
+    $e = $b - $a; $f = $d - $c; $g = $d + $c; $h = $b + $a
+    return , @((Ed-Mod ($e * $f)), (Ed-Mod ($g * $h)), (Ed-Mod ($f * $g)), (Ed-Mod ($e * $h)))
+}
+
+function Ed-Mul($s, $pt) {
+    $q = @([System.Numerics.BigInteger]::Zero, [System.Numerics.BigInteger]::One, [System.Numerics.BigInteger]::One, [System.Numerics.BigInteger]::Zero)
+    while ($s.Sign -gt 0) {
+        if (-not $s.IsEven) { $q = Ed-Add $q $pt }
+        $pt = Ed-Add $pt $pt
+        $s = [System.Numerics.BigInteger]::Divide($s, 2)
+    }
+    return , $q
+}
+
+function Ed-Equal($p, $q) {
+    return (Ed-Mod ($p[0] * $q[2] - $q[0] * $p[2])).IsZero -and (Ed-Mod ($p[1] * $q[2] - $q[1] * $p[2])).IsZero
+}
+
+function Ed-RecoverX($y, [int]$sign) {
+    if ($y -ge $EdP) { return $null }
+    $x2 = Ed-Mod (($y * $y - 1) * (Ed-Inv ($y * $y * $EdD + 1)))
+    if ($x2.IsZero) {
+        if ($sign -eq 1) { return $null }
+        return [System.Numerics.BigInteger]::Zero
+    }
+    $x = [System.Numerics.BigInteger]::ModPow($x2, [System.Numerics.BigInteger]::Divide($EdP + 3, 8), $EdP)
+    if (-not (Ed-Mod ($x * $x - $x2)).IsZero) { $x = Ed-Mod ($x * $EdSqrtM1) }
+    if (-not (Ed-Mod ($x * $x - $x2)).IsZero) { return $null }
+    $odd = if ($x.IsEven) { 0 } else { 1 }
+    if ($odd -ne $sign) { $x = $EdP - $x }
+    return $x
+}
+
+function Ed-Int([byte[]]$Bytes) {
+    $buf = New-Object byte[] ($Bytes.Length + 1)
+    [Array]::Copy($Bytes, $buf, $Bytes.Length)
+    return [System.Numerics.BigInteger]::new($buf)
+}
+
+function Ed-Decompress([byte[]]$Raw) {
+    $y = Ed-Int $Raw
+    $sign = 0
+    if ($y -ge $Ed2P255) { $sign = 1; $y = $y - $Ed2P255 }
+    $x = Ed-RecoverX $y $sign
+    if ($null -eq $x) { return $null }
+    return , @($x, $y, [System.Numerics.BigInteger]::One, (Ed-Mod ($x * $y)))
+}
+
+$EdGy = Ed-Mod ($Big::new(4) * (Ed-Inv $Big::new(5)))
+$EdGx = Ed-RecoverX $EdGy 0
+$EdG = @($EdGx, $EdGy, $Big::One, (Ed-Mod ($EdGx * $EdGy)))
+
+function Test-Ed25519Signature([byte[]]$PublicKey, [byte[]]$Message, [byte[]]$Signature) {
+    if ($null -eq $Message) { $Message = New-Object byte[] 0 }
+    if ($null -eq $PublicKey -or $null -eq $Signature) { return $false }
+    if ($PublicKey.Length -ne 32 -or $Signature.Length -ne 64) { return $false }
+    $rBytes = New-Object byte[] 32
+    $sBytes = New-Object byte[] 32
+    [Array]::Copy($Signature, 0, $rBytes, 0, 32)
+    [Array]::Copy($Signature, 32, $sBytes, 0, 32)
+    $a = Ed-Decompress $PublicKey
+    $r = Ed-Decompress $rBytes
+    if ($null -eq $a -or $null -eq $r) { return $false }
+    $s = Ed-Int $sBytes
+    if ($s -ge $EdL) { return $false }
+    $data = New-Object byte[] (64 + $Message.Length)
+    [Array]::Copy($rBytes, 0, $data, 0, 32)
+    [Array]::Copy($PublicKey, 0, $data, 32, 32)
+    [Array]::Copy($Message, 0, $data, 64, $Message.Length)
+    $sha = [System.Security.Cryptography.SHA512]::Create()
+    try { $digest = $sha.ComputeHash($data) } finally { $sha.Dispose() }
+    $h = [System.Numerics.BigInteger]::Remainder((Ed-Int $digest), $EdL)
+    return Ed-Equal (Ed-Mul $s $EdG) (Ed-Add $r (Ed-Mul $h $a))
+}
+
+function Test-ReleaseSums([byte[]]$Sums, [string]$SigText) {
+    try { $sig = [Convert]::FromBase64String($SigText.Trim()) } catch { return $false }
+    foreach ($key in $ReleasePublicKeys) {
+        if (Test-Ed25519Signature ([Convert]::FromBase64String($key)) $Sums $sig) { return $true }
+    }
+    return $false
+}
+
+function ConvertFrom-Hex([string]$Hex) {
+    $bytes = New-Object byte[] ($Hex.Length / 2)
+    for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($Hex.Substring($i * 2, 2), 16) }
+    return , $bytes
+}
+
+function Extract-Pob2Version([string]$VersionText) {
+    if (-not $VersionText) { return $null }
+    if ($VersionText -match '(?:^|[^0-9])(?:poe2-)?v?([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)') {
+        return $Matches[1]
+    }
+    return $null
+}
+
+function Invoke-Pob2Utf8([string]$ExePath, [string[]]$CliArgs, [int]$TimeoutMs = 15000) {
+    if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath)) { return $null }
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $ExePath
+        $psi.Arguments = ($CliArgs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join " "
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+        $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+        $psi.EnvironmentVariables["PYTHONUTF8"] = "1"
+        $psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8"
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        if ($null -eq $proc) { return $null }
+        try {
+            $outTask = $proc.StandardOutput.ReadToEndAsync()
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            if (-not $proc.WaitForExit($TimeoutMs)) {
+                try { $proc.Kill() } catch {}
+                return $null
+            }
+            if ($proc.ExitCode -ne 0) { return $null }
+            $stdout = $outTask.GetAwaiter().GetResult()
+            $null = $errTask.GetAwaiter().GetResult()
+            return $stdout
+        } finally {
+            $proc.Dispose()
+        }
+    } catch {
+        return $null
+    }
+}
+
+function Get-InstalledPob2Version([string]$ExePath) {
+    $out = Invoke-Pob2Utf8 -ExePath $ExePath -CliArgs @("--version") -TimeoutMs 5000
+    return Extract-Pob2Version $out
+}
+
+function Show-PostInstallChangelog([string]$ExePath, [string]$PrevVer, [string]$NewVer) {
+    if ($PrevVer -and $NewVer -and ($PrevVer -ne $NewVer)) {
+        $notes = Invoke-Pob2Utf8 -ExePath $ExePath -CliArgs @("changelog", "--since", $PrevVer, "--announced-only", "--mark-seen") -TimeoutMs 15000
+        if ($notes -and $notes.Contains("--- BEGIN USER RELEASE NOTES ---")) {
+            $prevEnc = $null
+            try { $prevEnc = [Console]::OutputEncoding } catch {}
+            try {
+                try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
+                Write-Host ""
+                Write-Host ($notes.Trim())
+            } finally {
+                if ($null -ne $prevEnc) { try { [Console]::OutputEncoding = $prevEnc } catch {} }
+            }
+        }
+    } else {
+        $null = Invoke-Pob2Utf8 -ExePath $ExePath -CliArgs @("changelog", "--mark-seen") -TimeoutMs 15000
+    }
+}
+
+if ($SelfTest) {
+    # RFC 8032 section 7.1, TEST 1..3: public key, message, signature.
+    $vectors = @(
+        @("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "",
+          "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"),
+        @("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", "72",
+          "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"),
+        @("fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025", "af82",
+          "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a")
+    )
+    foreach ($v in $vectors) {
+        $pk = ConvertFrom-Hex $v[0]
+        $msg = ConvertFrom-Hex $v[1]
+        $sig = ConvertFrom-Hex $v[2]
+        if (-not (Test-Ed25519Signature $pk $msg $sig)) { throw "Ed25519 self-test: a valid RFC 8032 signature was rejected" }
+        $changed = New-Object byte[] ($msg.Length + 1)
+        [Array]::Copy($msg, $changed, $msg.Length)
+        if (Test-Ed25519Signature $pk $changed $sig) { throw "Ed25519 self-test: a changed message was accepted" }
+        $sig[63] = $sig[63] -bxor 1
+        if (Test-Ed25519Signature $pk $msg $sig) { throw "Ed25519 self-test: a changed signature was accepted" }
+    }
+    if ((Apply-Mirror "https://github.com/a/b" "https://mirror.example///") -ne "https://mirror.example/https://github.com/a/b") {
+        throw "Mirror self-test: github.com trailing-slash rewrite failed"
+    }
+    if ((Apply-Mirror "https://raw.githubusercontent.com/a/b" "https://mirror.example/") -ne "https://mirror.example/https://raw.githubusercontent.com/a/b") {
+        throw "Mirror self-test: raw.githubusercontent.com rewrite failed"
+    }
+    if ((Apply-Mirror "https://example.com/file.zip" "https://mirror.example") -ne "https://example.com/file.zip") {
+        throw "Mirror self-test: non-GitHub URL was unexpectedly rewritten"
+    }
+    foreach ($badMirror in @("ftp://mirror.example", "file:///etc/passwd", "not-a-url", "https://mirror.example?q=1")) {
+        $rejected = $false
+        try { $null = Apply-Mirror "https://github.com/a/b" $badMirror } catch { $rejected = $true }
+        if (-not $rejected) { throw "Mirror self-test: invalid prefix '$badMirror' was accepted" }
+    }
+    if ((Resolve-ReleaseSource "GitCode") -ne "gitcode") { throw "Source self-test: gitcode normalization failed" }
+    $gcManifest = Get-ChannelManifestUrl "gitcode"
+    if ($gcManifest -ne "https://raw.gitcode.com/$Repo/raw/main/bucket/pob2.json") { throw "Source self-test: gitcode manifest URL mismatch" }
+    if ((Apply-Mirror $gcManifest "https://mirror.example") -ne $gcManifest) { throw "Source self-test: gitcode URL must not be rewritten by GitHub mirror" }
+    if ((Get-ReleaseBaseUrl "gitcode" "poe2-v0.1.0") -ne "https://gitcode.com/$Repo/releases/download/poe2-v0.1.0") { throw "Source self-test: gitcode release base mismatch" }
+    $badSrcRejected = $false
+    try { $null = Resolve-ReleaseSource "gitlab" } catch { $badSrcRejected = $true }
+    if (-not $badSrcRejected) { throw "Source self-test: invalid POB2_SOURCE was accepted" }
+    foreach ($vc in @(@("pob2, version 0.1.0","0.1.0"), @("pob2, version 10.2.3-rc.1","10.2.3-rc.1"), @("pob2, version 0.1.0-rc.1.2.3","0.1.0-rc.1.2.3"), @("poe2-v0.2.0","0.2.0"), @("no version",$null))) {
+        if ((Extract-Pob2Version $vc[0]) -ne $vc[1]) { throw "Version self-test failed for '$($vc[0])'" }
+    }
+    if ($MetadataTimeoutSec -le 0 -or $ArchiveTimeoutSec -lt $MetadataTimeoutSec -or -not (Get-Command Download-File).Parameters.ContainsKey("TimeoutSec") -or -not (Get-Command Resolve-LatestTag).Parameters.ContainsKey("TimeoutSec")) {
+        throw "Timeout self-test failed"
+    }
+    Write-Host "Ed25519 + mirror + source + timeout self-test passed (RFC 8032 vectors, PowerShell $($PSVersionTable.PSVersion))."
+    return
+}
+
+if ([Environment]::Is64BitOperatingSystem -eq $false) {
+    throw "pob24agents standalone binary requires 64-bit Windows (x64)."
+}
+
+if ($Version) {
+    $cleanVer = $Version.Trim()
+    if ($cleanVer.StartsWith("poe2-v")) {
+        $Tag = $cleanVer
+    } elseif ($cleanVer.StartsWith("v")) {
+        $Tag = "poe2-$cleanVer"
+    } else {
+        $Tag = "poe2-v$cleanVer"
+    }
+} else {
+    Write-Host "Resolving latest PoE2 release from bucket/pob2.json ..."
+    $Tag = Resolve-LatestTag -ProxyUrl $Proxy
+}
+if ($Tag -cnotmatch $TagPattern) {
+    throw "'$Tag' is not a PoE2 release tag (expected poe2-vX.Y.Z); refusing to install."
+}
+
+$TagVersion = $Tag.Substring(6)
+$AssetName = "pob24agents-$TagVersion-windows-x64.zip"
+$ReleaseBase = Get-ReleaseBaseUrl $ResolvedSource $Tag
+$SumsUrl = Apply-Mirror "$ReleaseBase/SHA256SUMS.txt"
+
+$TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("pob2-install-" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
+
+try {
+    $SumsPath = Join-Path $TempDir "SHA256SUMS.txt"
+    $SigPath = Join-Path $TempDir "SHA256SUMS.txt.sig"
+    $StageDir = Join-Path $TempDir "stage"
+
+    Write-Host "Downloading SHA256SUMS.txt ($Tag) ..."
+    Download-File -Url $SumsUrl -OutFile $SumsPath -ProxyUrl $Proxy -TimeoutSec $MetadataTimeoutSec
+    try {
+        Download-File -Url (Apply-Mirror "$ReleaseBase/SHA256SUMS.txt.sig") -OutFile $SigPath -ProxyUrl $Proxy -TimeoutSec $MetadataTimeoutSec
+    } catch {
+        throw "Could not download SHA256SUMS.txt.sig for $Tag; refusing to install an unsigned PoE2 release."
+    }
+
+    $sigText = Get-Content -LiteralPath $SigPath -Raw
+    if (-not (Test-ReleaseSums ([System.IO.File]::ReadAllBytes($SumsPath)) $sigText)) {
+        throw "SHA256SUMS.txt of $Tag is not signed by a pob24agents release key; refusing to install."
+    }
+    Write-Host "Release signature verified (Ed25519)."
+
+    $SumsLines = Get-Content -LiteralPath $SumsPath -Encoding UTF8
+    $expectedHash = $null
+    foreach ($line in $SumsLines) {
+        if ($line -match "^\s*([0-9a-fA-F]{64})\s+\*?$([regex]::Escape($AssetName))\s*$") {
+            $expectedHash = $Matches[1].ToLowerInvariant()
+            break
+        }
+    }
+    if (-not $expectedHash) {
+        throw "SHA256SUMS.txt of $Tag does not list $AssetName."
+    }
+
+    $ZipPath = Join-Path $TempDir $AssetName
+    Write-Host "Downloading $AssetName ..."
+    Download-File -Url (Apply-Mirror "$ReleaseBase/$AssetName") -OutFile $ZipPath -ProxyUrl $Proxy -TimeoutSec $ArchiveTimeoutSec
+
+    $actualHash = (Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualHash -ne $expectedHash) {
+        throw "SHA256 mismatch for $AssetName! Expected $expectedHash, got $actualHash."
+    }
+    Write-Host "SHA256 verified: $actualHash"
+
+    Expand-Archive -LiteralPath $ZipPath -DestinationPath $StageDir -Force
+    if (-not (Test-Path -LiteralPath (Join-Path $StageDir "pob2.exe"))) {
+        throw "Invalid archive layout: pob2.exe not found in $AssetName."
+    }
+
+    $PrevVersion = $null
+    $ExistingExe = Join-Path $InstallDir "pob2.exe"
+    if (Test-Path -LiteralPath $ExistingExe) {
+        $PrevVersion = Get-InstalledPob2Version $ExistingExe
+        Write-Host "Stopping existing pob2 daemon ($ExistingExe) before upgrading ..."
+        try { & $ExistingExe stop 2>$null | Out-Null } catch {}
+        Start-Sleep -Milliseconds 300
+    }
+
+    $ParentDir = Split-Path -Parent $InstallDir
+    if ($ParentDir -and -not (Test-Path -LiteralPath $ParentDir)) {
+        New-Item -ItemType Directory -Path $ParentDir -Force | Out-Null
+    }
+
+    $BackupDir = "$InstallDir.old"
+    if (Test-Path -LiteralPath $BackupDir) {
+        Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $InstallDir) {
+        Move-Item -LiteralPath $InstallDir -Destination $BackupDir -Force
+    }
+    try {
+        Move-Item -LiteralPath $StageDir -Destination $InstallDir -Force
+        if (Test-Path -LiteralPath $BackupDir) {
+            Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    } catch {
+        if (Test-Path -LiteralPath $BackupDir) {
+            if (Test-Path -LiteralPath $InstallDir) {
+                Remove-Item -LiteralPath $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            if (Test-Path -LiteralPath $InstallDir) {
+                Write-Warning "Could not clear $InstallDir; the previous install is in $BackupDir."
+            } else {
+                Move-Item -LiteralPath $BackupDir -Destination $InstallDir -Force
+            }
+        }
+        throw
+    }
+
+    if (-not $NoPath) {
+        $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+        $entries = @()
+        if ($userPath) {
+            $entries = $userPath.Split(";") | Where-Object { $_ -and $_.Trim() -ne "" }
+        }
+        $normalizedTarget = $InstallDir.TrimEnd("\")
+        $alreadyInPath = $false
+        foreach ($e in $entries) {
+            if ($e.TrimEnd("\").Equals($normalizedTarget, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $alreadyInPath = $true
+                break
+            }
+        }
+        if (-not $alreadyInPath) {
+            $newUserPath = ($entries + $InstallDir) -join ";"
+            [Environment]::SetEnvironmentVariable("Path", $newUserPath, "User")
+            Write-Host "Added $InstallDir to your User PATH."
+        }
+        if (-not ($env:Path.Split(";") | Where-Object { $_.TrimEnd("\").Equals($normalizedTarget, [System.StringComparison]::OrdinalIgnoreCase) })) {
+            $env:Path = "$InstallDir;" + $env:Path
+        }
+    }
+
+    $InstalledExe = Join-Path $InstallDir "pob2.exe"
+    $VerOut = (& $InstalledExe --version) -join "`n"
+    $NewVersion = Extract-Pob2Version $VerOut
+    Write-Host ""
+    Write-Host "Installed successfully: $VerOut ($InstalledExe)"
+    Write-Host "Next steps:"
+    Write-Host "  1. Open a new terminal (or run directly in this shell)."
+    Write-Host "  2. Bootstrap the headless PoB2 slim engine (uses POB2_GITHUB_MIRROR / --proxy if set):"
+    Write-Host "       pob2 bootstrap"
+    Write-Host "       pob2 bootstrap --proxy http://127.0.0.1:7890"
+    Write-Host "  3. Verify with: pob2 about --json && pob2 status"
+    Show-PostInstallChangelog -ExePath $InstalledExe -PrevVer $PrevVersion -NewVer $NewVersion
+} finally {
+    if (Test-Path -LiteralPath $TempDir) {
+        Remove-Item -LiteralPath $TempDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}

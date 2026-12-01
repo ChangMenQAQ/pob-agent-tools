@@ -10,11 +10,14 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from ..errors import enrich_permission_error, is_permission_error
 from ..os_util import win_hidden_subprocess_kwargs
 from .constants import (
+    MIN_COMPATIBLE_POB_VERSION,
     OK_STATES,
     POBTOOLS_META_FILENAME,
     STATE_BOOTSTRAP_MISSING,
@@ -22,6 +25,7 @@ from .constants import (
     STATE_DEGRADED_ROLLBACK,
     STATE_UP_TO_DATE,
     UPDATE_STATE_FILENAME,
+    is_pob_version_below_min,
 )
 from .paths import _get_runtime_dir
 
@@ -46,16 +50,16 @@ def _state_describes_engine(state: dict[str, Any], engine_dir: Path | None) -> b
         return str(recorded) == str(engine_dir)
 
 
-def detect_local_versions(engine_dir: Path | None, runtime_dir: Path | None = None) -> dict[str, str | None]:
-    """Detect local PoB, PobTools-zh, and DataV2 versions from disk metadata + cached state."""
-    pob_ver: str | None = None
-    pobtools_ver: str | None = None
-    pobtools_tag: str | None = None
-    data_ver: str | None = None
-
-    if engine_dir is not None:
-        eng = Path(engine_dir)
-        manifest_path = eng / "PoE1" / "manifest.xml"
+def read_local_pob_version(engine_dir: Path | None) -> str | None:
+    """Read local PoB version purely offline from `<engine_dir>/PoE1/manifest.xml` (or `<game_dir>/manifest.xml`)."""
+    if engine_dir is None:
+        return None
+    eng = Path(engine_dir)
+    candidates = (eng / "PoE1" / "manifest.xml",) if (eng / "PoE1").is_dir() else (
+        eng / "PoE1" / "manifest.xml",
+        eng / "manifest.xml",
+    )
+    for manifest_path in candidates:
         if manifest_path.is_file():
             try:
                 import xml.etree.ElementTree as ET
@@ -63,9 +67,85 @@ def detect_local_versions(engine_dir: Path | None, runtime_dir: Path | None = No
                 root = ET.parse(manifest_path).getroot()
                 v = root.find("Version")
                 if v is not None and v.attrib.get("number"):
-                    pob_ver = v.attrib["number"].strip()
+                    return v.attrib["number"].strip()
             except Exception:
-                pass
+                return None
+    return None
+
+
+def format_min_compatible_hint(
+    local_pob_version: str | None,
+    *,
+    min_version: str = MIN_COMPATIBLE_POB_VERSION,
+) -> str | None:
+    """Return an actionable offline compatibility hint when local_pob_version < min_version, else None."""
+    if not is_pob_version_below_min(local_pob_version, min_version):
+        return None
+    ver = str(local_pob_version).strip()
+    return (
+        f"当前本地 PoB {ver} 低于本版 CLI 最低兼容要求 {min_version}（离线版本检查，不依赖 GitHub）。"
+        "请升级本地引擎：配置代理/镜像后执行 `pob update --proxy http://127.0.0.1:<port>` "
+        "或 `pob update --mirror <镜像URL>`（也可设置环境变量 `POB_PROXY` / `HTTPS_PROXY` / `POB_GITHUB_MIRROR`）；"
+        "若已有新版 PobTools/PoB 本地目录，可执行 `pob bootstrap --from-dir <本地目录>` 离线导入。"
+    )
+
+
+def evaluate_pob_version_compat(
+    local_pob_version: str | None,
+    *,
+    min_version: str = MIN_COMPATIBLE_POB_VERSION,
+) -> dict[str, Any]:
+    """Evaluate local PoB version against MIN_COMPATIBLE_POB_VERSION purely offline."""
+    below = is_pob_version_below_min(local_pob_version, min_version)
+    return {
+        "minCompatiblePobVersion": min_version,
+        "belowMinCompatible": below,
+        "minCompatibleHint": format_min_compatible_hint(local_pob_version, min_version=min_version) if below else None,
+    }
+
+
+def apply_min_compat_to_status(
+    payload: dict[str, Any],
+    local_pob_version: str | None,
+    *,
+    disk_pob_version: str | None = None,
+) -> dict[str, Any]:
+    """Attach offline minimum PoB compatibility fields/hints onto a `status` payload in place."""
+    upd = payload.get("updateStatus")
+    if not isinstance(upd, dict):
+        upd = {}
+        payload["updateStatus"] = upd
+    if disk_pob_version:
+        upd["localPobVersion"] = disk_pob_version
+    elif local_pob_version and not upd.get("localPobVersion"):
+        upd["localPobVersion"] = local_pob_version
+    compat = evaluate_pob_version_compat(local_pob_version)
+    min_ver = compat["minCompatiblePobVersion"]
+    below_min = compat["belowMinCompatible"]
+    hint = compat["minCompatibleHint"]
+    upd["minCompatiblePobVersion"] = min_ver
+    upd["belowMinCompatible"] = below_min
+    payload["minCompatiblePobVersion"] = min_ver
+    payload["belowMinCompatible"] = below_min
+    if below_min and hint:
+        for target, key in ((upd, "userHint"), (payload, "updateWarning")):
+            existing = str(target.get(key) or "").strip()
+            if not existing:
+                target[key] = hint
+            elif min_ver not in existing:
+                target[key] = f"{hint}\n{existing}"
+    return compat
+
+
+def detect_local_versions(engine_dir: Path | None, runtime_dir: Path | None = None) -> dict[str, str | None]:
+    """Detect local PoB, PobTools-zh, and DataV2 versions from disk metadata + cached state."""
+    pob_ver: str | None = read_local_pob_version(engine_dir)
+    pobtools_ver: str | None = None
+    pobtools_tag: str | None = None
+    data_ver: str | None = None
+
+    if engine_dir is not None:
+        eng = Path(engine_dir)
 
         trans_path = eng / "Data" / "translations_version.json"
         if trans_path.is_file():
@@ -142,15 +222,25 @@ def load_update_state(runtime_dir: Path | None = None) -> dict[str, Any]:
 def save_update_state(state: dict[str, Any], runtime_dir: Path | None = None) -> Path:
     """Atomically persist update_state.json to runtime_dir."""
     path = get_update_state_path(runtime_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        if is_permission_error(exc):
+            raise enrich_permission_error(exc, target_path=path.parent) from exc
+        raise
     # A name of its own: the CLI and the daemon both save, and with one shared name the second
     # `os.replace` finds its file already moved (or moves the other writer's half-written one).
     tmp_path = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         tmp_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
         _replace_when_free(tmp_path, path)
+    except OSError as exc:
+        if is_permission_error(exc):
+            raise enrich_permission_error(exc, target_path=path) from exc
+        raise
     finally:
-        tmp_path.unlink(missing_ok=True)
+        with suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
     return path
 
 
@@ -168,9 +258,11 @@ def _replace_when_free(src: Path, dst: Path) -> None:
         try:
             os.replace(src, dst)
             return
-        except PermissionError:
-            if attempt == _REPLACE_ATTEMPTS:
+        except OSError as exc:
+            if not is_permission_error(exc):
                 raise
+            if attempt == _REPLACE_ATTEMPTS:
+                raise enrich_permission_error(exc, target_path=dst) from exc
             time.sleep(0.005 * attempt)
 
 
@@ -186,11 +278,16 @@ def _build_user_hint(
     ver_str = local_pob_version or "unknown"
     err_part = f"；原因: {network_error}" if network_error else ""
     if state_name == STATE_DEGRADED_NETWORK:
+        compat_prefix = (
+            f"当前本地 PoB {ver_str} 低于本版 CLI 最低兼容要求 {MIN_COMPATIBLE_POB_VERSION}。"
+            if is_pob_version_below_min(local_pob_version)
+            else ""
+        )
         return (
-            f"GitHub 连接失败，PoB 未能检查/更新至最新版（当前本地版本 {ver_str}，"
+            f"{compat_prefix}GitHub 连接失败，PoB 未能检查/更新至最新版（当前本地版本 {ver_str}，"
             f"可能缺失最新赛季天赋树或技能改动{err_part}）。"
-            "请检查网络代理（设置环境变量 HTTPS_PROXY / POB_PROXY 或执行 "
-            "`pob update --proxy http://127.0.0.1:<port>`），"
+            "请检查网络代理/镜像（设置环境变量 HTTPS_PROXY / POB_PROXY / POB_GITHUB_MIRROR，或执行 "
+            "`pob update --proxy http://127.0.0.1:<port>` / `pob update --mirror <镜像URL>`），"
             "或使用 `pob bootstrap --from-dir <本地目录>` 离线导入。"
         )
     if state_name == STATE_BOOTSTRAP_MISSING:
@@ -419,6 +516,7 @@ def _save_degraded_state(
     err_msg: str,
     rolled_back: bool = False,
 ) -> dict[str, Any]:
+    compat = evaluate_pob_version_compat(local_vers["localPobVersion"])
     state: dict[str, Any] = {
         "state": state_name,
         "localPobVersion": local_vers["localPobVersion"],
@@ -429,6 +527,8 @@ def _save_degraded_state(
         "pobManifestEtag": prev_state.get("pobManifestEtag"),
         "checkedAt": time.time(),
         "engineDir": str(engine_dir),
+        "minCompatiblePobVersion": compat["minCompatiblePobVersion"],
+        "belowMinCompatible": compat["belowMinCompatible"],
         "networkError": err_msg,
         "userHint": _build_user_hint(state_name, local_vers["localPobVersion"], err_msg, rolled_back=rolled_back),
     }
@@ -441,6 +541,7 @@ def _save_degraded_state(
 def _save_offline_state(
     local_vers: dict[str, str | None], prev_state: dict[str, Any], engine_dir: Path, rt_dir: Path
 ) -> dict[str, Any]:
+    compat = evaluate_pob_version_compat(local_vers["localPobVersion"])
     state = {
         "state": STATE_UP_TO_DATE,
         "localPobVersion": local_vers["localPobVersion"],
@@ -452,8 +553,10 @@ def _save_offline_state(
         "checkedAt": time.time(),
         "engineDir": str(engine_dir),
         "offline": True,
+        "minCompatiblePobVersion": compat["minCompatiblePobVersion"],
+        "belowMinCompatible": compat["belowMinCompatible"],
         "networkError": None,
-        "userHint": None,
+        "userHint": compat["minCompatibleHint"],
     }
     save_update_state(state, rt_dir)
     return state
@@ -472,6 +575,7 @@ def _save_check_result_state(
     update_available: bool,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    compat = evaluate_pob_version_compat(local_vers["localPobVersion"])
     state: dict[str, Any] = {
         "state": STATE_UP_TO_DATE,
         "localPobVersion": local_vers["localPobVersion"],
@@ -483,8 +587,10 @@ def _save_check_result_state(
         "checkedAt": time.time(),
         "engineDir": str(active_dir),
         "updateAvailable": update_available,
+        "minCompatiblePobVersion": compat["minCompatiblePobVersion"],
+        "belowMinCompatible": compat["belowMinCompatible"],
         "networkError": None,
-        "userHint": None,
+        "userHint": compat["minCompatibleHint"],
     }
     if extra:
         state.update(extra)

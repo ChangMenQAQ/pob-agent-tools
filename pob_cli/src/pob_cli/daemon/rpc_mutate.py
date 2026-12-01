@@ -103,16 +103,26 @@ def _h_item_unequip(_m: DaemonManager, params: dict[str, Any], w: BridgeWorker) 
 def _h_item_db(_m: DaemonManager, params: dict[str, Any], w: BridgeWorker) -> dict[str, Any]:
     from .. import mutators
 
+    db_type = str(params.get("db_type") or params.get("dbType") or "UNIQUE")
+    if opt_bool(params, "list_sorts", "listSorts", default=False):
+        return mutators.list_item_db_sorts(w, db_type=db_type)
     idx_val = params.get("index") if params.get("index") is not None else params.get("item_index")
     return mutators.search_and_try_item_db(
         w,
         query=str(params.get("query") or ""),
-        db_type=str(params.get("db_type") or params.get("dbType") or "UNIQUE"),
+        db_type=db_type,
         slot_name=params.get("slot") or params.get("slotName"),
+        item_type=params.get("item_type") or params.get("itemType"),
+        league=params.get("league"),
+        requirement=params.get("requirement"),
+        obtainable=params.get("obtainable"),
+        search_mode=params.get("search_mode") or params.get("searchMode"),
+        sort_mode=params.get("sort") or params.get("sort_mode") or params.get("sortMode"),
         item_index=parse_int(idx_val, "index") if idx_val is not None else None,
         equip=opt_bool(params, "equip", default=False),
         apply=opt_bool(params, "apply", default=False),
         limit=parse_int(params["limit"], "limit") if params.get("limit") is not None else 15,
+        page=parse_int(params["page"], "page") if params.get("page") is not None else 1,
         with_tooltips=opt_bool(params, "with_tooltips", "withTooltips", default=False),
         with_raw=opt_bool(params, "with_raw", "withRaw", default=False),
     )
@@ -265,6 +275,23 @@ def _h_tree_set_class(_m: DaemonManager, params: dict[str, Any], w: BridgeWorker
     )
 
 
+def _h_tree_tattoo(_m: DaemonManager, params: dict[str, Any], w: BridgeWorker) -> dict[str, Any]:
+    from .. import mutators
+
+    node_val = params.get("node") if params.get("node") is not None else params.get("nodeId", params.get("id"))
+    if node_val is None or not str(node_val).strip():
+        raise ValueError("Missing required parameter 'node'.")
+    return mutators.apply_tree_tattoo(
+        w,
+        node=node_val,
+        tattoo=params.get("tattoo"),
+        reset=opt_bool(params, "reset", "clear", default=False),
+        show_legacy=opt_bool(params, "show_legacy", "showLegacy", default=False),
+        strict_req=opt_bool(params, "strict_req", "strictReq", default=False),
+        apply=opt_bool(params, "apply", default=False),
+    )
+
+
 def _h_config_set(_m: DaemonManager, params: dict[str, Any], w: BridgeWorker) -> dict[str, Any]:
     from .. import mutators
 
@@ -305,6 +332,25 @@ def _h_sweep(_m: DaemonManager, params: dict[str, Any], w: BridgeWorker) -> dict
         calc_keywords=params.get("calc_keywords") or params.get("calcKeywords"),
         scenario=params.get("scenario"),
         keep=norm_keep(params),
+        auto_keep=not opt_bool(params, "no_auto_keep", "noAutoKeep", default=False),
+    )
+
+
+def _h_rebalance(_m: DaemonManager, params: dict[str, Any], w: BridgeWorker) -> dict[str, Any]:
+    from ..rebalance import solve_rebalance
+
+    ap_raw = params.get("apply_plan") if params.get("apply_plan") is not None else params.get("applyPlan")
+    ms_raw = params.get("max_steps") if params.get("max_steps") is not None else params.get("maxSteps", 3)
+    me_raw = params.get("max_evals") if params.get("max_evals") is not None else params.get("maxEvals", 24)
+    return solve_rebalance(
+        w,
+        try_item_raw=params.get("try_item_raw") or params.get("tryItemRaw") or params.get("raw"),
+        slot_name=params.get("slot") or params.get("slotName") or params.get("slot_name"),
+        max_steps=parse_int(ms_raw, "max_steps"),
+        max_evals=parse_int(me_raw, "max_evals"),
+        include_chaos=opt_bool(params, "include_chaos", "includeChaos", default=False),
+        include_suppression=opt_bool(params, "include_suppression", "includeSuppression", default=False),
+        apply_plan=parse_int(ap_raw, "apply_plan") if ap_raw is not None else None,
     )
 
 
@@ -324,7 +370,9 @@ MUTATE_ACTION_HANDLERS: dict[str, _SlotHandler] = {
     "skill_replace_group": _h_skill_replace_group,
     "tree_change": _h_tree_change,
     "tree_set_class": _h_tree_set_class,
+    "tree_tattoo": _h_tree_tattoo,
     "config_set": _h_config_set,
     "batch": _h_batch,
     "sweep": _h_sweep,
+    "rebalance": _h_rebalance,
 }

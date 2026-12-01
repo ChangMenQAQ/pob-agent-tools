@@ -10,7 +10,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..errors import CrossGameHallucinationError, DaemonRequestError, LegacyPatchTrapError
+from ..errors import (
+    CrossGameHallucinationError,
+    DaemonRequestError,
+    LegacyPatchTrapError,
+    enrich_permission_error,
+    is_permission_error,
+)
 from ..json_io import read_json_dict
 from ..os_util import spawn_detached_process
 from ..updater import STATE_BOOTSTRAP_MISSING, load_update_state
@@ -26,6 +32,7 @@ from .runtime import (
     _is_pid_alive,
     _maybe_emit_degraded_alert,
 )
+from .stale_restart import replay_saved_slots, restart_stale_daemon_for_new_action
 
 
 def read_daemon_state(runtime_dir: Path | None = None) -> dict[str, Any] | None:
@@ -210,7 +217,12 @@ def _ensure_daemon(
 
     lock_file = _daemon_lock_file(rt_dir)
     boot_err_file = _daemon_boot_error_file(rt_dir)
-    rt_dir.mkdir(mode=0o700, parents=True, exist_ok=True)  # private when created here (POSIX)
+    try:
+        rt_dir.mkdir(mode=0o700, parents=True, exist_ok=True)  # private when created here (POSIX)
+    except OSError as exc:
+        if is_permission_error(exc):
+            raise enrich_permission_error(exc, target_path=rt_dir) from exc
+        raise
     log_path = rt_dir / "daemon.log"
 
     acquired_lock = False
@@ -234,7 +246,9 @@ def _ensure_daemon(
         os.write(fd, str(os.getpid()).encode("ascii"))
         os.close(fd)
         acquired_lock = True
-    except OSError:
+    except OSError as exc:
+        if is_permission_error(exc):
+            raise enrich_permission_error(exc, target_path=lock_file) from exc
         acquired_lock = False
 
     spawned_proc: subprocess.Popen[Any] | None = None
@@ -243,6 +257,11 @@ def _ensure_daemon(
 
     try:
         if acquired_lock:
+            existing_st = _daemon_pkg.read_daemon_state(rt_dir)
+            if existing_st is not None:
+                probed_existing = _probe_daemon(existing_st, timeout=5.0)
+                if probed_existing is not None:
+                    return existing_st, probed_existing
             try:
                 if boot_err_file.exists():
                     boot_err_file.unlink()
@@ -250,8 +269,13 @@ def _ensure_daemon(
                 pass
 
             cmd = _build_daemon_spawn_cmd(rt_dir if runtime_dir_arg is not None else None)
-            with open(log_path, "a", encoding="utf-8") as log_fh:
-                spawned_proc = _spawn_daemon_process(cmd, rt_dir, log_fh)
+            try:
+                with open(log_path, "a", encoding="utf-8") as log_fh:
+                    spawned_proc = _spawn_daemon_process(cmd, rt_dir, log_fh)
+            except OSError as exc:
+                if is_permission_error(exc):
+                    raise enrich_permission_error(exc, target_path=log_path) from exc
+                raise
 
         deadline = time.monotonic() + 60.0
         while time.monotonic() < deadline:
@@ -341,6 +365,7 @@ def call_daemon(
 
     rt_dir = _get_runtime_dir(runtime_dir)
     state_file = _daemon_state_file(rt_dir)
+    saved_slots: dict[str, str] | None = None
 
     state = _daemon_pkg.read_daemon_state(rt_dir)
     if state is not None:
@@ -395,6 +420,22 @@ def call_daemon(
                     except OSError:
                         pass
                     state = None
+                elif (
+                    auto_start
+                    and not data.get("ok")
+                    and "Unknown daemon action" in str(data.get("error") or "")
+                    and (
+                        saved_slots := restart_stale_daemon_for_new_action(
+                            rt_dir,
+                            port,
+                            token,
+                            action,
+                            old_pid=pid if isinstance(pid, int) and not isinstance(pid, bool) else None,
+                        )
+                    )
+                    is not None
+                ):
+                    state = None
                 else:
                     result = _rpc_result(data)
                     if emit_cold_start_alert:
@@ -418,6 +459,8 @@ def call_daemon(
         port, token = _parse_daemon_endpoint(st)
     except (KeyError, TypeError, ValueError) as exc:
         raise RuntimeError(f"Corrupt PoB daemon state after startup: {exc}") from exc
+    if saved_slots:
+        replay_saved_slots(rt_dir, port, token, saved_slots)
     _, data = _daemon_pkg._http_post_rpc(
         port, token, {"action": action, "params": params or {}}, timeout=timeout
     )

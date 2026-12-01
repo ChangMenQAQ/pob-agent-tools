@@ -10,17 +10,34 @@ from typing import Any
 
 from ..trade_item import ELEMENTS, convert_template, match_harvest
 from .aliases import INDEXED_WINDOWS, VALID_STATUSES
+from .armour_filters import (
+    detect_local_defence_hints,
+    extract_armour_panel_filters,
+    merge_armour_filters,
+)
+from .gem_filters import apply_exact_item_filters
+from .option_stats import resolve_option_stat, split_pipe_stat_id
 from .stats_index import StatMatch, resolve_stat, suggest_stats
 
 _SUM_MIN_SUFFIX_RE = re.compile(r">=\s*([+-]?\d+(?:\.\d+)?)\s*$")
 _WEIGHT_SUFFIX_RE = re.compile(r"\*\s*([+-]?\d+(?:\.\d+)?)\s*$")
+_STAT_DOMAIN_PREFIX_RE = re.compile(
+    r"^(implicit|enchant|fractured|crafted|explicit|pseudo)\s*:\s*(.+)$",
+    re.IGNORECASE,
+)
+_RANGE_BOUNDS_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?)?\s*\.\.\s*([+-]?\d+(?:\.\d+)?)?\s*$")
+_STAT_MAX_RE = re.compile(r"^(?P<text>.+?)\s*<=\s*(?P<hi>[+-]?\d+(?:\.\d+)?)\s*$")
 
 
 @dataclass
 class StatRequest:
     text: str
-    min_value: float = 1.0
+    min_value: float | None = 1.0
     match: StatMatch | None = None
+    max_value: float | None = None
+    domain: str | None = None
+    option_value: str | None = None
+    option_id: int | str | None = None
 
 
 @dataclass
@@ -29,11 +46,12 @@ class ConversionPlan:
 
     group: str
     target: str
-    min_value: float
+    min_value: float | None
     stat_ids: dict[str, str] = field(default_factory=dict)
     templates: dict[str, str] = field(default_factory=dict)
     cost: str = ""
     patch: str = ""
+    max_value: float | None = None
 
     @property
     def elements(self) -> list[str]:
@@ -48,6 +66,7 @@ class WeightedStatEntry:
     weight: float = 1.0
     min_value: float | None = None
     match: StatMatch | None = None
+    max_value: float | None = None
 
 
 @dataclass
@@ -63,6 +82,61 @@ class StatPlan:
     plain: list[StatRequest] = field(default_factory=list)
     conversions: list[ConversionPlan] = field(default_factory=list)
     weighted_groups: list[WeightedGroup] = field(default_factory=list)
+    armour_filters: dict[str, dict[str, int | float]] = field(default_factory=dict)
+    hints: list[str] = field(default_factory=list)
+
+
+def _reject_if_ambiguous_aura(raw_text: str, match: StatMatch) -> None:
+    if not (match.is_ambiguous_bare_aura and len(match.disambiguation_candidates) > 1):
+        return
+    aura_lbl = match.disambiguation_aura or "aura"
+    lines = [
+        f"Ambiguous bare aura modifier ({aura_lbl}): {raw_text!r} matches multiple Watcher's Eye stats; "
+        "specify the exact effect line:"
+    ]
+    for cand in match.disambiguation_candidates:
+        lines.append(f"  - {cand['text']}  ({cand['id']})")
+    raise ValueError("\n".join(lines))
+
+
+def _scope_entries_by_domain(entries: list[dict[str, Any]], domain: str | None) -> list[dict[str, Any]]:
+    if not domain:
+        return entries
+    prefix = f"{domain.strip().lower()}."
+    return [e for e in entries if str(e.get("id") or "").lower().startswith(prefix)]
+
+
+def _plain_stat_filter(request: StatRequest) -> dict[str, Any]:
+    assert request.match is not None
+    base_id, pipe_opt = split_pipe_stat_id(request.match.id)
+    opt_val = request.option_id if request.option_id is not None else pipe_opt
+    if opt_val is not None:
+        return {"id": base_id, "value": {"option": opt_val}, "disabled": False}
+    val: dict[str, Any] = {}
+    if request.min_value is not None:
+        val["min"] = request.min_value
+    if request.max_value is not None:
+        val["max"] = request.max_value
+    return {"id": base_id, "value": val, "disabled": False}
+
+
+def _negate_bound(value: float | None) -> float | None:
+    if value is None:
+        return None
+    return 0.0 if value == 0 else -value
+
+
+def _apply_inverted_polarity_bounds(request: StatRequest) -> None:
+    """Negate and swap ``(min, max)`` when ``reduced/less`` maps to a canonical ``increased/more`` stat."""
+    already_negative = (request.min_value is not None and request.min_value < 0) or (
+        request.max_value is not None and request.max_value < 0
+    )
+    if already_negative:
+        return
+    request.min_value, request.max_value = (
+        _negate_bound(request.max_value),
+        _negate_bound(request.min_value),
+    )
 
 
 def resolve_requests(
@@ -73,30 +147,104 @@ def resolve_requests(
 ) -> None:
     """Resolve every ``StatRequest`` in place, raising ``ValueError`` with suggestions on miss."""
     for request in requests:
-        match = resolve_stat(request.text, entries, slot=slot)
+        scoped = _scope_entries_by_domain(entries, request.domain)
+        opt_match = resolve_option_stat(
+            request.text,
+            scoped,
+            option_value=request.option_value,
+            domain=request.domain,
+        )
+        if opt_match is not None:
+            request.option_id = opt_match.option_id
+            request.match = StatMatch(
+                id=opt_match.id,
+                text=opt_match.text,
+                score=opt_match.score,
+                template=opt_match.text.lower(),
+            )
+            continue
+        if request.option_value is not None:
+            raise ValueError(
+                f"Could not map enumerated option stat: {request.text}={request.option_value}"
+            )
+        match = resolve_stat(request.text, scoped, slot=slot)
         if match is None:
             lines = [f"Could not map this modifier to a trade filter: {request.text}"]
-            for suggestion in suggest_stats(request.text, entries, slot=slot):
+            for suggestion in suggest_stats(request.text, scoped, slot=slot):
                 lines.append(f"  - {suggestion.text}  ({suggestion.id})")
             lines.append("Rewrite the text, or use --want (scoring only, no filter).")
             raise ValueError("\n".join(lines))
+        _reject_if_ambiguous_aura(request.text, match)
+        base_id, pipe_opt = split_pipe_stat_id(match.id)
+        if pipe_opt is not None:
+            request.option_id = pipe_opt
+            match = StatMatch(
+                id=base_id,
+                text=match.text,
+                score=match.score,
+                template=match.template,
+                disambiguation_candidates=match.disambiguation_candidates,
+                disambiguation_aura=match.disambiguation_aura,
+                is_ambiguous_bare_aura=match.is_ambiguous_bare_aura,
+                polarity_inverted=match.polarity_inverted,
+            )
+        elif match.polarity_inverted:
+            _apply_inverted_polarity_bounds(request)
         request.match = match
 
 
 def parse_stat_argument(value: str) -> StatRequest:
-    """Parse ``"to Cold Resistance=40"``, ``"生命>=70"``, or ``"冰霜抗性=40"`` into a ``StatRequest``."""
+    """Parse ``"[domain:]<stat>[=|>=|<=<val>|<min>..<max>|..<max>|<option>]"`` into a ``StatRequest``."""
     text = (value or "").strip()
-    minimum = 1.0
-    if "=" in text:
-        candidate_text, candidate_min = text.rsplit("=", 1)
-        try:
-            minimum = float(candidate_min.strip())
-            text = candidate_text.rstrip(">").strip()
-        except ValueError:
-            pass
+    domain: str | None = None
+    m_dom = _STAT_DOMAIN_PREFIX_RE.match(text)
+    if m_dom:
+        domain = m_dom.group(1).lower()
+        text = m_dom.group(2).strip()
+
+    minimum: float | None = 1.0
+    maximum: float | None = None
+    option_value: str | None = None
+    m_max = _STAT_MAX_RE.match(text)
+    if m_max:
+        text = m_max.group("text").strip()
+        minimum = None
+        maximum = float(m_max.group("hi"))
+    elif "=" in text:
+        candidate_text, candidate_rhs = text.rsplit("=", 1)
+        rhs = candidate_rhs.strip()
+        is_le = candidate_text.rstrip().endswith("<")
+        m_range = _RANGE_BOUNDS_RE.match(rhs)
+        if m_range and (m_range.group(1) is not None or m_range.group(2) is not None):
+            minimum = float(m_range.group(1)) if m_range.group(1) is not None else None
+            maximum = float(m_range.group(2)) if m_range.group(2) is not None else None
+            if minimum is not None and maximum is not None and minimum > maximum:
+                raise ValueError(f"--stat range min ({minimum:g}) cannot exceed max ({maximum:g}): {value!r}")
+            text = candidate_text.rstrip("><").strip()
+        else:
+            try:
+                num = float(rhs)
+                if is_le:
+                    minimum = None
+                    maximum = num
+                    text = candidate_text.rstrip().removesuffix("<").strip()
+                else:
+                    minimum = num
+                    text = candidate_text.rstrip(">").strip()
+            except ValueError:
+                if rhs:
+                    option_value = rhs
+                    minimum = None
+                    text = candidate_text.rstrip(">").strip()
     if not text:
         raise ValueError("--stat cannot be empty")
-    return StatRequest(text=text, min_value=minimum)
+    return StatRequest(
+        text=text,
+        min_value=minimum,
+        max_value=maximum,
+        domain=domain,
+        option_value=option_value,
+    )
 
 
 def parse_sum_group_argument(value: str) -> WeightedGroup:
@@ -190,6 +338,7 @@ def _conversion_plan(
         group=found.group.key,
         target=found.element,
         min_value=request.min_value,
+        max_value=request.max_value,
         stat_ids=stat_ids,
         templates=templates,
         cost=found.group.cost,
@@ -202,6 +351,7 @@ def plan_stats(
     entries: list[dict[str, Any]],
     *,
     slot: str | None = None,
+    category: str | None = None,
     allow_conversion: bool = False,
     convert_to: str | None = None,
     rarity: str | None = "rare",
@@ -214,11 +364,14 @@ def plan_stats(
             "(uniques cannot use Harvest conversion)."
         )
 
-    resolve_requests(requests, entries, slot=slot)
-    plan = StatPlan()
+    remaining_requests, routed_armour = extract_armour_panel_filters(
+        requests, slot=slot, category=category
+    )
+    resolve_requests(remaining_requests, entries, slot=slot)
+    plan = StatPlan(armour_filters=routed_armour)
     target_override = convert_to.strip().lower() if convert_to else None
 
-    for request in requests:
+    for request in remaining_requests:
         conversion = _conversion_plan(request, entries, slot=slot) if allow_conversion else None
         if conversion is None:
             plan.plain.append(request)
@@ -232,6 +385,8 @@ def plan_stats(
             conversion.target = target_override
         plan.conversions.append(conversion)
 
+    plan.hints = detect_local_defence_hints(plan.plain, slot=slot, category=category)
+
     for group in weighted_groups or []:
         resolved_entries: list[WeightedStatEntry] = []
         for item in group.entries:
@@ -241,11 +396,21 @@ def plan_stats(
                 for suggestion in suggest_stats(item.text, entries, slot=slot):
                     lines.append(f"  - {suggestion.text}  ({suggestion.id})")
                 raise ValueError("\n".join(lines))
+            _reject_if_ambiguous_aura(item.text, match)
+            eff_weight = item.weight
+            eff_min = item.min_value
+            eff_max = item.max_value
+            if match.polarity_inverted:
+                eff_weight = 0.0 if item.weight == 0 else -item.weight
+                already_neg = (eff_min is not None and eff_min < 0) or (eff_max is not None and eff_max < 0)
+                if not already_neg and (eff_min is not None or eff_max is not None):
+                    eff_min, eff_max = _negate_bound(eff_max), _negate_bound(eff_min)
             resolved_entries.append(
                 WeightedStatEntry(
                     text=item.text,
-                    weight=item.weight,
-                    min_value=item.min_value,
+                    weight=eff_weight,
+                    min_value=eff_min,
+                    max_value=eff_max,
                     match=match,
                 )
             )
@@ -263,7 +428,7 @@ def build_query(
     category: str | None,
     rarity: str | None,
     item_level_min: int = 0,
-    status: str = "available",
+    status: str = "securable",
     currency: str | None = "chaos_equiv",
     budget: float | None = None,
     search_sort: str = "asc",
@@ -274,9 +439,15 @@ def build_query(
     name: str | None = None,
     item_type: str | None = None,
     corrupted: str | None = None,
+    links: int | None = None,
+    foulborn: bool = False,
+    gem_level: int | None = None,
+    gem_quality: int | None = None,
+    infer_gem_category: bool = True,
+    armour_filters: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build an official PoE1 ``/api/trade/search`` JSON request body."""
-    status_norm = (status or "available").strip().lower()
+    status_norm = (status or "securable").strip().lower()
     if status_norm not in VALID_STATUSES:
         raise ValueError(
             f"Invalid trade status {status!r}; expected one of: {', '.join(VALID_STATUSES)}"
@@ -295,6 +466,8 @@ def build_query(
             val: dict[str, Any] = {"weight": entry.weight}
             if entry.min_value is not None:
                 val["min"] = entry.min_value
+            if entry.max_value is not None:
+                val["max"] = entry.max_value
             wfilters.append(
                 {
                     "id": entry.match.id,
@@ -318,11 +491,7 @@ def build_query(
             {
                 "type": "and",
                 "filters": [
-                    {
-                        "id": request.match.id,
-                        "value": {"min": request.min_value},
-                        "disabled": False,
-                    }
+                    _plain_stat_filter(request)
                     for request in plan.plain
                     if request.match is not None
                 ],
@@ -332,6 +501,11 @@ def build_query(
         stat_groups.append({"type": "and", "filters": list(pseudo_filters)})
     for conversion in plan.conversions:
         # PoE1 trade API rejects "type": "or"; a count group with min=1 is the supported OR form.
+        conv_val: dict[str, Any] = {}
+        if conversion.min_value is not None:
+            conv_val["min"] = conversion.min_value
+        if conversion.max_value is not None:
+            conv_val["max"] = conversion.max_value
         stat_groups.append(
             {
                 "type": "count",
@@ -339,7 +513,7 @@ def build_query(
                 "filters": [
                     {
                         "id": stat_id,
-                        "value": {"min": conversion.min_value},
+                        "value": dict(conv_val),
                         "disabled": False,
                     }
                     for stat_id in conversion.stat_ids.values()
@@ -407,6 +581,10 @@ def build_query(
     if misc_filters:
         filter_block["misc_filters"] = {"filters": misc_filters}
 
+    merged_armour = merge_armour_filters(plan.armour_filters, armour_filters)
+    if merged_armour:
+        filter_block["armour_filters"] = {"filters": merged_armour}
+
     if filter_block:
         query["filters"] = filter_block
 
@@ -420,4 +598,14 @@ def build_query(
     else:
         raise ValueError(f"Invalid search_sort {search_sort!r}; expected asc, desc, or sum.")
 
-    return {"query": query, "sort": sort_block}
+    body = {"query": query, "sort": sort_block}
+    if links is not None or foulborn or gem_level is not None or gem_quality is not None:
+        apply_exact_item_filters(
+            body,
+            links=links,
+            foulborn=foulborn,
+            gem_level=gem_level,
+            gem_quality=gem_quality,
+            infer_gem_category=infer_gem_category,
+        )
+    return body
