@@ -280,6 +280,23 @@ export function buildBasicSecurableQuery(options: {
   });
 }
 
+/** Normal (white) listings of one base: the base's own market price. */
+export function buildNormalBaseQuery(baseName: string): Trade2QueryBody {
+  return lockSecurableQuery({
+    query: {
+      status: { option: TRADE2_LOCKED_STATUS },
+      type: baseName,
+      filters: {
+        type_filters: {
+          filters: { rarity: { option: "normal" } },
+        },
+      },
+      stats: [],
+    },
+    sort: { price: "asc" },
+  });
+}
+
 export function parseItemTextToSecurableQuery(rawText: string): Trade2QueryBody {
   const lines = rawText
     .replace(/\r\n/g, "\n")
