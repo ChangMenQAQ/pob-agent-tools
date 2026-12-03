@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+import fs from "node:fs";
+import path from "node:path";
+import { AppError, EXIT_CODES, echoPath, shareCodeToXml, validateBuildXml } from "@pob4agents/core";
+import { decodeXmlEntities } from "@pob4agents/importers/pure";
+import {
+  type EquippedSlotAudit,
+  type RuneInstillCatalog,
+  resolveItemAugmentTypes,
+  type StatSnapshot,
+} from "@pob4agents/solvers";
+import { parseBuildInfoFromXml } from "../../../daemon/handlers/worker_bridge.js";
+
+const PLAYER_STAT_RE =
+  /<\s*PlayerStat\b[^>]*\bstat\s*=\s*["']([^"']+)["'][^>]*\bvalue\s*=\s*["']([^"']+)["'][^>]*\/?>/gi;
+const PLAYER_STAT_REV_RE =
+  /<\s*PlayerStat\b[^>]*\bvalue\s*=\s*["']([^"']+)["'][^>]*\bstat\s*=\s*["']([^"']+)["'][^>]*\/?>/gi;
+const ITEMS_BLOCK_RE = /<\s*Items\b[^>]*>([\s\S]*?)<\s*\/\s*Items\s*>/i;
+const SLOT_TAG_RE = /<\s*Slot\b([^>]*)\/?>/gi;
+const ITEM_BLOCK_RE = /<\s*Item\b([^>]*)>([\s\S]*?)<\s*\/\s*Item\s*>/gi;
+const ATTR_NAME_RE = /\bname\s*=\s*["']([^"']*)["']/i;
+const ATTR_ITEM_ID_RE = /\bitemId\s*=\s*["'](\d+)["']/i;
+const ATTR_ID_RE = /\bid\s*=\s*["'](\d+)["']/i;
+const CONFIG_CUSTOM_MODS_RE =
+  /<\s*Input\b[^>]*\bname\s*=\s*["']customMods["'][^>]*\bstring\s*=\s*["']([^"']*)["']/i;
+
+const CATALYST_SLOTS: ReadonlySet<string> = new Set(["amulet", "ring 1", "ring 2"]);
+const WEAPON_SLOT_NAMES: ReadonlySet<string> = new Set([
+  "weapon 1",
+  "weapon 2",
+  "weapon 1 swap",
+  "weapon 2 swap",
+]);
+
+function parsePlayerStats(xml: string): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const [re, statIdx, valIdx] of [
+    [PLAYER_STAT_RE, 1, 2],
+    [PLAYER_STAT_REV_RE, 2, 1],
+  ] as const) {
+    re.lastIndex = 0;
+    let m = re.exec(xml);
+    while (m !== null) {
+      const key = m[statIdx]?.trim();
+      const rawVal = m[valIdx]?.trim();
+      if (key !== undefined && key.length > 0 && rawVal !== undefined) {
+        const num = Number(rawVal);
+        if (Number.isFinite(num)) {
+          out.set(key, num);
+        }
+      }
+      m = re.exec(xml);
+    }
+  }
+  return out;
+}
+
+function extractItemMeta(raw: string): {
+  readonly rarity: string;
+  readonly name: string;
+  readonly baseName: string;
+  readonly itemType: string;
+} {
+  const lines = raw
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n")
+    .map((ln) => ln.trim())
+    .filter((ln) => ln.length > 0);
+  let rarity = "Rare";
+  let itemType = "";
+  const headerNames: string[] = [];
+  for (const ln of lines) {
+    if (ln.startsWith("--------")) {
+      break;
+    }
+    const rarM = /^Rarity:\s*(.+)$/i.exec(ln);
+    if (rarM?.[1] !== undefined) {
+      rarity = rarM[1].trim();
+      continue;
+    }
+    const clsM = /^Item Class:\s*(.+)$/i.exec(ln);
+    if (clsM?.[1] !== undefined) {
+      itemType = clsM[1].trim();
+      continue;
+    }
+    if (
+      /^(?:Unique ID|Item Level|Quality|Sockets|Rune|LevelReq|Implicits|Crafted|Prefix|Suffix|Radius|Limited|Mirrored|Corrupted|Sanctified|Variant|Selected Variant):/i.test(
+        ln,
+      )
+    ) {
+      continue;
+    }
+    headerNames.push(ln);
+  }
+  const name = headerNames[0] ?? "";
+  const baseName = headerNames.length >= 2 ? (headerNames[1] ?? name) : name;
+  return { rarity, name, baseName, itemType };
+}
+
+function accumulateTextStats(
+  raw: string,
+  acc: {
+    fire: number;
+    cold: number;
+    lightning: number;
+    chaos: number;
+    str: number;
+    dex: number;
+    int: number;
+    reqStr: number;
+    reqDex: number;
+    reqInt: number;
+    spirit: number;
+  },
+): void {
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  for (const rawLine of lines) {
+    const ln = rawLine.replace(/^\{[^}]+\}/g, "").trim();
+    if (ln.length === 0) continue;
+
+    const allEle = /\+(\d+)%\s+to\s+all\s+Elemental\s+Resistances?/i.exec(ln);
+    if (allEle?.[1] !== undefined) {
+      const v = Number.parseInt(allEle[1], 10);
+      acc.fire += v;
+      acc.cold += v;
+      acc.lightning += v;
+      continue;
+    }
+    const allRes = /\+(\d+)%\s+to\s+all\s+Resistances?/i.exec(ln);
+    if (allRes?.[1] !== undefined) {
+      const v = Number.parseInt(allRes[1], 10);
+      acc.fire += v;
+      acc.cold += v;
+      acc.lightning += v;
+      acc.chaos += v;
+      continue;
+    }
+    const dualRes =
+      /\+(\d+)%\s+to\s+(Fire|Cold|Lightning|Chaos)\s+and\s+(Fire|Cold|Lightning|Chaos)\s+Resistances?/i.exec(
+        ln,
+      );
+    if (dualRes?.[1] !== undefined && dualRes[2] !== undefined && dualRes[3] !== undefined) {
+      const v = Number.parseInt(dualRes[1], 10);
+      for (const ele of [dualRes[2].toLowerCase(), dualRes[3].toLowerCase()]) {
+        if (ele === "fire") acc.fire += v;
+        if (ele === "cold") acc.cold += v;
+        if (ele === "lightning") acc.lightning += v;
+        if (ele === "chaos") acc.chaos += v;
+      }
+      continue;
+    }
+    const singleRes = /([+-]\d+)%\s+to\s+(Fire|Cold|Lightning|Chaos)\s+Resistance/i.exec(ln);
+    if (singleRes?.[1] !== undefined && singleRes[2] !== undefined) {
+      const v = Number.parseInt(singleRes[1], 10);
+      const ele = singleRes[2].toLowerCase();
+      if (ele === "fire") acc.fire += v;
+      if (ele === "cold") acc.cold += v;
+      if (ele === "lightning") acc.lightning += v;
+      if (ele === "chaos") acc.chaos += v;
+      continue;
+    }
+    const allAttr = /\+(\d+)\s+to\s+all\s+Attributes/i.exec(ln);
+    if (allAttr?.[1] !== undefined) {
+      const v = Number.parseInt(allAttr[1], 10);
+      acc.str += v;
+      acc.dex += v;
+      acc.int += v;
+      continue;
+    }
+    const singleAttr = /\+(\d+)\s+to\s+(Strength|Dexterity|Intelligence)/i.exec(ln);
+    if (singleAttr?.[1] !== undefined && singleAttr[2] !== undefined) {
+      const v = Number.parseInt(singleAttr[1], 10);
+      const attr = singleAttr[2].toLowerCase();
+      if (attr === "strength") acc.str += v;
+      if (attr === "dexterity") acc.dex += v;
+      if (attr === "intelligence") acc.int += v;
+      continue;
+    }
+    const spiritM = /\+(\d+)\s+to\s+Spirit/i.exec(ln);
+    if (spiritM?.[1] !== undefined) {
+      acc.spirit += Number.parseInt(spiritM[1], 10);
+    }
+    const reqStrM = /^Str:\s*(\d+)/i.exec(ln);
+    if (reqStrM?.[1] !== undefined)
+      acc.reqStr = Math.max(acc.reqStr, Number.parseInt(reqStrM[1], 10));
+    const reqDexM = /^Dex:\s*(\d+)/i.exec(ln);
+    if (reqDexM?.[1] !== undefined)
+      acc.reqDex = Math.max(acc.reqDex, Number.parseInt(reqDexM[1], 10));
+    const reqIntM = /^Int:\s*(\d+)/i.exec(ln);
+    if (reqIntM?.[1] !== undefined)
+      acc.reqInt = Math.max(acc.reqInt, Number.parseInt(reqIntM[1], 10));
+  }
+}
+
+export interface OfflineBuildLoadResult {
+  readonly kind: "json" | "xml";
+  readonly rawText: string;
+  readonly sourceLabel: string;
+}
+
+export function loadOfflineBuildInput(rawSpec: string, cwd: string): OfflineBuildLoadResult {
+  const trimmed = rawSpec.trim();
+  const withoutAt = trimmed.startsWith("@") ? trimmed.slice(1).trim() : trimmed;
+  if (withoutAt.length === 0) {
+    throw new AppError(
+      "POE2-INVALID-ARGS",
+      "InvalidArgs",
+      "--build requires a non-empty path or payload.",
+      {
+        exitCode: EXIT_CODES.INVALID_ARGS,
+      },
+    );
+  }
+
+  let content = withoutAt;
+  let sourceLabel = "inline";
+  if (!withoutAt.startsWith("{") && !withoutAt.startsWith("<") && !withoutAt.includes("\n")) {
+    const resolved = path.resolve(cwd, withoutAt);
+    if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+      content = fs.readFileSync(resolved, "utf8");
+      sourceLabel = path.basename(resolved);
+    } else if (!/^[A-Za-z0-9_-]{32,}$/.test(withoutAt)) {
+      throw new AppError(
+        "POE2-INVALID-ARGS",
+        "InvalidArgs",
+        `Build file not found: '${echoPath(resolved)}'.`,
+        { exitCode: EXIT_CODES.INVALID_ARGS },
+      );
+    }
+  }
+
+  const clean = content.replace(/^\uFEFF/, "").trim();
+  if (clean.startsWith("{")) {
+    return { kind: "json", rawText: clean, sourceLabel };
+  }
+  const xml = clean.startsWith("<") ? clean : shareCodeToXml(clean);
+  validateBuildXml(xml, { expectedGame: "poe2", sourceHint: sourceLabel });
+  return { kind: "xml", rawText: xml, sourceLabel };
+}
+
+export interface XmlFixGapsExtraction {
+  readonly snap: StatSnapshot;
+  readonly slots: readonly EquippedSlotAudit[];
+  readonly baselineSource: "xml_player_stats" | "xml_item_estimate";
+  readonly warning: string | null;
+}
+
+export function parsePlayerStatsFromXml(xml: string): Record<string, number> {
+  const map = parsePlayerStats(xml);
+  const out: Record<string, number> = {};
+  for (const [k, v] of map.entries()) {
+    out[k] = v;
+  }
+  return out;
+}
+
+export function extractOfflineFixGapsFromXml(
+  xml: string,
+  catalog: RuneInstillCatalog,
+): XmlFixGapsExtraction {
+  const buildInfo = parseBuildInfoFromXml(xml);
+  const pstats = parsePlayerStats(xml);
+  const itemsBlock = ITEMS_BLOCK_RE.exec(xml)?.[1] ?? "";
+
+  const slotById = new Map<number, string>();
+  SLOT_TAG_RE.lastIndex = 0;
+  let sm = SLOT_TAG_RE.exec(itemsBlock);
+  while (sm !== null) {
+    const attrs = sm[1] ?? "";
+    const sname = ATTR_NAME_RE.exec(attrs)?.[1]?.trim() ?? "";
+    const iidRaw = ATTR_ITEM_ID_RE.exec(attrs)?.[1];
+    const iid = iidRaw !== undefined ? Number.parseInt(iidRaw, 10) : 0;
+    if (sname.length > 0 && iid > 0 && !slotById.has(iid)) {
+      slotById.set(iid, sname);
+    }
+    sm = SLOT_TAG_RE.exec(itemsBlock);
+  }
+
+  const acc = {
+    fire: -50,
+    cold: -50,
+    lightning: -50,
+    chaos: 0,
+    str: 20,
+    dex: 20,
+    int: 20,
+    reqStr: 0,
+    reqDex: 0,
+    reqInt: 0,
+    spirit: 100,
+  };
+
+  const slots: EquippedSlotAudit[] = [];
+  ITEM_BLOCK_RE.lastIndex = 0;
+  let im = ITEM_BLOCK_RE.exec(itemsBlock);
+  while (im !== null) {
+    const attrs = im[1] ?? "";
+    const idRaw = ATTR_ID_RE.exec(attrs)?.[1];
+    const itemId = idRaw !== undefined ? Number.parseInt(idRaw, 10) : 0;
+    const slotName = slotById.get(itemId);
+    const rawText = decodeXmlEntities((im[2] ?? "").trim());
+    im = ITEM_BLOCK_RE.exec(itemsBlock);
+
+    if (slotName === undefined) {
+      continue;
+    }
+    const meta = extractItemMeta(rawText);
+    accumulateTextStats(rawText, acc);
+    const parity = resolveItemAugmentTypes({
+      itemType: meta.itemType || slotName,
+      rawText,
+      baseName: meta.baseName,
+      socketBoundNames: catalog.socketBoundNames,
+    });
+    const boundRunes = parity.lockedSocketIndices
+      .map((idx) => parity.existingRunes[idx])
+      .filter((rn): rn is string => typeof rn === "string" && rn.length > 0);
+    const editableSocketCount = parity.isMirrored
+      ? 0
+      : Math.max(0, parity.runeSocketCount - boundRunes.length);
+    const slotLow = slotName.toLowerCase();
+    slots.push({
+      slotName,
+      itemId,
+      name: meta.name || meta.baseName || slotName,
+      baseName: meta.baseName,
+      rarity: meta.rarity,
+      itemType: meta.itemType || slotName,
+      rawText,
+      parity,
+      editableSocketCount,
+      preservedBoundRunes: boundRunes,
+      catalystEligible: CATALYST_SLOTS.has(slotLow) && !parity.isMirrored,
+      isWeaponSlot: WEAPON_SLOT_NAMES.has(slotLow),
+    });
+  }
+
+  const customMods = CONFIG_CUSTOM_MODS_RE.exec(xml)?.[1];
+  if (customMods !== undefined && customMods.length > 0) {
+    accumulateTextStats(decodeXmlEntities(customMods), acc);
+  }
+
+  const hasPlayerStats =
+    pstats.has("FireResist") || pstats.has("ColdResist") || pstats.has("LightningResist");
+
+  const fireMax = pstats.get("FireResistMax") ?? 75;
+  const coldMax = pstats.get("ColdResistMax") ?? 75;
+  const lightningMax = pstats.get("LightningResistMax") ?? 75;
+  const chaosMax = pstats.get("ChaosResistMax") ?? 75;
+
+  const fireTotal = hasPlayerStats
+    ? (pstats.get("FireResist") ?? 0) + Math.max(0, pstats.get("FireOvercap") ?? 0)
+    : acc.fire;
+  const coldTotal = hasPlayerStats
+    ? (pstats.get("ColdResist") ?? 0) + Math.max(0, pstats.get("ColdOvercap") ?? 0)
+    : acc.cold;
+  const lightningTotal = hasPlayerStats
+    ? (pstats.get("LightningResist") ?? 0) + Math.max(0, pstats.get("LightningOvercap") ?? 0)
+    : acc.lightning;
+  const chaosTotal = hasPlayerStats ? (pstats.get("ChaosResist") ?? 0) : acc.chaos;
+
+  const spiritTotal = pstats.get("Spirit") ?? acc.spirit;
+  const spiritUnreserved = pstats.get("SpiritUnreserved") ?? spiritTotal;
+
+  const snap: StatSnapshot = {
+    level: buildInfo.level,
+    ascendancy: buildInfo.ascendClassName,
+    strVal: pstats.get("Str") ?? acc.str,
+    reqStr: pstats.get("ReqStr") ?? acc.reqStr,
+    dexVal: pstats.get("Dex") ?? acc.dex,
+    reqDex: pstats.get("ReqDex") ?? acc.reqDex,
+    intVal: pstats.get("Int") ?? acc.int,
+    reqInt: pstats.get("ReqInt") ?? acc.reqInt,
+    fireTotal,
+    fireMax,
+    coldTotal,
+    coldMax,
+    lightningTotal,
+    lightningMax,
+    chaosTotal,
+    chaosMax,
+    spiritTotal,
+    spiritReserved: Math.max(0, spiritTotal - spiritUnreserved),
+    spiritUnreserved,
+    combinedDps: pstats.get("CombinedDPS") ?? pstats.get("FullDPS") ?? pstats.get("TotalDPS") ?? 0,
+    totalEhp: pstats.get("TotalEHP") ?? 0,
+    giantsBlood: false,
+    ws2ReqStr: 0,
+    ws2ReqDex: 0,
+    ws2ReqInt: 0,
+    ws2StrVal: null,
+    ws2DexVal: null,
+    ws2IntVal: null,
+  };
+
+  return {
+    snap,
+    slots,
+    baselineSource: hasPlayerStats ? "xml_player_stats" : "xml_item_estimate",
+    warning: hasPlayerStats
+      ? null
+      : "[offline-xml-estimate] Input XML had no cached <PlayerStat> resistance/attribute totals; estimated baseline from equipped items (-50% endgame elemental penalty). Run 'pob2 load <xml> && pob2 fix-gaps' for exact engine-verified stats.",
+  };
+}

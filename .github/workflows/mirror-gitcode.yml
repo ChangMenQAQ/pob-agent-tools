@@ -104,6 +104,7 @@ jobs:
           python3 - <<'PY'
           import json
           import os
+          import shutil
           import tempfile
           import urllib.error
           import urllib.parse
@@ -183,7 +184,7 @@ jobs:
                   if isinstance(item, dict) and item.get("name"):
                       existing_names.add(str(item["name"]))
 
-          def upload_via_presigned(file_name: str, file_bytes: bytes) -> bool:
+          def upload_via_presigned(file_name: str, file_path: Path) -> bool:
               name_q = urllib.parse.quote(file_name, safe="")
               st_u, info = req_json(
                   "GET", f"{gc_base}/releases/{tag_q}/upload_url?file_name={name_q}", gc_headers
@@ -201,16 +202,19 @@ jobs:
                   if str(k).lower() not in ("authorization", "private-token")
               }
               put_headers.setdefault("Content-Type", "application/octet-stream")
-              put_req = urllib.request.Request(put_url, data=file_bytes, headers=put_headers, method="PUT")
+              put_headers["Content-Length"] = str(file_path.stat().st_size)
               try:
-                  with urllib.request.urlopen(put_req, timeout=300) as resp:
-                      if resp.status not in (200, 201, 204):
-                          raise SystemExit(f"OBS PUT failed for {file_name}: HTTP {resp.status}")
+                  with file_path.open("rb") as fh:
+                      put_req = urllib.request.Request(put_url, data=fh, headers=put_headers, method="PUT")
+                      with urllib.request.urlopen(put_req, timeout=300) as resp:
+                          if resp.status not in (200, 201, 204):
+                              raise SystemExit(f"OBS PUT failed for {file_name}: HTTP {resp.status}")
               except urllib.error.HTTPError as exc:
                   raise SystemExit(f"OBS PUT failed for {file_name}: HTTP {exc.code}") from exc
               return True
 
-          def upload_via_multipart(file_name: str, file_bytes: bytes) -> None:
+          def upload_via_multipart(file_name: str, file_path: Path) -> None:
+              file_bytes = file_path.read_bytes()
               boundary = f"----pob4agents-{uuid.uuid4().hex}"
               body = (
                   f"--{boundary}\r\n"
@@ -226,8 +230,10 @@ jobs:
               except urllib.error.HTTPError as exc:
                   raise SystemExit(f"Multipart upload failed for {file_name}: HTTP {exc.code}") from exc
 
-          # 3. Sync every GitHub release asset (including SHA256SUMS.txt & SHA256SUMS.txt.sig)
+          # 3. Sync every GitHub release asset (including all PoE2 SEA/runtime/checksum files)
           assets = gh_rel.get("assets") or []
+          mirrored_names: set[str] = set()
+          sha256sums_text: str | None = None
           with tempfile.TemporaryDirectory(prefix="gc-mirror-") as tmp:
               for asset in assets:
                   name = str(asset.get("name") or "").strip()
@@ -241,12 +247,46 @@ jobs:
                       dl_url,
                       headers={"Authorization": f"Bearer {gh_token}", "User-Agent": "pob4agents-gitcode-mirror/1.0"},
                   )
-                  with urllib.request.urlopen(dl_req, timeout=300) as resp:
-                      payload = resp.read()
                   tmp_file = Path(tmp) / name
-                  tmp_file.write_bytes(payload)
-                  if not upload_via_presigned(name, tmp_file.read_bytes()):
-                      upload_via_multipart(name, tmp_file.read_bytes())
-                  print(f"Synced asset: {name} ({len(payload)} bytes)")
-          print(f"GitCode release sync complete for {tag} ({len(assets)} assets).")
+                  with urllib.request.urlopen(dl_req, timeout=300) as resp, tmp_file.open("wb") as dst:
+                      shutil.copyfileobj(resp, dst, length=1024 * 1024)
+                  size = tmp_file.stat().st_size
+                  if name == "SHA256SUMS.txt":
+                      sha256sums_text = tmp_file.read_text(encoding="utf-8")
+                  if not upload_via_presigned(name, tmp_file):
+                      upload_via_multipart(name, tmp_file)
+                  tmp_file.unlink(missing_ok=True)
+                  mirrored_names.add(name)
+                  print(f"Synced asset: {name} ({size} bytes)")
+          if tag.startswith("poe2-v"):
+              if sha256sums_text is None:
+                  raise SystemExit(
+                      f"PoE2 release {tag} is missing SHA256SUMS.txt on GitCode mirror; cannot derive expected assets."
+                  )
+              parsed_sum_filenames: set[str] = set()
+              for raw_line in sha256sums_text.splitlines():
+                  line = raw_line.strip()
+                  if not line or line.startswith("#"):
+                      continue
+                  parts = line.split(None, 1)
+                  if len(parts) != 2:
+                      raise SystemExit(f"Malformed SHA256SUMS.txt line for {tag}: {raw_line!r}")
+                  digest, fname = parts[0], parts[1].strip().lstrip("*")
+                  if len(digest) != 64 or any(c not in "0123456789abcdefABCDEF" for c in digest) or not fname:
+                      raise SystemExit(f"Malformed SHA256SUMS.txt entry for {tag}: {raw_line!r}")
+                  parsed_sum_filenames.add(fname)
+              if len(parsed_sum_filenames) < 14:
+                  raise SystemExit(
+                      f"PoE2 release {tag} SHA256SUMS.txt parsed only {len(parsed_sum_filenames)} entries (expected >= 14)."
+                  )
+              required_poe2 = {"SHA256SUMS.txt", "SHA256SUMS.txt.sig", *parsed_sum_filenames}
+              missing = sorted(required_poe2 - mirrored_names)
+              if missing:
+                  raise SystemExit(
+                      f"PoE2 release {tag} is missing required SEA/runtime/checksum asset(s) on GitCode mirror: {', '.join(missing)}"
+                  )
+              print(
+                  f"Verified all {len(required_poe2)} PoE2 SEA/runtime/checksum assets (derived from SHA256SUMS.txt) mirrored for {tag}."
+              )
+          print(f"GitCode release sync complete for {tag} ({len(mirrored_names)} assets).")
           PY

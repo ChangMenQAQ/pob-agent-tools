@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import fs from "node:fs";
+import path from "node:path";
+import { AppError, EXIT_CODES, echoArg, GAME_ID, isTruthyEnv } from "@pob4agents/core";
+import { extractXmlImportSummaryAndStats, scanLocalPob2Builds } from "@pob4agents/importers";
+import { resolveEngineRoot } from "@pob4agents/updater";
+import {
+  parseBuildInfoFromXml,
+  resolveFullPoe2BuildSource,
+} from "../../../daemon/handlers/worker_bridge.js";
+import { callDaemon } from "../../../daemon/index.js";
+import { parseFloatFlag, parseSubFlags, resolveTargetSlot } from "../../args.js";
+import { resolveCliInput } from "../../clipboard.js";
+import { emitCommandOutput } from "../../output.js";
+import type { CliCommandContext, CliCommandRegistry } from "../../types.js";
+
+type ImportOutputFormat = "xml" | "code" | "summary";
+
+function parseImportFormat(raw: string | undefined): ImportOutputFormat {
+  if (raw === undefined) {
+    return "summary";
+  }
+  const low = raw.trim().toLowerCase();
+  if (low === "xml" || low === "code" || low === "summary") {
+    return low;
+  }
+  throw new AppError(
+    "POE2-INVALID-ARGS",
+    "InvalidArgs",
+    `Unsupported --format '${echoArg(raw)}' for import (expected xml|code|summary).`,
+    { exitCode: EXIT_CODES.INVALID_ARGS },
+  );
+}
+
+function formatLocalListMarkdown(scan: ReturnType<typeof scanLocalPob2Builds>): string {
+  const lines: string[] = [
+    `### Local PoB2 Desktop Builds (${scan.count} found, skipped ${scan.skippedPoe1Count} PoE1)`,
+    `- Searched dirs: ${scan.searchedDirs.join(", ") || "(none)"}`,
+  ];
+  if (scan.builds.length === 0) {
+    lines.push("- No local PoE2 `<PathOfBuilding2>` XML builds found.");
+    return lines.join("\n");
+  }
+  for (const b of scan.builds.slice(0, 40)) {
+    const cls = b.className ?? "?";
+    const asc = b.ascendClassName ? ` / ${b.ascendClassName}` : "";
+    const lvl = b.level !== null ? ` Lv${b.level}` : "";
+    lines.push(`- \`${b.name}\` (${cls}${asc}${lvl}) — ${b.relativePath}`);
+  }
+  return lines.join("\n");
+}
+
+async function handleImportCommand(ctx: CliCommandContext): Promise<number> {
+  const parsed = parseSubFlags(
+    ctx.subArgs,
+    {
+      positionals: 1,
+      booleans: ["--clipboard", "--list-local", "--load"],
+      strings: [
+        "--builds-dir",
+        "--format",
+        "--xml-out",
+        "--file",
+        "--target",
+        "--slot",
+        "--timeout",
+      ],
+    },
+    "import",
+  );
+
+  const buildsDirRaw = parsed.strings.get("--builds-dir");
+  const buildsDirs = buildsDirRaw !== undefined ? [path.resolve(ctx.cwd, buildsDirRaw)] : undefined;
+
+  if (parsed.booleans.get("--list-local") === true) {
+    const scan = scanLocalPob2Builds({
+      buildsDirs,
+      env: ctx.env,
+      homeDir: ctx.options.homeDir,
+      platform: ctx.options.platform,
+    });
+    return emitCommandOutput(ctx, { ...scan }, formatLocalListMarkdown(scan));
+  }
+
+  const useClipboard = parsed.booleans.get("--clipboard") === true;
+  const fileFlag = parsed.strings.get("--file");
+  const inlinePos = parsed.positionals[0];
+  const resolvedInput = resolveCliInput({
+    inline: inlinePos,
+    filePath: fileFlag,
+    useClipboard,
+    cwd: ctx.cwd,
+    io: ctx.io,
+    platform: ctx.options.platform,
+    clipboardRunner: ctx.options.clipboardRunner,
+  });
+
+  const timeoutSec = parseFloatFlag(parsed.strings.get("--timeout"), "--timeout", { min: 1 });
+  const engineDir = resolveEngineRoot(ctx.runtimeDir, {
+    env: ctx.env,
+    platform: ctx.options.platform,
+  });
+  const isJsonFile =
+    !resolvedInput.fromClipboard &&
+    resolvedInput.sourceLabel.toLowerCase().endsWith(".json") &&
+    fs.existsSync(resolvedInput.sourceLabel);
+
+  const isOffline = ctx.flags.offline || isTruthyEnv(ctx.env.POB2_OFFLINE);
+  const resolved = await resolveFullPoe2BuildSource(
+    isJsonFile ? resolvedInput.sourceLabel : resolvedInput.content,
+    {
+      engineDir,
+      buildsDirs,
+      env: ctx.env,
+      offline: isOffline ? true : undefined,
+      platform: ctx.options.platform,
+      timeoutMs: timeoutSec !== undefined ? Math.round(timeoutSec * 1000) : undefined,
+    },
+  );
+
+  const fmt = parseImportFormat(parsed.strings.get("--format"));
+  const xmlOutRaw = parsed.strings.get("--xml-out");
+  let writtenXmlPath: string | null = null;
+  if (xmlOutRaw !== undefined && xmlOutRaw.trim().length > 0) {
+    const dest = path.resolve(ctx.cwd, xmlOutRaw);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(
+      dest,
+      resolved.xml.endsWith("\n") ? resolved.xml : `${resolved.xml}\n`,
+      "utf8",
+    );
+    writtenXmlPath = dest;
+  }
+
+  let loadedResult: Record<string, unknown> | undefined;
+  if (parsed.booleans.get("--load") === true) {
+    const target = resolveTargetSlot(
+      parsed.strings.get("--target") ?? parsed.strings.get("--slot"),
+      ctx.env,
+    );
+    loadedResult = await callDaemon(
+      "load",
+      {
+        target,
+        code: resolved.code,
+        sourceLabel: resolved.sourceLabel,
+        ...(isOffline ? { offline: true } : {}),
+      },
+      { runtimeDir: ctx.runtimeDir, env: ctx.env, platform: ctx.options.platform },
+    );
+  }
+
+  const buildInfo = parseBuildInfoFromXml(resolved.xml);
+  const extracted = extractXmlImportSummaryAndStats(resolved.xml);
+  const mergedSummary: Record<string, unknown> = {
+    ...resolved.summary,
+    ...extracted.summary,
+  };
+  const hasXmlStats = Object.keys(extracted.stats).length > 0;
+  const mergedStats: Readonly<Record<string, number | string>> = hasXmlStats
+    ? extracted.stats
+    : resolved.stats;
+  const statsSource = hasXmlStats
+    ? "xml_player_stat"
+    : Object.keys(resolved.stats).length > 0
+      ? "importer"
+      : "none";
+
+  const payload: Record<string, unknown> = {
+    ok: true,
+    game: GAME_ID,
+    sourceKind: resolved.sourceKind,
+    sourceLabel: resolved.sourceLabel,
+    format: fmt,
+    xmlBytes: Buffer.byteLength(resolved.xml, "utf8"),
+    xmlPath: writtenXmlPath,
+    buildInfo,
+    summary: mergedSummary,
+    stats: mergedStats,
+    statsSource,
+    warnings: resolved.warnings,
+    ...(fmt === "xml" ? { xml: resolved.xml } : {}),
+    ...(fmt === "code" ? { code: resolved.code } : {}),
+    ...(loadedResult !== undefined ? { loaded: loadedResult } : {}),
+  };
+
+  if (fmt === "xml") {
+    return emitCommandOutput(ctx, payload, resolved.xml);
+  }
+  if (fmt === "code") {
+    return emitCommandOutput(ctx, payload, resolved.code);
+  }
+
+  const lines: string[] = [
+    `### Imported PoE2 Build (${resolved.sourceKind}: ${resolved.sourceLabel})`,
+    `- Class: ${extracted.summary.className} / ${extracted.summary.ascendClassName || "None"} | Lv${extracted.summary.level} | tree=${extracted.summary.treeVersion}`,
+    `- Main Skill: ${extracted.summary.mainSkillLabel || `Group #${extracted.summary.mainSocketGroup}`} | Nodes: ${extracted.summary.allocatedNodesCount} | Equipped: ${extracted.summary.equippedItemsCount} | Skill Groups: ${extracted.summary.skillGroupsCount}`,
+    `- XML: ${Buffer.byteLength(resolved.xml, "utf8")} bytes | Share code: ${resolved.code.length} chars | PlayerStats: ${Object.keys(mergedStats).length} (${statsSource})`,
+  ];
+  if (writtenXmlPath !== null) {
+    lines.push(`- Written XML: ${writtenXmlPath}`);
+  }
+  for (const w of resolved.warnings) {
+    lines.push(`- [warning] ${w}`);
+  }
+  return emitCommandOutput(ctx, payload, lines.join("\n"));
+}
+
+export function registerImportCommand(registry: CliCommandRegistry): void {
+  registry.register({
+    name: "import",
+    summary:
+      "Daemon-free PoE2 build importer: desktop Builds/*.xml scan (--list-local), WeGame, pobb.in/poe2db/poe.ninja/maxroll, XML, or share code.",
+    usage:
+      "[<source>] [--clipboard] [--list-local] [--builds-dir <dir>] [--format xml|code|summary] [--xml-out <file>] [--load]",
+    handler: handleImportCommand,
+  });
+}

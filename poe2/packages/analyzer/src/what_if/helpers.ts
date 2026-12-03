@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import { isRecord, ownValue, readStringOr } from "@pob4agents/core";
+import type { SnapshotWorker } from "@pob4agents/lua-bridge";
+import { readInteger, readNumberArray, readRecord, readRecordArray } from "../worker_adapter.js";
+
+const ATTR_NAMES: Readonly<Record<1 | 2 | 3, string>> = {
+  1: "strength",
+  2: "dexterity",
+  3: "intelligence",
+};
+
+const STRIP_CANONICAL_LINE_RE = /^(?:unique\s+id|item\s+id)\s*:/i;
+const STRIP_CLIPBOARD_HEADER_RE = /^(?:item\s+class|levelreq)\s*:/i;
+const ZERO_IMPLICITS_RE = /^implicits\s*:\s*0$/i;
+const ZERO_QUALITY_RE = /^quality\s*:\s*\+?0%?$/i;
+const SEPARATOR_LINE_RE = /^-{4,}$/;
+const RARITY_LINE_RE = /^rarity\s*:\s*(.+)$/i;
+
+/**
+ * Normalize two PoB2 `ItemClass:BuildRaw()` payloads for canonical item equality.
+ * Strips per-instance metadata (`Unique ID`, `Item ID`), normalizes CRLF and blank lines.
+ */
+export function normalizeCanonicalBuildRaw(raw: string): string {
+  const out: string[] = [];
+  for (const rawLine of raw.replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n")) {
+    const line = rawLine.trim();
+    if (line.length === 0) continue;
+    if (STRIP_CANONICAL_LINE_RE.test(line)) continue;
+    const rarityMatch = RARITY_LINE_RE.exec(line);
+    if (rarityMatch?.[1] !== undefined) {
+      out.push(`rarity: ${rarityMatch[1].trim().toLowerCase()}`);
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
+/**
+ * Normalize incoming clipboard/PoB item text against an already-equipped slot item text.
+ * Strips `Unique ID`, `Item ID`, `Item Class`, `--------` separators, derived `LevelReq`,
+ * and zero-valued `Implicits: 0` / `Quality: 0` defaults while preserving all item stats.
+ */
+export function normalizeItemTextForCompare(raw: string): string {
+  const out: string[] = [];
+  for (const rawLine of raw.replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n")) {
+    const line = rawLine.trim();
+    if (line.length === 0) continue;
+    if (SEPARATOR_LINE_RE.test(line)) continue;
+    if (STRIP_CANONICAL_LINE_RE.test(line)) continue;
+    if (STRIP_CLIPBOARD_HEADER_RE.test(line)) continue;
+    if (ZERO_IMPLICITS_RE.test(line)) continue;
+    if (ZERO_QUALITY_RE.test(line)) continue;
+    const rarityMatch = RARITY_LINE_RE.exec(line);
+    if (rarityMatch?.[1] !== undefined) {
+      out.push(`rarity: ${rarityMatch[1].trim().toLowerCase()}`);
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
+export function normalizeMultilineText(raw: string): string {
+  return raw.replaceAll("\r\n", "\n").replaceAll("\r", "\n").trim();
+}
+
+export function extractNormalizedCustomMods(cfg: Readonly<Record<string, unknown>>): string {
+  const raw = ownValue(cfg, "customMods");
+  if (typeof raw === "string") {
+    const normalized = normalizeMultilineText(raw);
+    if (normalized.length > 0) return normalized;
+  } else if (Array.isArray(raw)) {
+    const parts: string[] = [];
+    for (const entry of raw) {
+      if (!isRecord(entry)) continue;
+      if (entry.enabled === false) continue;
+      const text = typeof entry.text === "string" ? entry.text : "";
+      if (text.length > 0) parts.push(text);
+    }
+    const normalized = normalizeMultilineText(parts.join("\n"));
+    if (normalized.length > 0) return normalized;
+  }
+  for (const containerKey of ["input", "inputs"] as const) {
+    const container = ownValue(cfg, containerKey);
+    if (isRecord(container)) {
+      const inputRaw = ownValue(container, "customMods");
+      if (typeof inputRaw === "string") {
+        const normalized = normalizeMultilineText(inputRaw);
+        if (normalized.length > 0) return normalized;
+      }
+    }
+  }
+  for (const sec of readRecordArray(cfg, "sections")) {
+    for (const item of readRecordArray(sec, "items")) {
+      if (readStringOr(item, "var") === "customMods") {
+        const val = ownValue(item, "value");
+        if (typeof val === "string") {
+          const normalized = normalizeMultilineText(val);
+          if (normalized.length > 0) return normalized;
+        }
+      }
+    }
+  }
+  return "";
+}
+
+export function slotEquippedId(
+  slots: ReadonlyArray<Readonly<Record<string, unknown>>>,
+  slotName: string,
+): number {
+  const low = slotName.toLowerCase();
+  for (const s of slots) {
+    if (readStringOr(s, "name") === slotName) {
+      return (
+        readInteger(s, "selItemId", 0) ||
+        readInteger(s, "selectedId", 0) ||
+        readInteger(s, "itemId", 0)
+      );
+    }
+  }
+  for (const s of slots) {
+    if (readStringOr(s, "name").toLowerCase() === low) {
+      return (
+        readInteger(s, "selItemId", 0) ||
+        readInteger(s, "selectedId", 0) ||
+        readInteger(s, "itemId", 0)
+      );
+    }
+  }
+  return 0;
+}
+
+export async function fetchEquippedSlotRaw(
+  worker: SnapshotWorker,
+  slotName: string,
+  preFetchedListing?: Readonly<Record<string, unknown>>,
+): Promise<{ readonly selId: number; readonly raw: string }> {
+  let listing: Readonly<Record<string, unknown>>;
+  if (preFetchedListing !== undefined) {
+    listing = preFetchedListing;
+  } else {
+    try {
+      listing = await worker.call("list_items", {});
+    } catch {
+      return { selId: 0, raw: "" };
+    }
+  }
+  const slots = readRecordArray(listing, "slots");
+  const items = readRecordArray(listing, "items");
+  const selId = slotEquippedId(slots, slotName);
+  if (selId <= 0) {
+    return { selId: 0, raw: "" };
+  }
+  const itemObj = items.find((it) => readInteger(it, "id", 0) === selId);
+  let raw = itemObj !== undefined ? readStringOr(itemObj, "raw") : "";
+  if (raw.length === 0) {
+    try {
+      raw = readStringOr(await worker.call("item_raw", { id: selId }), "raw");
+    } catch {
+      raw = "";
+    }
+  }
+  return { selId, raw };
+}
+
+export interface TreePreState {
+  readonly allocatedNodes: ReadonlySet<number>;
+  readonly overrides: Readonly<Record<string, unknown>>;
+  readonly allocMode: number | undefined;
+  readonly nodeModes: Readonly<Record<string, unknown>>;
+  readonly hashOverrides: Readonly<Record<string, unknown>>;
+  readonly useSecondWeaponSet: boolean | undefined;
+}
+
+export async function readTreeSnapshotState(worker: SnapshotWorker): Promise<TreePreState> {
+  const ts = await worker.call("get_tree_state", {});
+  const allocatedNodes = new Set(readNumberArray(ts, "allocatedNodes").map((n) => Math.trunc(n)));
+  const overrides = readRecord(ts, "overrides");
+
+  let allocMode: number | undefined;
+  let nodeModes: Record<string, unknown> = {};
+  let hashOverrides: Record<string, unknown> = {};
+  let useSecondWeaponSet: boolean | undefined;
+  try {
+    const ws = await worker.call("get_weapon_set_state", {});
+    if (typeof ws.allocMode === "number" && Number.isFinite(ws.allocMode)) {
+      allocMode = Math.trunc(ws.allocMode);
+    }
+    nodeModes = readRecord(ws, "nodeModes");
+    hashOverrides = readRecord(ws, "hashOverrides");
+    if (typeof ws.useSecondWeaponSet === "boolean") {
+      useSecondWeaponSet = ws.useSecondWeaponSet;
+    }
+  } catch {
+    // Minimal mocks may omit get_weapon_set_state.
+  }
+
+  return {
+    allocatedNodes,
+    overrides,
+    allocMode,
+    nodeModes,
+    hashOverrides,
+    useSecondWeaponSet,
+  };
+}
+
+export function doesAttributeOverrideMatch(
+  nid: number,
+  attrIdx: 1 | 2 | 3,
+  overrides: Readonly<Record<string, unknown>>,
+  hashOverrides: Readonly<Record<string, unknown>>,
+): boolean {
+  const targetAttr = ATTR_NAMES[attrIdx];
+  const key = String(nid);
+  const candidates = [overrides[key], hashOverrides[key]];
+  for (const cand of candidates) {
+    if (!isRecord(cand)) continue;
+    const nameLow = readStringOr(cand, "name").trim().toLowerCase();
+    if (nameLow === targetAttr || nameLow.includes(targetAttr)) {
+      return true;
+    }
+    const statList = Array.isArray(cand.stats) ? cand.stats : Array.isArray(cand.sd) ? cand.sd : [];
+    for (const s of statList) {
+      if (typeof s === "string" && s.toLowerCase().includes(targetAttr)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function isConfigRpcNoOp(cfgRes: Readonly<Record<string, unknown>>): boolean {
+  if (cfgRes.noOp === true || cfgRes.changed === false) {
+    return true;
+  }
+  if (Object.hasOwn(cfgRes, "after")) {
+    if (cfgRes.before === cfgRes.after) {
+      return true;
+    }
+    if (
+      cfgRes.type === "check" &&
+      (cfgRes.before === undefined || cfgRes.before === null) &&
+      cfgRes.after === false
+    ) {
+      return true;
+    }
+  }
+  return false;
+}

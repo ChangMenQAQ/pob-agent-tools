@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-3.0-only
+export {
+  classifyImportInput,
+  decodeBuildPayloadPure,
+  extractActiveSpecNodeIds,
+} from "./classify.js";
+export {
+  formatFoxIdolUnsimulatedWarning,
+  hasFoxIdolEnablerInRaw,
+  partitionItemBondedLines,
+} from "./fixups/fox_idol_bonded.js";
+export {
+  applyPostLoadFixups,
+  type CleanBuildNotes,
+  detectWorkerResOverrideLines,
+} from "./fixups/post_load.js";
+export {
+  type EquippedItemRawTuple,
+  type ResOverrideScanResult,
+  scanResOverrideLinesInItems,
+  stripBondedLinesFromItemRaw,
+} from "./fixups/res_override.js";
+export {
+  analyzeBuildXmlPostLoadWarnings,
+  extractEquippedItemsFromXml,
+  parseBuildMetaFromXml,
+  scanNonShamanBondedInXml,
+} from "./fixups/scan.js";
+export { importLocalPob2Build, scanLocalPob2Builds } from "./local_builds.js";
+export { type ResolvedBuildSource, resolvePoe2BuildSource } from "./resolver.js";
+export { checkPublicHttpsUrl } from "./url_guard.js";
+export { convertWeGameBundleToPob2Xml } from "./wegame/convert.js";
+export { fetchWeGameShare } from "./wegame/fetch.js";
+
+export { sanitizeWeGameResponses } from "./wegame/sanitize.js";
+
+export { HAS_CJK_RE, WeGameTranslator } from "./wegame/translate.js";
+export { extractXmlImportSummaryAndStats } from "./xml_summary.js";
+export { decodeXmlEntities } from "./xml_text.js";

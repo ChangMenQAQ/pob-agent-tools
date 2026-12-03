@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import { z } from "zod";
+
+export const RedTextModKindSchema = z.enum([
+  "unparsed_red_text",
+  "unsimulated_mechanic",
+  "invalid_custom_mod",
+  "untranslated_item",
+]);
+export type RedTextModKind = z.infer<typeof RedTextModKindSchema>;
+
+export const RedTextModTierSchema = z.enum(["core_suspect", "impactful", "low_relevance"]);
+export type RedTextModTier = z.infer<typeof RedTextModTierSchema>;
+
+export const RedTextSourceKindSchema = z.enum([
+  "ascendancy",
+  "keystone",
+  "passive_notable",
+  "passive_small",
+  "unique_item",
+  "rare_or_magic_item",
+  "jewel",
+  "flask_or_charm",
+  "custom_mods",
+  "skill_loop",
+]);
+export type RedTextSourceKind = z.infer<typeof RedTextSourceKindSchema>;
+
+export const RedTextParseFailureSchema = z.enum([
+  "extra",
+  "radius_inner_dropped",
+  "unsimulated",
+  "invalid_custom_mod",
+]);
+export type RedTextParseFailure = z.infer<typeof RedTextParseFailureSchema>;
+
+export const RedTextAffectedDimensionSchema = z.enum([
+  "dps",
+  "ehp",
+  "sustain",
+  "mechanics",
+  "config_error",
+]);
+export type RedTextAffectedDimension = z.infer<typeof RedTextAffectedDimensionSchema>;
+
+export const RedTextDirectionHintSchema = z.enum([
+  "likely_understated",
+  "likely_overstated",
+  "uncertain",
+]);
+export type RedTextDirectionHint = z.infer<typeof RedTextDirectionHintSchema>;
+
+export interface RedTextModEntry {
+  readonly kind: RedTextModKind;
+  readonly tier: RedTextModTier;
+  readonly sourceKind: RedTextSourceKind;
+  readonly slot?: string;
+  readonly sourceName: string;
+  readonly weaponSet?: 1 | 2 | null;
+  readonly inWeaponSetActive?: boolean;
+  readonly line: string;
+  readonly untranslatedLineCount?: number;
+  readonly parseFailure?: RedTextParseFailure;
+  readonly extraFragment?: string;
+  readonly demotedFromCore?: boolean;
+  readonly affectedDimensions: readonly RedTextAffectedDimension[];
+  readonly directionHint: RedTextDirectionHint;
+  readonly impactSummary: string;
+}
+
+export const RedTextModEntrySchema = z
+  .object({
+    kind: RedTextModKindSchema,
+    tier: RedTextModTierSchema,
+    sourceKind: RedTextSourceKindSchema,
+    slot: z.string().min(1).exactOptional(),
+    sourceName: z.string().min(1),
+    weaponSet: z
+      .union([z.literal(1), z.literal(2)])
+      .nullable()
+      .exactOptional(),
+    inWeaponSetActive: z.boolean().exactOptional(),
+    line: z.string().min(1),
+    untranslatedLineCount: z.number().int().positive().exactOptional(),
+    parseFailure: RedTextParseFailureSchema.exactOptional(),
+    extraFragment: z.string().min(1).exactOptional(),
+    demotedFromCore: z.boolean().exactOptional(),
+    affectedDimensions: z.array(RedTextAffectedDimensionSchema).min(1).readonly(),
+    directionHint: RedTextDirectionHintSchema,
+    impactSummary: z.string().min(1),
+  })
+  .strict();
+
+export interface RedTextGateSummary {
+  readonly required: boolean;
+  readonly coreCount: number;
+  readonly gateKey: string | null;
+}
+
+export const RedTextGateSummarySchema = z
+  .object({
+    required: z.boolean(),
+    coreCount: z.number().int().nonnegative(),
+    gateKey: z.string().min(1).nullable(),
+  })
+  .strict();
+
+export interface RedTextFilteredByRule {
+  readonly qol: number;
+  readonly comment: number;
+  readonly zero: number;
+  readonly duplicate: number;
+}
+
+export const RedTextFilteredByRuleSchema = z
+  .object({
+    qol: z.number().int().nonnegative(),
+    comment: z.number().int().nonnegative(),
+    zero: z.number().int().nonnegative(),
+    duplicate: z.number().int().nonnegative(),
+  })
+  .strict();
+
+export interface UnsupportedModsAudit {
+  readonly totalRawCount: number;
+  readonly filteredLowNoiseCount: number;
+  readonly filteredByRule: RedTextFilteredByRule;
+  readonly lowRelevanceCount: number;
+  readonly coreSuspects: readonly RedTextModEntry[];
+  readonly impactful: readonly RedTextModEntry[];
+  readonly lowRelevance?: readonly RedTextModEntry[];
+  readonly gate: RedTextGateSummary;
+  readonly confirmPrompts: readonly string[];
+  readonly guardrailNotice: string;
+}
+
+export const UnsupportedModsAuditSchema = z
+  .object({
+    totalRawCount: z.number().int().nonnegative(),
+    filteredLowNoiseCount: z.number().int().nonnegative(),
+    filteredByRule: RedTextFilteredByRuleSchema,
+    lowRelevanceCount: z.number().int().nonnegative(),
+    coreSuspects: z.array(RedTextModEntrySchema).readonly(),
+    impactful: z.array(RedTextModEntrySchema).readonly(),
+    lowRelevance: z.array(RedTextModEntrySchema).readonly().exactOptional(),
+    gate: RedTextGateSummarySchema,
+    confirmPrompts: z.array(z.string().min(1)).readonly(),
+    guardrailNotice: z.string().min(1),
+  })
+  .strict();

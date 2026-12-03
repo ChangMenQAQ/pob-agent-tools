@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import {
+  AppError,
+  EXIT_CODES,
+  GAME_ID,
+  isRecord,
+  POB2_ENV_KEYS,
+  readOptionalBoolean,
+  readOptionalString,
+} from "@pob4agents/core";
+import { clearGameDataStoreCache } from "@pob4agents/importers";
+import { type BridgePool, normalizeSlotName, validateRpcMethod } from "@pob4agents/lua-bridge";
+import type { RedTextGateSummary } from "@pob4agents/schema";
+import { checkAndApplyUpdates, getActiveLang, setActiveLang } from "@pob4agents/updater";
+import type { DaemonRpcHost } from "../types.js";
+import {
+  ensureSlotRedTextGate,
+  markSlotRedTextProbeDegraded,
+  recordSlotRedTextAck,
+  resolveSlotRedTextGateWarning,
+} from "./red_text_gate.js";
+
+// Methods that create or replace a build, or only read the engine, so they
+// need no loaded build in the slot first.
+const BRIDGE_RPC_SLOT_EXEMPT_METHODS: ReadonlySet<string> = new Set([
+  "version",
+  "import_code",
+  "load_xml",
+  "new_build",
+  "set_locale",
+  "set_translate",
+]);
+
+/**
+ * Run `fn` with every engine stopped and every slot held, so nothing spawns
+ * an engine on half-swapped files or reads stale game data. Each engine
+ * restarts on its next call and re-imports its last build.
+ */
+function withEnginesStopped<T>(pool: BridgePool, fn: () => Promise<T>): Promise<T> {
+  return pool.runExclusive(async () => {
+    for (const slot of pool.listSlots()) {
+      await pool.getSlot(slot).close();
+    }
+    try {
+      return await fn();
+    } finally {
+      // Parsed engine data (gems, skills, quest rewards) may have changed on disk.
+      clearGameDataStoreCache();
+    }
+  });
+}
+
+async function handleUpdate(
+  host: DaemonRpcHost,
+  params: Readonly<Record<string, unknown>>,
+): Promise<Record<string, unknown>> {
+  const checkOnly = readOptionalBoolean(params, "check_only") ?? false;
+  const run = () =>
+    checkAndApplyUpdates({
+      engineDir: host.engineDir,
+      runtimeDir: host.runtimeDir,
+      offline: readOptionalBoolean(params, "offline") ?? host.offline,
+      checkOnly,
+      force: readOptionalBoolean(params, "force") ?? false,
+      proxy: readOptionalString(params, "proxy"),
+      mirror: readOptionalString(params, "mirror"),
+      source: readOptionalString(params, "source"),
+      env: host.getEnv(),
+      platform: host.getPlatform(),
+    });
+  const pool = host.getBridgePool();
+  if (checkOnly) {
+    return { ...(await run()), ok: true, game: GAME_ID };
+  }
+  const snap =
+    pool === null
+      ? await run().finally(clearGameDataStoreCache)
+      : await withEnginesStopped(pool, run);
+  return { ...snap, ok: true, game: GAME_ID };
+}
+
+async function handleLang(
+  host: DaemonRpcHost,
+  params: Readonly<Record<string, unknown>>,
+): Promise<Record<string, unknown>> {
+  const env = host.getEnv();
+  const rawLang = readOptionalString(params, "lang");
+  if (rawLang === undefined || rawLang.trim().length === 0) {
+    const active = getActiveLang(host.runtimeDir, env);
+    return { ok: true, game: GAME_ID, lang: active.lang, source: active.source };
+  }
+  const saved = setActiveLang(rawLang, host.runtimeDir, env);
+  const slotsUpdated: Record<string, unknown> = {};
+  const pool = host.getBridgePool();
+  if (pool !== null) {
+    for (const slot of pool.listSlots()) {
+      slotsUpdated[slot] = await pool.runOnSlot(slot, (c) => c.setLocale(saved.lang));
+    }
+  }
+  return {
+    ok: true,
+    game: GAME_ID,
+    lang: saved.lang,
+    source: "config",
+    configPath: saved.configPath,
+    slotsUpdated,
+  };
+}
+
+/** The daemon's engine pool, or the error that tells the user to run `pob2 bootstrap`. */
+export function requireBridgePool(host: DaemonRpcHost): BridgePool {
+  const pool = host.getBridgePool();
+  if (pool === null) {
+    throw new AppError(
+      "POE2-ENGINE-NOT-FOUND",
+      "EngineUnavailable",
+      `No valid PoB2 LuaJIT engine found at '${host.engineDir}'. Run 'pob2 bootstrap' first.`,
+      { exitCode: EXIT_CODES.ENGINE_UNAVAILABLE },
+    );
+  }
+  return pool;
+}
+
+/** One raw bridge method on a slot's engine (the `bridge_rpc` action). */
+export async function handleBridgeRpc(
+  host: DaemonRpcHost,
+  params: Readonly<Record<string, unknown>>,
+): Promise<Record<string, unknown>> {
+  const target = normalizeSlotName(
+    readOptionalString(params, "target") ?? host.getEnv()[POB2_ENV_KEYS.SLOT],
+  );
+  const method = readOptionalString(params, "method");
+  if (method === undefined || method.trim().length === 0) {
+    throw new AppError("POE2-INVALID-ARGS", "InvalidArgs", "bridge_rpc requires 'method'.", {
+      exitCode: EXIT_CODES.INVALID_ARGS,
+    });
+  }
+  validateRpcMethod(method);
+  const exempt = BRIDGE_RPC_SLOT_EXEMPT_METHODS.has(method);
+  const rec = exempt ? undefined : host.requireLoadedSlot(target);
+  const ack = readOptionalString(params, "red_text_ack");
+  const pool = requireBridgePool(host);
+  const rpcParams = isRecord(params.params) ? params.params : {};
+  const result = await pool.runOnSlot(target, async (client) => {
+    if (!exempt) {
+      await host.ensureSlotRehydrated(target, client);
+      if (rec !== undefined && (method === "trade_generate_query" || ack !== undefined)) {
+        const gate = await ensureSlotRedTextGate(rec, client).catch(() => {
+          markSlotRedTextProbeDegraded(rec);
+          return null;
+        });
+        if (gate !== null) {
+          recordSlotRedTextAck(rec, gate, ack);
+        }
+      }
+    }
+    return client.callRaw(method, rpcParams);
+  });
+  return { ok: true, game: GAME_ID, target, method, result };
+}
+
+async function handleSlotRedTextGate(
+  host: DaemonRpcHost,
+  params: Readonly<Record<string, unknown>>,
+): Promise<Record<string, unknown>> {
+  const target = normalizeSlotName(
+    readOptionalString(params, "target") ?? host.getEnv()[POB2_ENV_KEYS.SLOT],
+  );
+  const ack = readOptionalString(params, "red_text_ack");
+  if (!host.hasLoadedSlot(target)) {
+    return {
+      ok: true,
+      game: GAME_ID,
+      target,
+      loaded: false,
+      gate: { required: false, coreCount: 0, gateKey: null },
+      ackedGateKey: null,
+      warning: null,
+    };
+  }
+  const rec = host.requireLoadedSlot(target);
+  const pool = host.getBridgePool();
+  let gate: RedTextGateSummary;
+  if (pool !== null) {
+    try {
+      gate = await pool.runOnSlot(target, async (client) => {
+        await host.ensureSlotRehydrated(target, client);
+        const summary = await ensureSlotRedTextGate(rec, client);
+        recordSlotRedTextAck(rec, summary, ack);
+        return summary;
+      });
+    } catch {
+      if (rec.redTextGate !== undefined && rec.redTextGate.rev === rec.rev) {
+        gate = rec.redTextGate.summary;
+        recordSlotRedTextAck(rec, gate, ack);
+      } else {
+        markSlotRedTextProbeDegraded(rec);
+        gate = { required: false, coreCount: 0, gateKey: null };
+      }
+    }
+  } else {
+    gate =
+      rec.redTextGate?.rev === rec.rev
+        ? rec.redTextGate.summary
+        : { required: false, coreCount: 0, gateKey: null };
+    recordSlotRedTextAck(rec, gate, ack);
+  }
+  const warning = resolveSlotRedTextGateWarning(rec, gate);
+  return {
+    ok: true,
+    game: GAME_ID,
+    target,
+    loaded: true,
+    gate,
+    ackedGateKey: rec.ackedGateKey ?? null,
+    warning,
+  };
+}
+
+/** Engine lifecycle, language, raw bridge calls and CPU-pool probes. */
+export function registerEngineRpcHandlers(host: DaemonRpcHost): void {
+  host.registerRpcHandler("update", (params) => handleUpdate(host, params));
+  host.registerRpcHandler("lang", (params) => handleLang(host, params));
+  host.registerRpcHandler("bridge_rpc", (params) => handleBridgeRpc(host, params));
+  host.registerRpcHandler("slot_red_text_gate", (params) => handleSlotRedTextGate(host, params));
+  host.registerRpcHandler("cpu_ping", async (params) => {
+    const pool = await host.getCpuPool();
+    const res = await pool.ping(readOptionalString(params, "payload") ?? "ping");
+    return { ok: true, game: GAME_ID, ...res };
+  });
+  host.registerRpcHandler("craft_mdp", async (params) => {
+    const pool = await host.getCpuPool();
+    const res = await pool.runCraft(readOptionalString(params, "caseId") ?? "wand_3t");
+    return { ok: true, game: GAME_ID, ...res };
+  });
+  host.registerRpcHandler("relic_2d", async () => {
+    const pool = await host.getCpuPool();
+    const res = await pool.runRelic();
+    return { ok: true, game: GAME_ID, ...res };
+  });
+}

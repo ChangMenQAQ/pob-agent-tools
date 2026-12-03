@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import fs from "node:fs";
+import path from "node:path";
+import {
+  escapeRegExp,
+  evaluateFactCardAssertionValue,
+  type FactCard,
+  type FactCardProbeAssertion,
+  type FactCardProbeOutcome,
+  type FactCardProbeRunner,
+  type FactCardSelfCheckStatus,
+  type GroundVerificationReport,
+  getFactCardProbeAssertions,
+  parseClassesFromTreeLua,
+  type VerifiedFactCardEntry,
+} from "@pob4agents/core";
+import { findTreeLua, resolveGameDir } from "@pob4agents/lua-bridge";
+import { type GroundRiskOverrideHook, getGround10RiskMeta } from "./ground_risk_1_0.js";
+import { type GameDataStore, type GameDataStoreOptions, getGameDataStore } from "./store.js";
+
+export interface VerifyGroundFactCardsOptions extends GameDataStoreOptions {
+  readonly slugs?: readonly string[] | undefined;
+  readonly category?: string | null | undefined;
+  readonly activeEnginePatch?: string | undefined;
+  readonly riskHook?: GroundRiskOverrideHook | undefined;
+  readonly store?: GameDataStore | undefined;
+}
+
+const MANIFEST_VER_RE = /<Version\b[^>]*\bnumber\s*=\s*["']([^"']+)["']/i;
+
+/**
+ * Best-effort, daemon-free detection of the installed PoE2 engine patch from `TreeData/<ver>`
+ * (e.g. `0_5` -> `0.5`, `1_0` -> `1.0`) or `manifest.xml`.
+ */
+export function detectInstalledEnginePatch(engineDir?: string | undefined): string | null {
+  if (engineDir === undefined || engineDir.trim().length === 0) {
+    return null;
+  }
+  try {
+    const foundTree = findTreeLua(engineDir);
+    if (foundTree !== null) {
+      const m = /^(\d+)_(\d+)/.exec(foundTree.version);
+      if (m?.[1] !== undefined && m[2] !== undefined) {
+        return `${m[1]}.${m[2]}`;
+      }
+      return foundTree.version;
+    }
+    const gameDir = resolveGameDir(engineDir);
+    const manifestPath = path.join(gameDir, "manifest.xml");
+    if (fs.existsSync(manifestPath) && fs.statSync(manifestPath).isFile()) {
+      const txt = fs.readFileSync(manifestPath, "utf8");
+      const vm = MANIFEST_VER_RE.exec(txt);
+      if (vm?.[1] !== undefined && vm[1].trim().length > 0) {
+        return vm[1].trim();
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function extractLuaNumericConstant(source: string, key: string): number | null {
+  const escaped = escapeRegExp(key);
+  const bracketRe = new RegExp(`\\[\\s*"${escaped}"\\s*\\]\\s*=\\s*(-?\\d+(?:\\.\\d+)?)`);
+  const bracketMatch = bracketRe.exec(source);
+  if (bracketMatch?.[1] !== undefined) {
+    const num = Number(bracketMatch[1]);
+    if (Number.isFinite(num)) {
+      return num;
+    }
+  }
+  const identRe = new RegExp(`\\b${escaped}\\s*=\\s*(-?\\d+(?:\\.\\d+)?)`);
+  const identMatch = identRe.exec(source);
+  if (identMatch?.[1] !== undefined) {
+    const num = Number(identMatch[1]);
+    if (Number.isFinite(num)) {
+      return num;
+    }
+  }
+  return null;
+}
+
+/**
+ * Built-in filesystem probe runner that inspects installed PoB2 engine Lua files
+ * (`Data/Misc.lua`, `Modules/Data.lua`, `Data/Gems.lua`, `TreeData/<ver>/tree.lua`, etc.)
+ * to self-check `#38` `ground` fact cards deterministically.
+ */
+export function createEngineDirFactProbeRunner(
+  engineDir?: string | undefined,
+): FactCardProbeRunner {
+  const fileTextCache = new Map<string, string | null>();
+
+  const readEngineFile = (relPath: string): string | null => {
+    if (engineDir === undefined || engineDir.trim().length === 0) {
+      return null;
+    }
+    const key = relPath.replaceAll("\\", "/");
+    if (fileTextCache.has(key)) {
+      return fileTextCache.get(key) ?? null;
+    }
+    try {
+      const gameDir = resolveGameDir(engineDir);
+      const fullPath = path.join(gameDir, ...key.split("/"));
+      if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+        fileTextCache.set(key, null);
+        return null;
+      }
+      const txt = fs.readFileSync(fullPath, "utf8");
+      fileTextCache.set(key, txt);
+      return txt;
+    } catch {
+      fileTextCache.set(key, null);
+      return null;
+    }
+  };
+
+  let cachedClassCount: number | null | undefined;
+
+  return (assertion: FactCardProbeAssertion): FactCardProbeOutcome => {
+    if (engineDir === undefined || engineDir.trim().length === 0) {
+      return {
+        assertionId: assertion.id,
+        passed: false,
+        skipped: true,
+        actual: null,
+        detail: "No local PoB2 engineDir available; probe skipped.",
+      };
+    }
+
+    if (assertion.kind === "tree_classes") {
+      if (cachedClassCount === undefined) {
+        const treeLoc = findTreeLua(engineDir);
+        if (treeLoc === null || !fs.existsSync(treeLoc.filePath)) {
+          cachedClassCount = null;
+        } else {
+          const parsed = parseClassesFromTreeLua(fs.readFileSync(treeLoc.filePath, "utf8"));
+          cachedClassCount = Object.keys(parsed).length;
+        }
+      }
+      if (cachedClassCount === null) {
+        return {
+          assertionId: assertion.id,
+          passed: false,
+          skipped: true,
+          actual: null,
+          detail: "TreeData/<ver>/tree.lua not found locally; probe skipped.",
+        };
+      }
+      return evaluateFactCardAssertionValue(assertion, cachedClassCount);
+    }
+
+    const source = readEngineFile(assertion.target);
+    if (source === null) {
+      return {
+        assertionId: assertion.id,
+        passed: false,
+        skipped: true,
+        actual: null,
+        detail: `Engine file '${assertion.target}' not found locally; probe skipped.`,
+      };
+    }
+
+    if (assertion.kind === "misc_constant") {
+      const actual = extractLuaNumericConstant(source, assertion.key);
+      return evaluateFactCardAssertionValue(assertion, actual);
+    }
+
+    if (assertion.kind === "gems_field" || assertion.kind === "lua_pattern") {
+      const exists = source.includes(assertion.key);
+      return evaluateFactCardAssertionValue(assertion, exists);
+    }
+
+    return {
+      assertionId: assertion.id,
+      passed: false,
+      skipped: true,
+      actual: null,
+      detail: `Unsupported filesystem probe kind '${assertion.kind}'; pass a live daemon probeRunner.`,
+    };
+  };
+}
+
+/**
+ * `#38` Self-checking `ground` fact card verifier.
+ * Executes live engine/filesystem probe assertions for every card and auto-marks mismatched
+ * or drifted cards as `needs_review` (`[待复核]`).
+ */
+export async function verifyGroundFactCards(
+  probeRunner?: FactCardProbeRunner | undefined,
+  options: VerifyGroundFactCardsOptions = {},
+): Promise<GroundVerificationReport> {
+  const store = options.store ?? getGameDataStore(options);
+  const allCards = store.getFactCardIndex().cards;
+  const slugFilter =
+    options.slugs !== undefined && options.slugs.length > 0
+      ? new Set(options.slugs.map((s) => s.trim().toLowerCase()).filter((s) => s.length > 0))
+      : null;
+  const catFilter =
+    options.category !== undefined &&
+    options.category !== null &&
+    options.category.trim().length > 0
+      ? options.category.trim().toLowerCase()
+      : null;
+
+  const selectedCards: FactCard[] = allCards.filter((card) => {
+    if (slugFilter !== null && !slugFilter.has(card.slug.toLowerCase())) {
+      return false;
+    }
+    if (catFilter !== null && card.category.toLowerCase() !== catFilter) {
+      return false;
+    }
+    return true;
+  });
+
+  const effectiveEngineDir = options.engineDir ?? store.engineDir;
+  const activeEnginePatch =
+    options.activeEnginePatch ?? detectInstalledEnginePatch(effectiveEngineDir);
+  const runner = probeRunner ?? createEngineDirFactProbeRunner(effectiveEngineDir);
+
+  const entries: VerifiedFactCardEntry[] = [];
+  let verifiedCount = 0;
+  let needsReviewCount = 0;
+  let unprobedCount = 0;
+
+  for (const card of selectedCards) {
+    const assertions = getFactCardProbeAssertions(card.slug);
+    const risk10 = getGround10RiskMeta(card.slug, {
+      patchVerified: card.patchVerified,
+      activeEnginePatch: activeEnginePatch ?? undefined,
+      hook: options.riskHook,
+    });
+
+    const outcomes: FactCardProbeOutcome[] = [];
+    let passedCount = 0;
+    let failedCount = 0;
+    const reasons: string[] = [];
+
+    for (const assertion of assertions) {
+      let outcome: FactCardProbeOutcome;
+      try {
+        outcome = await runner(assertion, card);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        outcome = {
+          assertionId: assertion.id,
+          passed: false,
+          actual: null,
+          detail: `Probe error: ${msg}`,
+        };
+      }
+      outcomes.push(outcome);
+      if (outcome.skipped === true) {
+        continue;
+      }
+      if (outcome.passed) {
+        passedCount += 1;
+      } else {
+        failedCount += 1;
+        reasons.push(
+          outcome.detail ?? `Assertion '${assertion.id}' failed (${assertion.description}).`,
+        );
+      }
+    }
+
+    let status: FactCardSelfCheckStatus;
+    let badge: VerifiedFactCardEntry["badge"];
+    if (failedCount > 0) {
+      status = "needs_review";
+      badge = "[待复核]";
+      needsReviewCount += 1;
+    } else if (risk10?.status === "needs_review_1_0" && passedCount === 0) {
+      status = "needs_review";
+      badge = "[待复核]";
+      reasons.push(
+        `Active engine patch '${activeEnginePatch ?? "1.0"}' exceeds verified '${card.patchVerified}' (${risk10.risk} risk: ${risk10.driftReason}).`,
+      );
+      needsReviewCount += 1;
+    } else if (passedCount > 0) {
+      status = "verified";
+      badge = "[已核验]";
+      verifiedCount += 1;
+    } else {
+      status = "unprobed";
+      badge = "[未探针]";
+      unprobedCount += 1;
+    }
+
+    entries.push({
+      slug: card.slug,
+      title: card.title,
+      patchVerified: card.patchVerified,
+      status,
+      badge,
+      riskLevel: risk10?.risk ?? null,
+      assertionsTotal: assertions.length,
+      assertionsPassed: passedCount,
+      assertionsFailed: failedCount,
+      results: outcomes,
+      reasons,
+    });
+  }
+
+  return {
+    ok: true,
+    game: "poe2",
+    activeEnginePatch,
+    totalCards: entries.length,
+    verifiedCount,
+    needsReviewCount,
+    unprobedCount,
+    entries,
+  };
+}

@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+import fs from "node:fs";
+import {
+  extractLuaTableBody,
+  forEachLuaIdBlock,
+  parseLuaIntTable,
+  readBooleanOr,
+  readStringOr,
+} from "@pob4agents/core";
+import { findTreeLua, parseJewelSlotsFromLua, readTreeLuaNodes } from "@pob4agents/lua-bridge";
+import {
+  type AnalyzerWorker,
+  readFiniteNumber,
+  readInteger,
+  readNumberArray,
+  readRecordArray,
+} from "../worker_adapter.js";
+
+export interface TopologyNode {
+  readonly nodeId: number;
+  readonly name: string;
+  readonly x: number;
+  readonly y: number;
+  readonly isJewelSocket: boolean;
+  readonly isKeystone: boolean;
+  readonly isNotable: boolean;
+  readonly isSmall: boolean;
+  readonly isClassStart: boolean;
+  readonly isAscendancyStart: boolean;
+  readonly isAscendancy: boolean;
+  /** The tree's own group (a wheel of nodes around one centre); -1 when unknown. */
+  readonly groupId: number;
+  readonly hash?: string | undefined;
+  readonly stats: readonly string[];
+  readonly neighbors: readonly number[];
+}
+
+export interface RuntimeTreeTopology {
+  readonly source: "bridge_runtime" | "tree_lua" | "injected";
+  readonly treeVersion: string;
+  readonly nodes: ReadonlyMap<number, TopologyNode>;
+  readonly jewelSockets: readonly TopologyNode[];
+  readonly keystones: readonly TopologyNode[];
+  readonly classStartNodeIds: readonly number[];
+}
+
+export const JEWEL_RADIUS_SIZES: Readonly<
+  Record<string, { readonly outer: number; readonly inner: number }>
+> = {
+  small: { outer: 800, inner: 0 },
+  medium: { outer: 1200, inner: 0 },
+  large: { outer: 1500, inner: 0 },
+  very_large: { outer: 1800, inner: 0 },
+  massive: { outer: 2200, inner: 0 },
+  ring_medium: { outer: 1500, inner: 800 },
+  ring_large: { outer: 1800, inner: 1100 },
+  ring_massive: { outer: 2200, inner: 1400 },
+} as const;
+
+const NUM_FIELD = (field: string): RegExp =>
+  new RegExp(`(?:\\[\\s*"${field}"\\s*\\]|\\b${field}\\b)\\s*=\\s*(-?\\d+(?:\\.\\d+)?)`);
+
+const RE_X = NUM_FIELD("x");
+const RE_Y = NUM_FIELD("y");
+
+function extractGroupCoords(
+  treeLuaText: string,
+): Map<number, { readonly x: number; readonly y: number }> {
+  const groupsBody = extractLuaTableBody(treeLuaText, "groups", { topLevelReturn: true });
+  const coords = new Map<number, { readonly x: number; readonly y: number }>();
+  if (groupsBody === null) return coords;
+  forEachLuaIdBlock(groupsBody, (id, block) => {
+    const xm = RE_X.exec(block);
+    const ym = RE_Y.exec(block);
+    if (xm?.[1] !== undefined && ym?.[1] !== undefined) {
+      coords.set(id, {
+        x: Number.parseFloat(xm[1]),
+        y: Number.parseFloat(ym[1]),
+      });
+    }
+  });
+  return coords;
+}
+
+function extractOrbitConstants(treeLuaText: string): {
+  readonly radii: ReadonlyMap<number, number>;
+  readonly skillsPerOrbit: ReadonlyMap<number, number>;
+} {
+  const constBody = extractLuaTableBody(treeLuaText, "constants", { topLevelReturn: true });
+  if (constBody === null) {
+    return { radii: new Map(), skillsPerOrbit: new Map() };
+  }
+  const radBody = extractLuaTableBody(constBody, "orbitRadii");
+  const skillsBody = extractLuaTableBody(constBody, "skillsPerOrbit");
+  const radii = new Map<number, number>();
+  const skillsPerOrbit = new Map<number, number>();
+  if (radBody !== null) {
+    for (const [k, v] of parseLuaIntTable(radBody).entries()) {
+      radii.set(k - 1, v);
+    }
+  }
+  if (skillsBody !== null) {
+    for (const [k, v] of parseLuaIntTable(skillsBody).entries()) {
+      skillsPerOrbit.set(k - 1, v);
+    }
+  }
+  return { radii, skillsPerOrbit };
+}
+
+/**
+ * 100% dynamic runtime parser for `TreeData/<ver>/tree.lua` — ZERO hardcoded socket IDs,
+ * coordinates, or socket counts! Survives PoE2 1.0 passive tree expansions cleanly.
+ */
+export function parseTreeTopologyFromLua(
+  treeLuaText: string,
+  treeVersion = "runtime",
+): RuntimeTreeTopology {
+  const jewelSlotIds = new Set<number>(parseJewelSlotsFromLua(treeLuaText).values());
+  const groups = extractGroupCoords(treeLuaText);
+  const { radii, skillsPerOrbit } = extractOrbitConstants(treeLuaText);
+
+  const nodes = new Map<number, TopologyNode>();
+  const rawConnections = new Map<number, readonly number[]>();
+  const neighborLists = new Map<number, number[]>();
+  const jewelSockets: TopologyNode[] = [];
+  const keystones: TopologyNode[] = [];
+  const classStartNodeIds: number[] = [];
+
+  for (const raw of readTreeLuaNodes(treeLuaText)) {
+    const nodeId = raw.id;
+    // Mastery art: PoB never links or allocates these.
+    if (raw.isOnlyImage) continue;
+    const name = raw.name;
+    const isAscendancy = raw.ascendancyName.length > 0;
+    const isJewelSocket =
+      !isAscendancy &&
+      name.toLowerCase() !== "charm socket" &&
+      (raw.isJewelSocket || jewelSlotIds.has(nodeId) || name.toLowerCase() === "jewel socket");
+    const isKeystone = raw.isKeystone;
+    const isNotable = raw.isNotable;
+    const isClassStart = raw.hasClassesStart || raw.classStartIndex !== null;
+    const isAscStart = raw.isAscendancyStart;
+    const groupId = raw.group === null ? -1 : Math.trunc(raw.group);
+
+    let x = raw.x ?? Number.NaN;
+    let y = raw.y ?? Number.NaN;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      const grp = groups.get(groupId);
+      if (grp !== undefined) {
+        const orbit = Math.trunc(raw.orbit ?? 0);
+        const orbitIdx = Math.trunc(raw.orbitIndex ?? 0);
+        const r = radii.get(orbit) ?? 0;
+        const cnt = Math.max(1, skillsPerOrbit.get(orbit) ?? 1);
+        const angle = (2 * Math.PI * orbitIdx) / cnt;
+        x = grp.x + r * Math.sin(angle);
+        y = grp.y - r * Math.cos(angle);
+      } else {
+        x = 0;
+        y = 0;
+      }
+    }
+
+    const neighbors: number[] = [];
+    neighborLists.set(nodeId, neighbors);
+    rawConnections.set(nodeId, [...new Set(raw.connections.filter((n) => n > 0))]);
+    const node: TopologyNode = {
+      nodeId,
+      name,
+      x,
+      y,
+      isJewelSocket,
+      isKeystone,
+      isNotable,
+      isSmall: !isJewelSocket && !isKeystone && !isNotable && !isClassStart && !isAscStart,
+      isClassStart,
+      isAscendancyStart: isAscStart,
+      isAscendancy,
+      groupId,
+      stats: [],
+      neighbors,
+    };
+    nodes.set(nodeId, node);
+    if (isJewelSocket) jewelSockets.push(node);
+    if (isKeystone) keystones.push(node);
+    if (isClassStart) classStartNodeIds.push(nodeId);
+  }
+
+  // tree.lua lists most edges on one end only; the solvers expect both. Like
+  // PoB's PassiveTree, link only two distinct nodes that both exist.
+  for (const [nodeId, raw] of rawConnections) {
+    const own = neighborLists.get(nodeId);
+    for (const other of raw) {
+      const back = neighborLists.get(other);
+      if (own === undefined || back === undefined || other === nodeId) continue;
+      if (!own.includes(other)) own.push(other);
+      if (!back.includes(nodeId)) back.push(nodeId);
+    }
+  }
+
+  jewelSockets.sort((a, b) => a.nodeId - b.nodeId);
+  keystones.sort((a, b) => a.nodeId - b.nodeId);
+  classStartNodeIds.sort((a, b) => a - b);
+
+  return {
+    source: "tree_lua",
+    treeVersion,
+    nodes,
+    jewelSockets,
+    keystones,
+    classStartNodeIds,
+  };
+}
+
+export function loadTreeTopologyFromEngineDir(
+  engineDir: string,
+  treeVersion?: string,
+): RuntimeTreeTopology | null {
+  const found = findTreeLua(engineDir, treeVersion);
+  if (found === null) return null;
+  const text = fs.readFileSync(found.filePath, "utf8");
+  return parseTreeTopologyFromLua(text, found.version);
+}
+
+export async function discoverRuntimeTreeTopology(
+  worker: AnalyzerWorker,
+  options: {
+    readonly topologyOverride?: RuntimeTreeTopology | undefined;
+    readonly engineDir?: string | undefined;
+    readonly treeVersion?: string | undefined;
+  } = {},
+): Promise<RuntimeTreeTopology> {
+  if (options.topologyOverride !== undefined) {
+    return options.topologyOverride;
+  }
+
+  try {
+    const res = await worker.call("get_tree_topology", {});
+    const rawNodes = readRecordArray(res, "nodes");
+    if (rawNodes.length > 0) {
+      const nodes = new Map<number, TopologyNode>();
+      const jewelSockets: TopologyNode[] = [];
+      const keystones: TopologyNode[] = [];
+      const classStartNodeIds: number[] = [];
+      for (const rn of rawNodes) {
+        const nodeId = readInteger(rn, "id", readInteger(rn, "nodeId", 0));
+        if (nodeId <= 0) continue;
+        const name = readStringOr(rn, "name") || readStringOr(rn, "dn");
+        const isAsc = readBooleanOr(rn, "isAscendancy", false);
+        const isJewelSocket =
+          !isAsc &&
+          name.toLowerCase() !== "charm socket" &&
+          (readBooleanOr(rn, "isJewelSocket", false) ||
+            readStringOr(rn, "type").toLowerCase() === "socket");
+        const isKeystone =
+          readBooleanOr(rn, "isKeystone", false) ||
+          readStringOr(rn, "type").toLowerCase() === "keystone";
+        const isNotable =
+          readBooleanOr(rn, "isNotable", false) ||
+          readStringOr(rn, "type").toLowerCase() === "notable";
+        const isClassStart = readBooleanOr(rn, "isClassStart", false);
+        const isAscendancyStart = readBooleanOr(rn, "isAscendancyStart", false);
+        const rawStats = Array.isArray(rn.stats)
+          ? rn.stats.filter((s): s is string => typeof s === "string")
+          : Array.isArray(rn.sd)
+            ? rn.sd.filter((s): s is string => typeof s === "string")
+            : [];
+        const node: TopologyNode = {
+          nodeId,
+          name,
+          x: readFiniteNumber(rn, "x", 0),
+          y: readFiniteNumber(rn, "y", 0),
+          isJewelSocket,
+          isKeystone,
+          isNotable,
+          isSmall:
+            !isJewelSocket && !isKeystone && !isNotable && !isClassStart && !isAscendancyStart,
+          isClassStart,
+          isAscendancyStart,
+          isAscendancy: isAsc,
+          groupId: readInteger(rn, "group", readInteger(rn, "groupId", -1)),
+          ...(readStringOr(rn, "hash").length > 0 ? { hash: readStringOr(rn, "hash") } : {}),
+          stats: rawStats,
+          neighbors: readNumberArray(rn, "neighbors").map((n) => Math.trunc(n)),
+        };
+        nodes.set(nodeId, node);
+        if (isJewelSocket) jewelSockets.push(node);
+        if (isKeystone) keystones.push(node);
+        if (isClassStart) classStartNodeIds.push(nodeId);
+      }
+      jewelSockets.sort((a, b) => a.nodeId - b.nodeId);
+      keystones.sort((a, b) => a.nodeId - b.nodeId);
+      classStartNodeIds.sort((a, b) => a - b);
+      return {
+        source: "bridge_runtime",
+        treeVersion: readStringOr(res, "treeVersion") || options.treeVersion || "runtime",
+        nodes,
+        jewelSockets,
+        keystones,
+        classStartNodeIds,
+      };
+    }
+  } catch {
+    // Fallback to TreeData/<ver>/tree.lua on disk.
+  }
+
+  const effEngine = options.engineDir ?? worker.engineDir;
+  if (effEngine !== undefined) {
+    const fromLua = loadTreeTopologyFromEngineDir(effEngine, options.treeVersion);
+    if (fromLua !== null) return fromLua;
+  }
+
+  return {
+    source: "bridge_runtime",
+    treeVersion: options.treeVersion ?? "unknown",
+    nodes: new Map(),
+    jewelSockets: [],
+    keystones: [],
+    classStartNodeIds: [],
+  };
+}
+
+export function findNodesInRadius(
+  topology: RuntimeTreeTopology,
+  centerX: number,
+  centerY: number,
+  outerRadius: number,
+  innerRadius = 0,
+): TopologyNode[] {
+  const outerSq = outerRadius * outerRadius;
+  const innerSq = innerRadius * innerRadius;
+  const matched: TopologyNode[] = [];
+  for (const node of topology.nodes.values()) {
+    if (node.isClassStart || node.isAscendancy) continue;
+    const dx = node.x - centerX;
+    const dy = node.y - centerY;
+    const distSq = dx * dx + dy * dy;
+    if (distSq <= outerSq && distSq >= innerSq && distSq > 1e-6) {
+      matched.push(node);
+    }
+  }
+  matched.sort((a, b) => a.nodeId - b.nodeId);
+  return matched;
+}
+
+export function computeShortestPathHops(
+  topology: RuntimeTreeTopology,
+  startIds: readonly number[],
+  targetId: number,
+): number | null {
+  if (startIds.length === 0 || !topology.nodes.has(targetId)) {
+    return null;
+  }
+  const adj = new Map<number, Set<number>>();
+  for (const node of topology.nodes.values()) {
+    let setA = adj.get(node.nodeId);
+    if (setA === undefined) {
+      setA = new Set<number>();
+      adj.set(node.nodeId, setA);
+    }
+    for (const nb of node.neighbors) {
+      setA.add(nb);
+      let setB = adj.get(nb);
+      if (setB === undefined) {
+        setB = new Set<number>();
+        adj.set(nb, setB);
+      }
+      setB.add(node.nodeId);
+    }
+  }
+
+  const visited = new Set<number>();
+  const queue: Array<readonly [number, number]> = [];
+  for (const sid of startIds) {
+    if (sid === targetId) return 0;
+    visited.add(sid);
+    queue.push([sid, 0]);
+  }
+
+  let head = 0;
+  while (head < queue.length) {
+    const entry = queue[head];
+    head += 1;
+    if (entry === undefined) break;
+    const [cur, dist] = entry;
+    const nbs = adj.get(cur);
+    if (nbs === undefined) continue;
+    for (const nb of nbs) {
+      if (nb === targetId) return dist + 1;
+      if (!visited.has(nb)) {
+        visited.add(nb);
+        queue.push([nb, dist + 1]);
+      }
+    }
+  }
+  return null;
+}

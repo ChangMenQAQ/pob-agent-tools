@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import { foldHan } from "./han_fold.js";
+
+export interface Poe2ClassI18nEntry {
+  readonly kind: "class" | "ascendancy";
+  readonly en: string;
+  readonly cn: string;
+  readonly tw: string;
+  readonly className: string;
+  readonly aliases: readonly string[];
+}
+
+/**
+ * Complete PoE2 0.5.5+ Class (8) & Ascendancy (23) tri-realm i18n dictionary (EN / ZH-CN / ZH-TW).
+ * Official CN/TW strings verified against PoB2 `Data/poe2/zh-rCN` & `zh-rTW` (`passives.json` / `ui.json`),
+ * plus common community/WeGame aliases for bidirectional search.
+ */
+export const POE2_CLASSES_AND_ASCENDANCIES_I18N: readonly Poe2ClassI18nEntry[] = [
+  // 8 Base Classes
+  { kind: "class", en: "Witch", cn: "女巫", tw: "女巫", className: "Witch", aliases: [] },
+  { kind: "class", en: "Ranger", cn: "游侠", tw: "遊俠", className: "Ranger", aliases: [] },
+  { kind: "class", en: "Warrior", cn: "战士", tw: "戰士", className: "Warrior", aliases: [] },
+  {
+    kind: "class",
+    en: "Sorceress",
+    cn: "术士",
+    tw: "女術者",
+    className: "Sorceress",
+    aliases: ["女术士", "魔巫"],
+  },
+  {
+    kind: "class",
+    en: "Huntress",
+    cn: "猎手",
+    tw: "女獵人",
+    className: "Huntress",
+    aliases: ["女猎手", "女猎人"],
+  },
+  {
+    kind: "class",
+    en: "Mercenary",
+    cn: "佣兵",
+    tw: "傭兵",
+    className: "Mercenary",
+    aliases: ["雇佣兵"],
+  },
+  { kind: "class", en: "Monk", cn: "武僧", tw: "僧侶", className: "Monk", aliases: [] },
+  { kind: "class", en: "Druid", cn: "德鲁伊", tw: "德魯伊", className: "Druid", aliases: [] },
+
+  // Witch Ascendancies
+  {
+    kind: "ascendancy",
+    en: "Infernalist",
+    cn: "驱炎使",
+    tw: "獄火師",
+    className: "Witch",
+    aliases: ["狱火师", "狱术师", "炼狱师", "地狱师"],
+  },
+  {
+    kind: "ascendancy",
+    en: "Blood Mage",
+    cn: "命源法师",
+    tw: "血法師",
+    className: "Witch",
+    aliases: ["血法师"],
+  },
+  { kind: "ascendancy", en: "Lich", cn: "巫妖", tw: "巫妖", className: "Witch", aliases: [] },
+  {
+    kind: "ascendancy",
+    en: "Abyssal Lich",
+    cn: "深渊巫妖",
+    tw: "深淵妖巫",
+    className: "Witch",
+    aliases: [],
+  },
+
+  // Ranger Ascendancies
+  { kind: "ascendancy", en: "Deadeye", cn: "锐眼", tw: "銳眼", className: "Ranger", aliases: [] },
+  {
+    kind: "ascendancy",
+    en: "Pathfinder",
+    cn: "追猎者",
+    tw: "追獵者",
+    className: "Ranger",
+    aliases: [],
+  },
+
+  // Warrior Ascendancies
+  { kind: "ascendancy", en: "Titan", cn: "泰坦", tw: "泰坦", className: "Warrior", aliases: [] },
+  {
+    kind: "ascendancy",
+    en: "Warbringer",
+    cn: "战争使者",
+    tw: "戰爭使者",
+    className: "Warrior",
+    aliases: [],
+  },
+  {
+    kind: "ascendancy",
+    en: "Smith of Kitava",
+    cn: "奇塔弗匠师",
+    tw: "奇塔弗工匠",
+    className: "Warrior",
+    aliases: ["奇塔弗铁匠", "奇塔弗的铁匠"],
+  },
+
+  // Sorceress Ascendancies
+  {
+    kind: "ascendancy",
+    en: "Stormweaver",
+    cn: "风暴编织者",
+    tw: "風暴編織者",
+    className: "Sorceress",
+    aliases: [],
+  },
+  {
+    kind: "ascendancy",
+    en: "Chronomancer",
+    cn: "塑时术师",
+    tw: "時空幻術師",
+    className: "Sorceress",
+    aliases: ["时空术士", "时光术士"],
+  },
+  {
+    kind: "ascendancy",
+    en: "Disciple of Varashta",
+    cn: "瓦拉煞的门徒",
+    tw: "瓦拉什塔門徒",
+    className: "Sorceress",
+    aliases: ["瓦拉什塔信徒", "瓦拉什塔的信徒"],
+  },
+
+  // Huntress Ascendancies
+  {
+    kind: "ascendancy",
+    en: "Amazon",
+    cn: "亚马逊",
+    tw: "亞馬遜",
+    className: "Huntress",
+    aliases: [],
+  },
+  {
+    kind: "ascendancy",
+    en: "Spirit Walker",
+    cn: "灵魂行者",
+    tw: "靈魂行者",
+    className: "Huntress",
+    aliases: ["灵行者"],
+  },
+  {
+    kind: "ascendancy",
+    en: "Ritualist",
+    cn: "仪祭师",
+    tw: "儀式行者",
+    className: "Huntress",
+    aliases: ["仪式师"],
+  },
+
+  // Mercenary Ascendancies
+  {
+    kind: "ascendancy",
+    en: "Tactician",
+    cn: "战术家",
+    tw: "智勇軍師",
+    className: "Mercenary",
+    aliases: [],
+  },
+  {
+    kind: "ascendancy",
+    en: "Witchhunter",
+    cn: "猎巫人",
+    tw: "女巫獵人",
+    className: "Mercenary",
+    aliases: [],
+  },
+  {
+    kind: "ascendancy",
+    en: "Gemling Legionnaire",
+    cn: "古灵使徒",
+    tw: "古靈軍團",
+    className: "Mercenary",
+    aliases: ["宝石军团", "宝石军团士兵"],
+  },
+
+  // Monk Ascendancies
+  {
+    kind: "ascendancy",
+    en: "Martial Artist",
+    cn: "武圣",
+    tw: "武聖",
+    className: "Monk",
+    aliases: ["武道家"],
+  },
+  {
+    kind: "ascendancy",
+    en: "Invoker",
+    cn: "祈求者",
+    tw: "祈靈者",
+    className: "Monk",
+    aliases: [],
+  },
+  {
+    kind: "ascendancy",
+    en: "Acolyte of Chayula",
+    cn: "夏乌拉追随者",
+    tw: "夏烏拉侍僧",
+    className: "Monk",
+    aliases: ["夏乌拉侍僧", "夏乌拉的侍僧"],
+  },
+
+  // Druid Ascendancies
+  {
+    kind: "ascendancy",
+    en: "Oracle",
+    cn: "神谕者",
+    tw: "先知",
+    className: "Druid",
+    aliases: ["先知"],
+  },
+  { kind: "ascendancy", en: "Shaman", cn: "萨满", tw: "薩滿", className: "Druid", aliases: [] },
+] as const;
+
+const BY_EN_LOWER = new Map<string, Poe2ClassI18nEntry>(
+  POE2_CLASSES_AND_ASCENDANCIES_I18N.map((e) => [e.en.toLowerCase(), e]),
+);
+
+export function translatePoe2ClassOrAscendancy(
+  enName: string,
+  locale: "cn" | "tw" = "cn",
+): string | undefined {
+  const hit = BY_EN_LOWER.get(enName.trim().toLowerCase());
+  if (hit === undefined) {
+    return undefined;
+  }
+  return locale === "tw" ? hit.tw : hit.cn;
+}
+
+export function searchPoe2ClassOrAscendancyI18n(query: string): readonly Poe2ClassI18nEntry[] {
+  const needle = query.trim().toLowerCase();
+  if (needle.length === 0) {
+    return POE2_CLASSES_AND_ASCENDANCIES_I18N;
+  }
+  const folded = foldHan(needle);
+  const matches = (candidate: string): boolean => {
+    const low = candidate.toLowerCase();
+    return low.includes(needle) || foldHan(low).includes(folded);
+  };
+  return POE2_CLASSES_AND_ASCENDANCIES_I18N.filter(
+    (entry) =>
+      matches(entry.en) ||
+      matches(entry.cn) ||
+      matches(entry.tw) ||
+      entry.aliases.some((alias) => matches(alias)),
+  );
+}

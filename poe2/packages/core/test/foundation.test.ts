@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
+import {
+  AppError,
+  applyTextOutputValve,
+  buildFactCardIndex,
+  checkInlineInputGuard,
+  checkInput,
+  checkPoe1BaseHallucination,
+  countCodepoints,
+  createOutputValveTracker,
+  DOMAIN_GUARDRAIL_RULES,
+  detectStaleBase,
+  detectStaleBaseInItemText,
+  EXIT_CODES,
+  encodeBase64Url,
+  findPoe1OnlyBase,
+  foldHan,
+  foldSearchText,
+  getGuardrailRulesByKind,
+  getValidPoe2ClassNames,
+  lookupGuardrailRule,
+  MAX_INLINE_INPUT_CHARS,
+  normalizeClipboardModLine,
+  OUTPUT_HIGH_WATER_CHARS,
+  parseClassesFromTreeLua,
+  parseFactCards,
+  parseJewelSocketsFromTreeLua,
+  queryFactCards,
+  redactJsonValue,
+  redactSecrets,
+  redactUrlCredentials,
+  selectLatestTreeVersion,
+  shareCodeToXml,
+  sliceCodepoints,
+  stripLocalModPrefixes,
+  validateBuildXml,
+  validateUrl,
+  xmlToShareCode,
+} from "@pob4agents/core";
+
+describe("@pob4agents/core foundation (game_profile, han_fold, share_codec, guardrails, token-guard)", () => {
+  it("extracts PoE2 1.0 classes and dynamic jewel sockets from tree.lua without hardcoded counts", () => {
+    const mockTreeLua = `
+return {
+  classes = {
+    [1] = { name = "Witch", integerId = 1, ascendancies = { { name = "Blood Mage" } } },
+    [12] = { name = "Shadow", integerId = 12, ascendancies = { { name = "Assassin" } } },
+  },
+  groups = {
+    [1] = { nodes = { 99999 } },
+  },
+  nodes = {
+    [1001] = { skill = 1001, name = "Jewel Socket", isJewelSocket = true },
+    [2002] = { skill = 2002, name = "Jewel Socket", isJewelSocket = true },
+    [3003] = { skill = 3003, name = "Start", isJewelSocket = true, classStartIndex = 1 },
+    [4004] = { skill = 4004, name = "Asc", isJewelSocket = true, isAscendancyStart = true },
+    [5005] = { skill = 5005, name = "Notable", isNotable = true },
+  },
+}
+`;
+    const classes = parseClassesFromTreeLua(mockTreeLua);
+    assert.deepEqual(classes, { 1: "Witch", 12: "Shadow" });
+    assert.ok(getValidPoe2ClassNames(mockTreeLua).has("shadow"));
+    assert.deepEqual(parseJewelSocketsFromTreeLua(mockTreeLua), [1001, 2002]);
+    assert.equal(selectLatestTreeVersion(["0_4", "0_5", "1_0", "invalid"]), "1_0");
+    assert.equal(selectLatestTreeVersion([]), "0_5");
+  });
+
+  it("folds Traditional Chinese and normalizes Tencent CN / TW local mod prefixes (#34-B2)", () => {
+    assert.equal(foldHan("驅靈儀式石板"), "驱灵仪式石板");
+    assert.equal(foldHan("鍊金石與工藝檯"), "链金石与工艺台");
+    assert.equal(foldSearchText("Éxpert — 驅靈儀式石板"), "expert - 驱灵仪式石板");
+    assert.equal(stripLocalModPrefixes("该装备的物理伤害提高 145%"), "物理伤害提高 145%");
+    assert.equal(stripLocalModPrefixes("此物品的能量护盾提高 80%"), "能量护盾提高 80%");
+    assert.equal(stripLocalModPrefixes("該裝備的物理傷害提高 145%"), "物理傷害提高 145%");
+    assert.equal(
+      normalizeClipboardModLine("^xFFFFFF該裝備的物理傷害提高 145％", { foldToSimplified: true }),
+      "物理伤害提高 145%",
+    );
+  });
+
+  it("round-trips PoB2 XML share codes in pure TypeScript and blocks C15 PoE1 & C16 zip bombs", () => {
+    const xml =
+      '<PathOfBuilding2><Build level="92" className="Mercenary" ascendClassName="Gemling Legionnaire"/><Notes>中文测试: 驱灵仪式石板 &amp; 偏转值</Notes></PathOfBuilding2>';
+    const code = xmlToShareCode(xml);
+    assert.ok(!code.includes("+") && !code.includes("/"));
+    const decoded = shareCodeToXml(code);
+    assert.equal(decoded, xml);
+
+    // Real C15 PoE1 zlib share code from tools/golden-parity/fixtures/workloads/chaos_payloads.json
+    const c15Code =
+      "eNqzCUgsyfBPcyrNzEnJzEu3swGzFHJSy1JzbJUsTZUUknMSi4v9EnNTbZXCM0uSM5T07Wz00XQBAFgaF_s=";
+    const c15Xml = shareCodeToXml(c15Code);
+    assert.ok(c15Xml.includes("<PathOfBuilding>"));
+    assert.throws(
+      () => validateBuildXml(c15Xml),
+      (caught: unknown) => {
+        assert.ok(caught instanceof AppError);
+        assert.equal(caught.code, "POE2-CROSS-GAME-BLOCK");
+        assert.equal(caught.exitCode, EXIT_CODES.INVALID_ARGS);
+        return true;
+      },
+    );
+
+    // Real C16 2 MiB streaming zlib bomb from chaos_payloads.json
+    const c16Code = `eNrtwTEBAAAAwqBK65_OGD5AAQ${"A".repeat(2644)}HwNk8xaAQ==`;
+    assert.throws(
+      () => shareCodeToXml(c16Code, { maxBytes: 1_048_576 }),
+      (caught: unknown) => {
+        assert.ok(caught instanceof AppError);
+        assert.equal(caught.code, "POE2-ZIP-BOMB");
+        assert.equal(caught.exitCode, EXIT_CODES.INVALID_ARGS);
+        return true;
+      },
+    );
+  });
+
+  it("enforces cross-game gates, #34-B3 stale-base detection, R-01..R-13 & B-01..B-09, and pure fact_cards", () => {
+    assert.throws(
+      () =>
+        validateBuildXml(
+          '<PathOfBuilding><Build level="90" className="Marauder"/></PathOfBuilding>',
+        ),
+      (caught: unknown) => caught instanceof AppError && caught.code === "POE2-CROSS-GAME-BLOCK",
+    );
+    assert.doesNotThrow(() =>
+      validateBuildXml(
+        '<PathOfBuilding2><Build level="92" className="Duelist"/><Tree><Spec treeVersion="1_0"/></Tree></PathOfBuilding2>',
+      ),
+    );
+    assert.throws(
+      () => validateUrl("https://poedb.tw/us/Vaal_Regalia"),
+      (caught: unknown) => caught instanceof AppError && caught.code === "POE2-CROSS-GAME-BLOCK",
+    );
+    for (const poe1Ninja of [
+      "https://poe.ninja/poe1/builds/settlers",
+      "https://poe.ninja/builds/settlers",
+      "https://poe.ninja/zh-tw/poe1/builds/settlers/character/acc/char",
+      "https://poe.ninja/profile/acc/settlers/character/char",
+      "https://poe.ninja/en/profile/acc",
+    ]) {
+      assert.throws(
+        () => validateUrl(poe1Ninja),
+        (caught: unknown) => caught instanceof AppError && caught.code === "POE2-CROSS-GAME-BLOCK",
+        `Expected PoE1 ninja block for ${poe1Ninja}`,
+      );
+    }
+    for (const poe2Ninja of [
+      "https://poe.ninja/poe2/builds/forbiddenrites/character/Keiriel-1675/WallOfFleshV",
+      "https://poe.ninja/zh-tw/poe2/profile/jarovva-5539/forbiddenrites/character/demonszkieletor",
+      "https://poe2.ninja/profile/jarovva-5539/forbiddenrites/character/demonszkieletor",
+    ]) {
+      assert.doesNotThrow(() => validateUrl(poe2Ninja), poe2Ninja);
+      assert.throws(
+        () => validateUrl(poe2Ninja, { expectedGame: "poe1" }),
+        (caught: unknown) => caught instanceof AppError && caught.code === "POE2-CROSS-GAME-BLOCK",
+        `Expected PoE2 ninja rule match under poe1 gate for ${poe2Ninja}`,
+      );
+    }
+    assert.throws(
+      () => checkPoe1BaseHallucination("Vaal Regalia"),
+      (caught: unknown) => caught instanceof AppError && caught.code === "POE2-CROSS-GAME-BLOCK",
+    );
+    // Object.prototype names are not table keys.
+    for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      assert.equal(findPoe1OnlyBase(name), null, name);
+    }
+    assert.equal(findPoe1OnlyBase("瓦爾法衣 加强")?.detail.includes("Vaal Regalia"), true);
+
+    // #34-B3 stale-base detector
+    const stale = detectStaleBase("Expert Hexer's Robe");
+    assert.ok(stale !== null);
+    assert.equal(stale.kind, "stale-base");
+    assert.equal(stale.legacyPrefix, "Expert");
+    assert.equal(stale.canonicalBase, "Hexer's Robe");
+    assert.equal(detectStaleBase("Vile Robe"), null);
+
+    const staleFromItem = detectStaleBaseInItemText(
+      "Rarity: Rare\nDoom Shell\nAdvanced Attuned Wand\n--------\nItem Level: 82",
+    );
+    assert.ok(staleFromItem !== null);
+    assert.equal(staleFromItem.legacyPrefix, "Advanced");
+
+    // R-01..R-13 and B-01..B-09 guardrails
+    assert.equal(getGuardrailRulesByKind("R").length, 13);
+    assert.equal(getGuardrailRulesByKind("B").length, 9);
+    assert.equal(DOMAIN_GUARDRAIL_RULES.length, 22);
+    assert.equal(lookupGuardrailRule("R-10")?.enforcement, "disclosure");
+    assert.equal(lookupGuardrailRule("B-03")?.enforcement, "won_t_do");
+
+    // Traps and advisories
+    assert.throws(
+      () => checkInput("spell suppression", "stat_query"),
+      (caught: unknown) => caught instanceof AppError && caught.code === "POE2-CROSS-GAME-BLOCK",
+    );
+    assert.throws(
+      () => checkInput("recombinator", "data_query"),
+      (caught: unknown) => caught instanceof AppError && caught.code === "POE2-LEGACY-PATCH-BLOCK",
+    );
+    const warnings = checkInput("armour", "calc_query");
+    assert.ok(warnings.some((w) => w.ruleId === "FF_ARMOUR_BEFORE_RESISTANCE_AND_BLOCK_50"));
+
+    // Pure fact_cards parser & matcher
+    const cards = parseFactCards([
+      {
+        slug: "deflection_0_5_formula",
+        title: "Deflection Layer & Reworked Patch 0.5 Formula",
+        category: "defence",
+        tags: ["deflect", "deflection", "evasion"],
+        poe1_or_stale_trap: "Looking for PoE1 Spell Suppression.",
+        poe2_live_rule:
+          "PoE2 replaces Spell Suppression with Deflection Rating (40% mitigation, 95% cap).",
+        formula_expr: "DeflectChancePct <= 95",
+        source_ref: "PoB2 Modules/CalcDefence.lua:48",
+        patch_verified: "0.5.5",
+      },
+    ]);
+    const idx = buildFactCardIndex(cards);
+    const res = queryFactCards(idx, "偏转");
+    assert.equal(res.count, 1);
+    assert.equal(res.cards[0]?.slug, "deflection_0_5_formula");
+  });
+
+  it("enforces #TG-TS1 inline input guard with zero input echo", () => {
+    assert.doesNotThrow(() => checkInlineInputGuard("-"));
+    assert.doesNotThrow(() => checkInlineInputGuard(`@${"a".repeat(5000)}`));
+    assert.doesNotThrow(() => checkInlineInputGuard(`https://pobb.in/${"a".repeat(5000)}`));
+    assert.doesNotThrow(() => checkInlineInputGuard("x".repeat(MAX_INLINE_INPUT_CHARS)));
+
+    const sentinel = "SECRET_BUILD_PAYLOAD_TOKEN_987654321";
+    const oversized = `${sentinel}${"A".repeat(MAX_INLINE_INPUT_CHARS)}`;
+    assert.throws(
+      () => checkInlineInputGuard(oversized),
+      (caught: unknown) => {
+        assert.ok(caught instanceof AppError);
+        assert.equal(caught.code, "POE2-INPUT-TOO-LARGE");
+        assert.equal(caught.exitCode, EXIT_CODES.INVALID_ARGS);
+        assert.equal(caught.message.includes(sentinel), false);
+        assert.equal(JSON.stringify(caught.toCliErrorEnvelope()).includes(sentinel), false);
+        return true;
+      },
+    );
+  });
+
+  it("enforces #TG-TS2 safe credential redaction without bare new URL() crashes on malformed ports", () => {
+    const badPort1 = "http://user:secret@127.0.0.1:notaport/api";
+    const badPort2 = "http://user:secret@127.0.0.1:99999/trade2";
+    assert.equal(redactUrlCredentials(badPort1), "http://***@127.0.0.1:notaport/api");
+    assert.equal(redactUrlCredentials(badPort2), "http://***@127.0.0.1:99999/trade2");
+
+    const mixed = `Proxy ${badPort1} failed with Cookie: POESESSID=deadbeef1234567890; X-PoB2-Token: tok_999`;
+    const scrubbed = redactSecrets(mixed);
+    assert.equal(scrubbed.includes("user:secret"), false);
+    assert.equal(scrubbed.includes("deadbeef1234567890"), false);
+    assert.equal(scrubbed.includes("tok_999"), false);
+    assert.ok(scrubbed.includes("http://***@127.0.0.1:notaport/api"));
+    assert.ok(scrubbed.includes("POESESSID=<REDACTED>"));
+
+    // Arbitrary multi-pair Cookie headers, JSON Cookie fields, skey, and short (len >= 3) extraSecrets
+    const multiCookie =
+      'Header Cookie: a=foo; other_cookie=SECRET_ABC; skey=SECRET_CN; POESESSID=TOK_123 and json {"Cookie":"x=VAL_X; y=VAL_Y"}';
+    const scrubbedMulti = redactSecrets(multiCookie);
+    for (const secret of ["foo", "SECRET_ABC", "SECRET_CN", "TOK_123", "VAL_X", "VAL_Y"]) {
+      assert.equal(
+        scrubbedMulti.includes(secret),
+        false,
+        `expected '${secret}' to be redacted from '${scrubbedMulti}'`,
+      );
+    }
+    const shortScrubbed = redactSecrets("leaked TOK and RED here", ["TOK", "RED"]);
+    assert.equal(shortScrubbed, "leaked <REDACTED> and <REDACTED> here");
+
+    // Every string leaf of a JSON value, at any depth; other leaves untouched; deep nesting capped.
+    assert.deepEqual(
+      redactJsonValue({ a: ["Cookie: POESESSID=TOK_LEAF", 3, null], b: { c: true } }),
+      { a: ["Cookie: POESESSID=<REDACTED>", 3, null], b: { c: true } },
+    );
+    let deep: unknown = "x";
+    for (let i = 0; i < 40; i += 1) {
+      deep = [deep];
+    }
+    assert.ok(JSON.stringify(redactJsonValue(deep)).includes("[TRUNCATED]"));
+  });
+
+  it("enforces #TG-TS4 high-water text safety valve with codepoint safety and untouched --json", () => {
+    const astralPair = "\u{20000}";
+    assert.equal(astralPair.length, 2);
+    assert.equal(countCodepoints(astralPair), 1);
+    assert.equal(sliceCodepoints(`甲${astralPair}乙`, 2), `甲${astralPair}`);
+
+    const hugeUnicode = `汉${astralPair}`.repeat(OUTPUT_HIGH_WATER_CHARS / 2);
+    assert.equal(countCodepoints(hugeUnicode), OUTPUT_HIGH_WATER_CHARS);
+
+    // JSON mode must NEVER be altered
+    const jsonRes = applyTextOutputValve(hugeUnicode, { isJson: true });
+    assert.equal(jsonRes.action, "passthrough");
+    assert.equal(jsonRes.text, hugeUnicode);
+
+    // Text mode >= 48,000 codepoints triggers guidance without splitting surrogate pairs
+    const guided = applyTextOutputValve(hugeUnicode, { isJson: false });
+    assert.equal(guided.action, "high_water_guided");
+    assert.equal(guided.truncated, true);
+    assert.ok(guided.text.includes("--fields"));
+    assert.ok(guided.text.includes("--section"));
+    assert.ok(guided.text.includes("--slot"));
+    assert.equal(guided.text.includes("\ufffd"), false);
+
+    // 3rd repeat > 8,000 codepoints on same (rev, commandKey) folds into summary
+    const tracker = createOutputValveTracker();
+    const repeatBody = "抗".repeat(9_000);
+    assert.equal(
+      tracker.evaluate(repeatBody, { rev: 1, commandKey: "diagnose" }).action,
+      "passthrough",
+    );
+    assert.equal(
+      tracker.evaluate(repeatBody, { rev: 1, commandKey: "diagnose" }).action,
+      "passthrough",
+    );
+    const third = tracker.evaluate(repeatBody, { rev: 1, commandKey: "diagnose" });
+    assert.equal(third.action, "repeat_folded");
+    assert.equal(third.folded, true);
+    assert.ok(third.text.length < repeatBody.length);
+
+    // New rev resets count
+    assert.equal(
+      tracker.evaluate(repeatBody, { rev: 2, commandKey: "diagnose" }).action,
+      "passthrough",
+    );
+  });
+
+  it("interoperates with Node zlib/gzip/deflateRaw and parses all SSOT mechanics_facts.json cards", () => {
+    const sampleXml = `<PathOfBuilding2><Build level="95" className="Monk"/>${'<Node id="12345"/>'.repeat(60)}</PathOfBuilding2>`;
+    const tsCode = xmlToShareCode(sampleXml);
+    const stdB64 = tsCode.replaceAll("-", "+").replaceAll("_", "/");
+    const nodeInflated = zlib.inflateSync(Buffer.from(stdB64, "base64")).toString("utf8");
+    assert.equal(nodeInflated, sampleXml);
+
+    const gzCode = encodeBase64Url(new Uint8Array(zlib.gzipSync(Buffer.from(sampleXml, "utf8"))));
+    assert.equal(shareCodeToXml(gzCode), sampleXml);
+
+    const rawDeflateCode = encodeBase64Url(
+      new Uint8Array(zlib.deflateRawSync(Buffer.from(sampleXml, "utf8"))),
+    );
+    assert.equal(shareCodeToXml(rawDeflateCode), sampleXml);
+
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const repoRoot = path.resolve(here, "../../../..");
+    const factsPath = path.join(repoRoot, "assets/data/mechanics_facts.json");
+    const factsJson = fs.readFileSync(factsPath, "utf8");
+    const allCards = parseFactCards(factsJson);
+    assert.ok(allCards.length >= 50, `expected >= 50 SSOT fact cards, got ${allCards.length}`);
+
+    const idx = buildFactCardIndex(allCards);
+    const armourRes = queryFactCards(idx, "护甲");
+    assert.ok(armourRes.cards.some((c) => c.slug === "armour_formula_and_before_resistances"));
+
+    // Verify chaos_payloads.json C21/C22/C23 directly against @pob4agents/core helpers
+    const chaosPath = path.join(
+      repoRoot,
+      "tools/golden-parity/fixtures/workloads/chaos_payloads.json",
+    );
+    const chaosDoc: unknown = JSON.parse(fs.readFileSync(chaosPath, "utf8"));
+    assert.ok(typeof chaosDoc === "object" && chaosDoc !== null && "cases" in chaosDoc);
+    const casesVal = Reflect.get(chaosDoc, "cases");
+    assert.ok(Array.isArray(casesVal));
+    for (const item of casesVal) {
+      if (typeof item !== "object" || item === null) {
+        continue;
+      }
+      const id = Reflect.get(item, "id");
+      const payload = Reflect.get(item, "payload");
+      if (typeof payload !== "object" || payload === null) {
+        continue;
+      }
+      if (id === "C21" || id === "C22") {
+        const rawUrl = String(Reflect.get(payload, "rawProxyUrl"));
+        const expected = String(Reflect.get(payload, "expectedRedactedUrl"));
+        const redacted = redactSecrets(rawUrl);
+        assert.equal(redacted, expected);
+        assert.equal(redacted.includes("secret"), false);
+      } else if (id === "C23") {
+        const inlineInput = String(Reflect.get(payload, "inlineInput"));
+        const sentinel = String(Reflect.get(payload, "sentinel"));
+        assert.throws(
+          () => checkInlineInputGuard(inlineInput),
+          (caught: unknown) => {
+            assert.ok(caught instanceof AppError);
+            assert.equal(caught.code, "POE2-INPUT-TOO-LARGE");
+            assert.equal(caught.exitCode, EXIT_CODES.INVALID_ARGS);
+            assert.equal(caught.message.includes(sentinel), false);
+            return true;
+          },
+        );
+      }
+    }
+  });
+});

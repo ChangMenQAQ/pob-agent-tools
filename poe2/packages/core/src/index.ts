@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-only
+export {
+  buildChangelogPayload,
+  CHANGELOG_BEGIN_MARKER,
+  CHANGELOG_END_MARKER,
+  type ChangelogLang,
+  type ChangelogPayload,
+  compareSemver,
+  formatChangelogText,
+  normalizeChangelogLang,
+  parseChangelog,
+  parseChangelogLang,
+  parseSemverTuple,
+  RELEASES_URL,
+} from "./changelog.js";
+export {
+  AppError,
+  type AppErrorOptions,
+  boundedErrorMessage,
+  CrossGameError,
+  EXIT_CODES,
+  LegacyPatchError,
+  POE1_INSTALL_URL,
+  POE1_PRODUCT,
+  poe1Redirect,
+  toAppError,
+} from "./errors.js";
+export {
+  APP_DIR_NAME,
+  CLI_NAME,
+  DAEMON_BOOT_ERROR_FILENAME,
+  DAEMON_LOCK_FILENAME,
+  DAEMON_LOG_FILENAME,
+  DAEMON_STATE_FILENAME,
+  DEFAULT_DAEMON_HOST,
+  DEFAULT_DAEMON_IDLE_SEC,
+  ENGINE_SUBDIR,
+  GAME_ID,
+  GAME_NAME,
+  getValidPoe2ClassNames,
+  isTruthyEnv,
+  LICENSE_SPDX,
+  PACKAGE_NAME,
+  POB2_ENV_KEYS,
+  POE2BRAIN_ATTRIBUTION,
+  parseClassesFromTreeLua,
+  parseJewelSocketsFromTreeLua,
+  selectLatestTreeVersion,
+  TOKEN_HEADER,
+} from "./game_profile.js";
+export {
+  buildFactCardIndex,
+  checkInput,
+  checkInputItemRaw,
+  checkPoe1BaseHallucination,
+  DOMAIN_GUARDRAIL_RULES,
+  detectStaleBase,
+  detectStaleBaseInItemText,
+  evaluateFactCardAssertionValue,
+  FACT_CARD_PROBE_ASSERTIONS,
+  type FactCard,
+  type FactCardIndex,
+  type FactCardProbeAssertion,
+  type FactCardProbeOutcome,
+  type FactCardProbeRunner,
+  type FactCardSelfCheckStatus,
+  findPoe1OnlyBase,
+  type GroundVerificationReport,
+  getFactCardProbeAssertions,
+  getGuardrailRulesByKind,
+  lookupGuardrailRule,
+  normalizePoe2EquipmentSlot,
+  POB_COLOR_CODE_RE,
+  POE1_ONLY_BASES,
+  POE1_ZH_TO_POE2_ALIAS,
+  parseFactCards,
+  queryFactCards,
+  stripPobColorCodes,
+  type VerifiedFactCardEntry,
+  validateBuildXml,
+  validateUrl,
+} from "./guardrails/index.js";
+export {
+  isRecord,
+  isUnknownArray,
+  ownValue,
+  readBooleanOr,
+  readNonBlankString,
+  readNumberOr,
+  readOptionalBoolean,
+  readOptionalNumber,
+  readOptionalString,
+  readStringArray,
+  readStringOr,
+} from "./guards.js";
+export { searchPoe2ClassOrAscendancyI18n, translatePoe2ClassOrAscendancy } from "./i18n/classes.js";
+export {
+  foldHan,
+  foldSearchText,
+  HAN_FOLD_MAP,
+  HAS_CJK_RE,
+  hasCjk,
+  normalizeClipboardModLine,
+  stripLocalModPrefixes,
+} from "./i18n/han_fold.js";
+export { checkInlineInputGuard, MAX_INLINE_INPUT_CHARS } from "./io/input_guard.js";
+export {
+  applyTextOutputValve,
+  countCodepoints,
+  createOutputValveTracker,
+  OUTPUT_HIGH_WATER_CHARS,
+  type OutputValveTracker,
+  sliceCodepoints,
+} from "./io/output_valve.js";
+export { redactJsonValue, redactSecrets, redactUrlCredentials } from "./io/redact.js";
+export {
+  extractLuaTableBody,
+  forEachLuaIdBlock,
+  luaTopLevelFields,
+  matchingBraceEnd,
+  parseLuaIntTable,
+  splitTopLevelLuaEntries,
+} from "./lua_table.js";
+export {
+  parseCsvTokens,
+  projectFields,
+  projectPayload,
+  renderProjectedMarkdown,
+} from "./projection.js";
+export { err, mapResult, ok, type Result, unwrapOr } from "./result.js";
+export {
+  decodeBase64Url,
+  decodeUtf8,
+  encodeBase64Url,
+  encodeUtf8,
+  MAX_SHARE_XML_BYTES,
+  shareCodeToXml,
+  xmlToShareCode,
+} from "./share_codec.js";
+export {
+  boundLongTokens,
+  echoArg,
+  echoPath,
+  echoText,
+  echoUrl,
+  escapeRegExp,
+  normalizeLookupKey,
+  normalizeZhPunct,
+  roundDecimals,
+} from "./text.js";
+export type {
+  BridgeHealth,
+  BridgeRequest,
+  BridgeResponse,
+  BridgeTransport,
+} from "./transport.js";
+export { deflateRaw } from "./zlib/deflate.js";
+export { computeCrc32, inflateGzip } from "./zlib/inflate.js";

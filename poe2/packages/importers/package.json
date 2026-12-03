@@ -1,0 +1,30 @@
+{
+  "name": "@pob4agents/importers",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./pure": {
+      "types": "./dist/src/pure.d.ts",
+      "default": "./dist/src/pure.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "test": "node --test dist/test/*.test.js"
+  },
+  "dependencies": {
+    "@pob4agents/core": "workspace:*",
+    "@pob4agents/lua-bridge": "workspace:*",
+    "@pob4agents/schema": "workspace:*",
+    "@pob4agents/updater": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:"
+  }
+}

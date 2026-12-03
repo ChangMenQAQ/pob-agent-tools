@@ -1,0 +1,263 @@
+name: CI (PoE2 TypeScript)
+
+on:
+  push:
+    branches: ["main", "p4a2dev"]
+    paths:
+      - "poe2/**"
+      - "install-poe2.ps1"
+      - "install-poe2.sh"
+      - "bucket/pob2.json"
+      - ".github/workflows/ci-ts.yml"
+      - ".github/workflows/release-poe2.yml"
+  pull_request:
+    branches: ["main", "p4a2dev"]
+    paths:
+      - "poe2/**"
+      - "install-poe2.ps1"
+      - "install-poe2.sh"
+      - "bucket/pob2.json"
+      - ".github/workflows/ci-ts.yml"
+      - ".github/workflows/release-poe2.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-ts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Platform-independent gates run once.
+  static:
+    name: TS static gates (Linux, Node 26)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: poe2
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: poe2/package.json
+
+      - name: Set up Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          cache: "pnpm"
+          cache-dependency-path: poe2/pnpm-lock.yaml
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Biome lint & format check
+        run: pnpm lint
+
+      - name: Run architecture lint gate
+        run: pnpm arch-lint
+
+      - name: Run TypeScript composite build & typecheck
+        run: pnpm typecheck
+
+      - name: Run offline Trade2 data-pipeline drift check
+        run: pnpm data-pipeline
+
+      - name: Run the release-tools self-test
+        run: node apps/cli/scripts/release-tools.mjs --self-test
+
+  test:
+    name: TS tests + SEA (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: poe2
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: Linux-x64, Node 26
+          - os: windows-latest
+            label: Windows-x64, Node 26
+          - os: xcode-27
+            label: macOS-arm64, Node 26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: poe2/package.json
+
+      - name: Set up Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          cache: "pnpm"
+          cache-dependency-path: poe2/pnpm-lock.yaml
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run unit tests
+        run: pnpm test
+
+      - name: Build the single-file binary
+        run: pnpm --filter @pob4agents/pob2-cli run build:sea
+
+      - name: Smoke-test standalone SEA in clean temp directory (Linux, macOS)
+        if: runner.os != 'Windows'
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          smoke="$RUNNER_TEMP/pob2-sea-smoke"
+          rt="$RUNNER_TEMP/pob2-sea-rt"
+          ws="$RUNNER_TEMP/pob2-sea-ws"
+          trap 'rm -rf "$smoke" "$rt" "$ws"' EXIT
+          rm -rf "$smoke" "$rt" "$ws"
+          cp -R poe2/apps/cli/dist/sea "$smoke"
+          mkdir -p "$rt" "$ws"
+          exe="$smoke/pob2"
+          chmod +x "$exe"
+          env -u POB2_ASSETS_DIR -u POB2_META_FIXTURE_DIR -u POB2_ENGINE_DIR -u POB2_ROOT \
+            POB2_RUNTIME_DIR="$rt" POB2_OFFLINE=1 bash -euo pipefail -c '
+              "$1" --version --json | node -e "const d = JSON.parse(require(\"node:fs\").readFileSync(0,\"utf8\")); if (!d.ok || !d.version) process.exit(1);"
+              "$1" about --json >/dev/null
+              "$1" assets --json >/dev/null
+              "$1" ground "Spirit" --json >/dev/null
+              "$1" regex waystone --list --json >/dev/null
+              "$1" tablet plan --strategy breach --slots 3 --json >/dev/null
+              "$1" craft --help >/dev/null
+              "$1" instill --help >/dev/null
+              "$1" setup --workspace "$2" --json >/dev/null
+              set +e
+              "$1" status --no-start >/dev/null 2>&1
+              code=$?
+              set -e
+              if [ "$code" -ne 1 ] && [ "$code" -ne 5 ]; then
+                echo "::error::Expected exit 1 or 5 for status --no-start, got $code"
+                exit 1
+              fi
+            ' _ "$exe" "$ws"
+          echo "Standalone SEA smoke test passed."
+
+      - name: Smoke-test standalone SEA in clean temp directory (Windows)
+        if: runner.os == 'Windows'
+        working-directory: .
+        shell: pwsh
+        run: |
+          $smoke = Join-Path $env:RUNNER_TEMP "pob2-sea-smoke"
+          $rt = Join-Path $env:RUNNER_TEMP "pob2-sea-rt"
+          $ws = Join-Path $env:RUNNER_TEMP "pob2-sea-ws"
+          try {
+            if (Test-Path $smoke) { Remove-Item $smoke -Recurse -Force }
+            if (Test-Path $rt) { Remove-Item $rt -Recurse -Force }
+            if (Test-Path $ws) { Remove-Item $ws -Recurse -Force }
+            Copy-Item -Path "poe2/apps/cli/dist/sea" -Destination $smoke -Recurse -Force
+            New-Item -ItemType Directory -Path $rt, $ws -Force | Out-Null
+            $exe = Join-Path $smoke "pob2.exe"
+            $env:POB2_ASSETS_DIR = ""
+            $env:POB2_META_FIXTURE_DIR = ""
+            $env:POB2_ENGINE_DIR = ""
+            $env:POB2_ROOT = ""
+            $env:POB2_RUNTIME_DIR = $rt
+            $env:POB2_OFFLINE = "1"
+            $verObj = (& $exe --version --json) | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or -not $verObj.ok -or -not $verObj.version) {
+              throw "SEA pob2.exe --version --json failed (exit $LASTEXITCODE)"
+            }
+            & $exe about --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "SEA pob2.exe about --json failed" }
+            & $exe assets --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "SEA pob2.exe assets --json failed" }
+            & $exe ground "Spirit" --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "SEA pob2.exe ground failed" }
+            & $exe regex waystone --list --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "SEA pob2.exe regex waystone failed" }
+            & $exe tablet plan --strategy breach --slots 3 --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "SEA pob2.exe tablet plan failed" }
+            & $exe craft --help | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "SEA pob2.exe craft --help failed" }
+            & $exe instill --help | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "SEA pob2.exe instill --help failed" }
+            & $exe setup --workspace $ws --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "SEA pob2.exe setup failed" }
+            $out = & $exe status --no-start 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 1 -and $LASTEXITCODE -ne 5) {
+              throw "Expected exit 1 or 5 for status --no-start, got $LASTEXITCODE. Output: $out"
+            }
+            Write-Host "Windows standalone SEA smoke test passed ($($verObj.version))."
+          } finally {
+            Remove-Item -Path $smoke, $rt, $ws -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          exit 0
+
+      - name: Check install-poe2.sh & build-posix-runtime.sh (Linux)
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          bash -n install-poe2.sh
+          bash install-poe2.sh --self-test
+          bash -n poe2/apps/cli/scripts/build-posix-runtime.sh
+
+      - name: Check install-poe2.ps1 Ed25519 verifier (PowerShell 7 and Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        working-directory: .
+        shell: pwsh
+        run: |
+          ./install-poe2.ps1 -SelfTest
+          powershell -NoProfile -ExecutionPolicy Bypass -File ./install-poe2.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { throw "install-poe2.ps1 -SelfTest failed under Windows PowerShell 5.1" }
+
+  parity:
+    name: TS golden parity (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: poe2
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: Linux-x64, Node 26
+          - os: windows-latest
+            label: Windows-x64, Node 26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: poe2/package.json
+
+      - name: Set up Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          cache: "pnpm"
+          cache-dependency-path: poe2/pnpm-lock.yaml
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the workspace
+        run: pnpm typecheck
+
+      - name: Run golden parity against the recorded oracle snapshots
+        run: pnpm --filter @pob4agents/golden-parity run parity:all

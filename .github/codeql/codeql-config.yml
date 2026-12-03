@@ -3,5 +3,9 @@ name: pob4agents CodeQL config
 # Tests are full of fake HTTP clients that route canned responses by URL substring,
 # which security queries report as unsafe sanitization.
 paths-ignore:
-  - pob_cli/tests
-  - pob2_cli/tests
+  - poe1/cli/tests
+  - poe2/packages/*/test
+  - poe2/apps/cli/test
+  - poe2/tools/*/test
+  - poe2/tools/golden-parity/fixtures
+  - poe2/tools/data-pipeline/fixtures

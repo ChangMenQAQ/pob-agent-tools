@@ -1,0 +1,163 @@
+{
+  "schemaVersion": 1,
+  "game": "poe2",
+  "license": "GPL-3.0-only",
+  "assetRoot": "assets",
+  "counts": {
+    "lua": 18,
+    "data": 9,
+    "total": 27
+  },
+  "requiredRuntimeEntries": {
+    "lua": [
+      "lua/headless_runner.lua"
+    ],
+    "data": [
+      "data/mechanics_facts.json",
+      "data/modsview_weights.json.gz",
+      "data/poe2_en_bases.json.gz",
+      "data/poe2_craft_l10n.json.gz",
+      "data/rune_instill_catalog.json.gz",
+      "data/wegame_runes_gems.json.gz",
+      "data/weights_overrides.json",
+      "data/CHANGELOG.md"
+    ]
+  },
+  "files": [
+    {
+      "file": "lua/agent_probes.lua",
+      "bytes": 15516,
+      "sha256": "5b04c5acf020192d2fe159157bc5ea23feb391b6128002599e95f43a7b1eae84"
+    },
+    {
+      "file": "lua/cow_spec_snapshot.lua",
+      "bytes": 13027,
+      "sha256": "9b59ec2de144d0db0564d277d2d89331b98bed58de613c83e1be3ea8768bb5e9"
+    },
+    {
+      "file": "lua/deep_audit_probe.lua",
+      "bytes": 20842,
+      "sha256": "1f7188fa7aa214c3a0b24e7eda4d542aa00e56425727b12fe6c3d4acfb0b77b1"
+    },
+    {
+      "file": "lua/dehydration_and_fixup.lua",
+      "bytes": 7451,
+      "sha256": "ca709edaedfb793abdd60503349b64d558bebdf3f6b9a8f0d5ce756938933bac"
+    },
+    {
+      "file": "lua/direct_calc_kernel.lua",
+      "bytes": 3920,
+      "sha256": "88eb6079422ed412862c5afb6ab930ecc4d95f6d609a2b2387802ac5ea8c127b"
+    },
+    {
+      "file": "lua/fast_calc_cow.lua",
+      "bytes": 20474,
+      "sha256": "b91f2fb21bdef3779086de7a309db67d721af7af3aa278f48ec0c9ebf8f60d89"
+    },
+    {
+      "file": "lua/headless_runner.lua",
+      "bytes": 22295,
+      "sha256": "1523973b4448c9a5eec05d5ec78a0ee208b9bc150ae241fe1bd9d8aec0164fa4"
+    },
+    {
+      "file": "lua/node_power_kernel.lua",
+      "bytes": 17243,
+      "sha256": "6c8dd11832abe074a41adab075c9e71b4f3e39407eb6cc65a1fe6993b4b4261f"
+    },
+    {
+      "file": "lua/pob_host.lua",
+      "bytes": 5738,
+      "sha256": "e0d779b6914cae8372bf4a51ad078aaab3f873787d55252b9779b52db700f634"
+    },
+    {
+      "file": "lua/poe2_shields.lua",
+      "bytes": 12006,
+      "sha256": "74b4849360aa87c20fe9dc8dd43a2fed0398fbfc7f44cabb0d191849cacd6cc9"
+    },
+    {
+      "file": "lua/red_text_probe.lua",
+      "bytes": 15718,
+      "sha256": "941f201bf365b10169be8e0e2ccf70dd30398f32ae20298afee9a4d6a18eb16f"
+    },
+    {
+      "file": "lua/trade_kernel.lua",
+      "bytes": 12026,
+      "sha256": "5218a043edbdf308bd385ffab9d04c9d8c5add0c78981df44d0d1f4116269b86"
+    },
+    {
+      "file": "lua/tree_topology_kernel.lua",
+      "bytes": 4766,
+      "sha256": "5d6811af6d04c4a1767690ae7d0baaf05e6f01e28eee6a04966b85924153cd11"
+    },
+    {
+      "file": "lua/unique_rank_kernel.lua",
+      "bytes": 6711,
+      "sha256": "f5360368701eff225b87addd04580fc492f6baed48773ee952f147663ac1f21f"
+    },
+    {
+      "file": "lua/win32_ffi.lua",
+      "bytes": 8774,
+      "sha256": "9c122f27a6b5c645b1d6ceb8b54e71d9a5611a0cb90ae81c536cb10b5bcae7a6"
+    },
+    {
+      "file": "lua/zh_json.lua",
+      "bytes": 4758,
+      "sha256": "4f651e8f070ffc5b494b9d2fe78fe4f02acdbf5c5c9664187e31c81e0846f58e"
+    },
+    {
+      "file": "lua/zh_reverse.lua",
+      "bytes": 6850,
+      "sha256": "b3847a92cea360fc118611b4123cf714bd1c3d09a16ecf9101f9849afc8fda97"
+    },
+    {
+      "file": "lua/zh_translate.lua",
+      "bytes": 11491,
+      "sha256": "a5f216579091a177243f25d136ed8d30cc9478b46eaceba416f17c17327aca3f"
+    },
+    {
+      "file": "data/CHANGELOG.md",
+      "bytes": 1397,
+      "sha256": "1a02ebf88295d34cfb4c3914651113339477f2ce364d0573d66f1b6c5e345481"
+    },
+    {
+      "file": "data/han_fold.json",
+      "bytes": 45094,
+      "sha256": "aa2c3995b818811d5db3830de9d4fea3b505422423af378ba3c75835a5ed2823"
+    },
+    {
+      "file": "data/mechanics_facts.json",
+      "bytes": 55389,
+      "sha256": "ac6107310653d870347bd2b16acb1cd2eb501653660c813f8b616f8aa5391227"
+    },
+    {
+      "file": "data/modsview_weights.json.gz",
+      "bytes": 539860,
+      "sha256": "bc319f588f0c12d0693dd00dee26f52780d4fd1ea2887c7b064e7806643f1ffe"
+    },
+    {
+      "file": "data/poe2_craft_l10n.json.gz",
+      "bytes": 85637,
+      "sha256": "ef050c524e6d63dd8a1f731648c76b93acc2418b05faf11c3857bc33f8beca74"
+    },
+    {
+      "file": "data/poe2_en_bases.json.gz",
+      "bytes": 9986,
+      "sha256": "fcd72007b13b912aadc7ec7c54be16814001729021bd77faa9c935fc8741b8c3"
+    },
+    {
+      "file": "data/rune_instill_catalog.json.gz",
+      "bytes": 61781,
+      "sha256": "a7175dc247b77501d0c2aaf147431101e6eb2e7fa80c43752ff44659a0c7c6f6"
+    },
+    {
+      "file": "data/wegame_runes_gems.json.gz",
+      "bytes": 47563,
+      "sha256": "e22cd7ce4e9515367f0ddda3bd5c94c911987f713a2e4e75efca9ad6d4eff382"
+    },
+    {
+      "file": "data/weights_overrides.json",
+      "bytes": 1450,
+      "sha256": "fc887805a7e10d6a1b632d016cd076725310e272ea932d34d7705c07b634695a"
+    }
+  ]
+}

@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import { type BridgeTransport, GAME_ID, isRecord } from "@pob4agents/core";
+import {
+  DERIVED_CACHE_STAT_KEYS,
+  type DigestDiff,
+  type HeadlineDigest,
+  withCowSnapshot,
+} from "@pob4agents/lua-bridge";
+import type { WhatIfMetricDelta, WhatIfOpResult } from "@pob4agents/schema";
+import { attachVersionStamp, type VersionStampMeta } from "../version_stamp.js";
+import {
+  type AnalyzerWorker,
+  ensureAnalyzerWorker,
+  fetchBuildInfoOrEmpty,
+  makeNoOpError,
+  roundTo,
+  workerStampOptions,
+} from "../worker_adapter.js";
+import { applySingleMutationSpec } from "./ops.js";
+import { normalizeWhatIfSpec, type WhatIfMutationSpec } from "./spec.js";
+
+export {
+  normalizeWhatIfSpec,
+  parseConfigValue,
+  type WhatIfModEdit,
+  type WhatIfMutationSpec,
+} from "./spec.js";
+
+const WHAT_IF_HYPOTHETICAL_LABEL = "[用户假设推演，非 PoB2 原生实算]" as const;
+
+export interface WhatIfExecutionOptions {
+  readonly apply?: boolean | undefined;
+  readonly target?: string | undefined;
+  readonly verifyRestore?: boolean | undefined;
+  readonly isolatedDerivedStats?: readonly string[] | undefined;
+}
+
+export interface WhatIfExecutionResult extends VersionStampMeta {
+  readonly ok: true;
+  readonly game: "poe2";
+  readonly target: string;
+  readonly applied: boolean;
+  readonly mode: string;
+  readonly ops: readonly WhatIfOpResult[];
+  readonly delta: Readonly<Record<string, WhatIfMetricDelta>>;
+  readonly before: HeadlineDigest;
+  readonly after: HeadlineDigest;
+  readonly diff: DigestDiff;
+  readonly verified: boolean;
+  readonly restoreFallback?: string | undefined;
+  readonly hypothetical?: boolean | undefined;
+  readonly label?: string | undefined;
+  readonly undoDepth?: number | undefined;
+  readonly redoDepth?: number | undefined;
+  readonly warnings?: readonly string[] | undefined;
+}
+
+const CUSTOM_MODS_KEY_RE = /^custom_?mods$/i;
+
+function isNonEmptyCustomModValue(val: unknown): boolean {
+  if (val === undefined || val === null) {
+    return false;
+  }
+  if (typeof val === "string") {
+    return val.trim().length > 0;
+  }
+  return true;
+}
+
+function specUsesCustomMods(spec: WhatIfMutationSpec): boolean {
+  if (typeof spec.customMods === "string" && spec.customMods.trim().length > 0) {
+    return true;
+  }
+  if (
+    typeof spec.configKey === "string" &&
+    CUSTOM_MODS_KEY_RE.test(spec.configKey.trim()) &&
+    isNonEmptyCustomModValue(spec.configValue)
+  ) {
+    return true;
+  }
+  if (
+    spec.configVars !== undefined &&
+    Object.entries(spec.configVars).some(
+      ([k, v]) => CUSTOM_MODS_KEY_RE.test(k.trim()) && isNonEmptyCustomModValue(v),
+    )
+  ) {
+    return true;
+  }
+  if (spec.modEdits?.some((e) => e.target === "custom_mods" || e.slot === undefined)) {
+    return true;
+  }
+  if (spec.ops !== undefined) {
+    return spec.ops.some((sub) => specUsesCustomMods(sub));
+  }
+  return false;
+}
+
+function buildDeltaMap(diff: DigestDiff): Record<string, WhatIfMetricDelta> {
+  const out: Record<string, WhatIfMetricDelta> = {};
+  for (const row of diff.deltas) {
+    if (
+      typeof row.before === "number" &&
+      typeof row.after === "number" &&
+      row.delta !== null &&
+      Number.isFinite(row.before) &&
+      Number.isFinite(row.after)
+    ) {
+      out[row.stat] = {
+        before: roundTo(row.before, 2),
+        after: roundTo(row.after, 2),
+        delta: roundTo(row.delta, 2),
+        deltaPct: row.pct !== null && Number.isFinite(row.pct) ? roundTo(row.pct, 2) : null,
+      };
+    }
+  }
+  return out;
+}
+
+/**
+ * Execute a CoW transactional `what-if` mutation (`equip | tree | skill | config | apply`)
+ * with strict `#TG-TS3` `POE2-NO-OP` fail-fast (exit 1), `#34-B4` derived-stat (`Tribute`)
+ * isolation + `restoreFallback` passthrough, and undo/redo history protection on `apply: true`.
+ */
+export async function runWhatIf(
+  workerOrTransport: AnalyzerWorker | BridgeTransport,
+  rawSpec: Readonly<Record<string, unknown>> | WhatIfMutationSpec,
+  options: WhatIfExecutionOptions = {},
+): Promise<WhatIfExecutionResult> {
+  const worker = ensureAnalyzerWorker(workerOrTransport);
+  const spec = isRecord(rawSpec) ? normalizeWhatIfSpec(rawSpec) : rawSpec;
+  const doApply = options.apply ?? spec.apply ?? false;
+  const target = options.target ?? worker.slotName;
+
+  if (spec.variants !== undefined && spec.variants.length === 0) {
+    throw makeNoOpError("Empty `variants` provided to `what-if` (POE2-NO-OP).");
+  }
+  if (spec.ops !== undefined && spec.ops.length === 0) {
+    throw makeNoOpError("Empty `ops` provided to `what-if` (POE2-NO-OP).");
+  }
+
+  const beforeCodeForHistory = doApply ? worker.lastGoodCode : null;
+
+  const cowRes = await withCowSnapshot(
+    worker,
+    async (w) => {
+      const outcomes = await applySingleMutationSpec(w, spec, doApply);
+      if (outcomes.length === 0) {
+        throw makeNoOpError(
+          "No mutation specified in `what-if`. Provide at least one equip, tree, skill, config, or modEdit mutation (POE2-NO-OP).",
+        );
+      }
+      const anyChanged = outcomes.some((o) => o.changed && o.op.noOp !== true);
+      if (!anyChanged) {
+        const reasons = outcomes
+          .map((o) => o.noOpReason)
+          .filter((r): r is string => r !== undefined && r.length > 0);
+        throw makeNoOpError(
+          reasons.length > 0
+            ? reasons.join("; ")
+            : "All `what-if` operations resolved to no-op (POE2-NO-OP).",
+          { ops: outcomes.map((o) => o.op) },
+        );
+      }
+      return outcomes;
+    },
+    {
+      apply: doApply,
+      scope: "ACTIVE_SETS",
+      verifyRestore: options.verifyRestore ?? true,
+      isolatedDerivedStats: options.isolatedDerivedStats ?? DERIVED_CACHE_STAT_KEYS,
+    },
+  );
+
+  let undoDepth: number | undefined;
+  let redoDepth: number | undefined;
+  if (doApply && worker.slotHistory !== undefined) {
+    worker.slotHistory.recordCommit(beforeCodeForHistory, worker.lastGoodCode);
+    const depths = worker.slotHistory.getDepths();
+    undoDepth = depths.undoDepth;
+    redoDepth = depths.redoDepth;
+  }
+
+  const info = await fetchBuildInfoOrEmpty(worker);
+
+  const ops = cowRes.detail.map((o) => o.op);
+  const warnings: string[] = [];
+  for (const op of ops) {
+    if (op.connectivityWarning) warnings.push(op.connectivityWarning);
+    if (op.degradedWarning) warnings.push(op.degradedWarning);
+  }
+  if (cowRes.restoreFallback !== undefined) {
+    warnings.push(cowRes.restoreFallback);
+  }
+
+  const isHypothetical = specUsesCustomMods(spec);
+  return attachVersionStamp(
+    {
+      ok: true as const,
+      game: GAME_ID,
+      target,
+      applied: cowRes.applied,
+      mode: cowRes.mode,
+      ops,
+      delta: buildDeltaMap(cowRes.diff),
+      before: cowRes.before,
+      after: cowRes.after,
+      diff: cowRes.diff,
+      verified: cowRes.verified,
+      ...(cowRes.restoreFallback !== undefined ? { restoreFallback: cowRes.restoreFallback } : {}),
+      ...(isHypothetical ? { hypothetical: true, label: WHAT_IF_HYPOTHETICAL_LABEL } : {}),
+      ...(undoDepth !== undefined ? { undoDepth } : {}),
+      ...(redoDepth !== undefined ? { redoDepth } : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
+    },
+    workerStampOptions(worker, info),
+  );
+}
+
+export async function runWhatIfVariants(
+  workerOrTransport: AnalyzerWorker | BridgeTransport,
+  variants: readonly (Readonly<Record<string, unknown>> | WhatIfMutationSpec)[],
+  options: Omit<WhatIfExecutionOptions, "apply"> = {},
+): Promise<{
+  readonly ok: true;
+  readonly game: "poe2";
+  readonly variantCount: number;
+  readonly hypothetical?: boolean | undefined;
+  readonly label?: string | undefined;
+  readonly results: readonly WhatIfExecutionResult[];
+}> {
+  if (variants.length === 0) {
+    throw makeNoOpError("Empty `variants` array passed to `what-if` (POE2-NO-OP).");
+  }
+  const worker = ensureAnalyzerWorker(workerOrTransport);
+  const results: WhatIfExecutionResult[] = [];
+  for (const v of variants) {
+    results.push(await runWhatIf(worker, v, { ...options, apply: false }));
+  }
+  const anyHypothetical = results.some((r) => r.hypothetical === true);
+  return {
+    ok: true,
+    game: GAME_ID,
+    variantCount: results.length,
+    ...(anyHypothetical ? { hypothetical: true, label: WHAT_IF_HYPOTHETICAL_LABEL } : {}),
+    results,
+  };
+}
+
+export async function whatIfEquip(
+  workerOrTransport: AnalyzerWorker | BridgeTransport,
+  spec: Pick<WhatIfMutationSpec, "slot" | "itemText" | "unequipSlot" | "weaponSwap" | "modEdits">,
+  options: WhatIfExecutionOptions = {},
+): Promise<WhatIfExecutionResult> {
+  return runWhatIf(workerOrTransport, spec, options);
+}
+
+export async function whatIfTree(
+  workerOrTransport: AnalyzerWorker | BridgeTransport,
+  spec: Pick<
+    WhatIfMutationSpec,
+    | "treeNode"
+    | "addNodes"
+    | "removeNodes"
+    | "treeAction"
+    | "allocMode"
+    | "anointPreview"
+    | "attributeNode"
+    | "attribute"
+  >,
+  options: WhatIfExecutionOptions = {},
+): Promise<WhatIfExecutionResult> {
+  return runWhatIf(workerOrTransport, spec, options);
+}
+
+export async function whatIfSkill(
+  workerOrTransport: AnalyzerWorker | BridgeTransport,
+  spec: Pick<
+    WhatIfMutationSpec,
+    "gemGroup" | "gemIndex" | "gemLevel" | "gemQuality" | "gemEnabled" | "set1" | "set2"
+  >,
+  options: WhatIfExecutionOptions = {},
+): Promise<WhatIfExecutionResult> {
+  return runWhatIf(workerOrTransport, spec, options);
+}
+
+export async function whatIfConfig(
+  workerOrTransport: AnalyzerWorker | BridgeTransport,
+  spec: Pick<
+    WhatIfMutationSpec,
+    "level" | "configKey" | "configValue" | "configVars" | "customMods" | "modEdits"
+  >,
+  options: WhatIfExecutionOptions = {},
+): Promise<WhatIfExecutionResult> {
+  return runWhatIf(workerOrTransport, spec, options);
+}
+
+export async function whatIfApply(
+  workerOrTransport: AnalyzerWorker | BridgeTransport,
+  rawSpec: Readonly<Record<string, unknown>> | WhatIfMutationSpec,
+  options: WhatIfExecutionOptions = {},
+): Promise<WhatIfExecutionResult> {
+  return runWhatIf(workerOrTransport, rawSpec, { ...options, apply: options.apply ?? true });
+}

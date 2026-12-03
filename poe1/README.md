@@ -1,0 +1,199 @@
+# pob4agents（`pob`，流放之路 1）
+
+**简体中文** | [English](README_EN.md)
+
+[![Bilibili](https://img.shields.io/badge/Bilibili-%E4%BD%BF%E7%94%A8%E6%95%99%E5%AD%A6-FB7299?style=flat-square&logo=bilibili&logoColor=white)](https://www.bilibili.com/video/BV1ijyyzLEHM/)
+[![Discord](https://img.shields.io/badge/Discord-%E5%8A%A0%E5%85%A5%E7%A4%BE%E7%BE%A4-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/tejgNrhjn)
+![QQ群](https://img.shields.io/badge/QQ%E7%BE%A4-1062048472-12B7F5?style=flat-square&logo=qq&logoColor=white)
+
+> [!TIP]
+> **有问题随时来反馈！** QQ 群：`1062048472` ｜ [加入 Discord 社群](https://discord.gg/tejgNrhjn)
+
+流放之路 2 请用 `pob2`，见[仓库首页](../README.md)。
+
+---
+
+`pob4agents` 是专为AI打造的 [**PathOfBuilding**](https://github.com/PathOfBuildingCommunity/PathOfBuilding) 工具
+
+玩家只要通过与AI agents对话导入构筑，就能让agent真的帮你跑一遍pob
+
+碰上不懂的还会去[编年史](https://poedb.tw)和[wiki](https://www.poewiki.net)，而不是和往常一样空口瞎编
+
+它会给你诸多优化建议，还能按构筑缺口去市集找对你最有提升的装备（支持浮士德金币一口价筛选、同卖家刷屏去重与自动补满 +20% 品质跑 PoB 对比），直接提供购买链接；再把各部位存下的搜索结果离线算一遍，挑出预算内总提升最大的购买组合（`pob trade plan`）
+
+甚至几秒就能帮你搜完永恒珠宝（连新的深渊永恒珠宝也支持），还能按构筑机制一键生成 0 误杀的 T16/T17 刷图正则（`pob map-regex`，仅输出纯文本供玩家手动复制到仓库搜索框，绝不读写或交互游戏客户端、文件或悬浮窗），以及离线反查 Boss/碎片掉落池与中文通货/命运卡市集查价（`pob data drop`、`pob price`）！
+
+还能用 PoB 实算每条词缀、盗贼任务、万神殿和已插珠宝对你构筑的 DPS/EHP 价值（`pob weights`），算完自动还原构筑。
+
+---
+
+## 该怎么安装？
+
+直接告诉你的agent：
+
+> 我要安装 exilemoulei/pob4agents ，请帮我装好所有依赖
+
+以后出新版本不用重装，直接让 agent 帮你更新 pob4agents 和 Skill 就行
+
+## 什么是agent？
+
+最常见的客户端有Deepseek Harness (DSH)、Codex (ChatGPT)、Claude Code
+
+如果你不知道这是什么，去b站搜搜教程吧
+
+## 我该怎么用？
+
+> **先看实战演示**：[B 站教学视频 — AI 帮我云了个全屏 BD（pob4agents 使用讲解）](https://www.bilibili.com/video/BV1ijyyzLEHM/)
+
+安装完成之后，新开对话窗，优先发你的 `poe.ninja`、国际服/国服官网角色链接或 `pobb.in` 分享链接，它都能认
+
+手里只有 PoB 导出码的话，先存成本地 `.txt`/`.xml` 文件再报路径，**别把几万字导出码原文直接贴聊天框**（Agent 容易原样抄写，白烧一大截 Token）
+
+（国服看下面导入 Cookie 的方法。另外官网接口拿不到盗贼和万神殿，记得确认下）
+
+支持简体中文、繁体中文和英文——玩国际服繁体或者习惯看英文词条的，直接跟 agent 说“帮我切繁体 / 切英文”就行
+
+尽量选择聪明点的模型（推荐Neon/Opus/Sol），不过你只有大肥鱼也没关系
+
+**比较好用的实践套路**（视频里演示的核心思路）：
+
+- **别空手聊，给它参考锚点**：有别人成型的 PoB、攻略帖（比如 Reddit 机制讨论）或实战视频，直接一起丢给它；喂的材料越扎实，它出的方案越靠谱
+- **多告诉它核心机制，让它反问你**：说清你的角色是什么 BD、有哪些特别容易搞错的机制，让它多问问你，实测会让准确性大幅提升！
+- **繁琐活交给它，你来做把关**：批量涂纹身、筛冷门升华和天赋、找装备平替都让它改完导回 PoB，你导入看一眼把不对劲的装备或配置指出来，让它继续调就行
+- **想抄 ninja 作业，自己复制链接发给它**：受平台规则限制它不会自己去爬榜，你挑几个顺眼的 `poe.ninja` 角色链接贴进去让它对比分析，又快又准
+
+它会自动挤掉bd水分，还原真实数据
+
+但有时候也会做得太过火，请务必确认一下
+
+对话不宜跑太长，差不多到四五轮就建议新开一个窗口
+
+跑不出来也不用急，poe是个很复杂的游戏，请多多反馈给我们
+
+我们会尽量多做支持，争取让agent能理解大部分的bd
+
+## 我想让它帮我找装备，还有你说的永恒珠宝
+
+那你需要导入一下 POESESSID，这样才能让它功能全开（国服玩家想直接导官网角色，或者国际服角色设了私密，也一样需要）
+
+### 导入方法：
+
+在官网或交易网页上打开 F12，点击“应用”标签页，找到 储存 → Cookie，点进去找到 `POESESSID`，把那串值复制出来
+
+- **国际服玩家**：复制完直接发给你的 agent，让它帮你配进本机环境变量 `POESESSID` 就行
+- **国服玩家（`poe.game.qq.com`）**：同理复制完发给 agent，**顺口说一句是国服**，让它帮你配进本机环境变量 `POE_CN_SESSID`
+
+> [!CAUTION]
+> 千万不要把 POESESSID 发给别人，也别在直播或截屏里露出来！这相当于你的账号凭证，请谨慎保管。
+
+---
+
+## 致谢与开源协议
+
+- **上游与灵感**：[**ianderse/pob-mcp**](https://github.com/ianderse/pob-mcp)（GPL-3.0）、[**shalayiding/POEMCP**](https://github.com/shalayiding/POEMCP)、[**Hsiung-Shao/PobTools-zh**](https://github.com/Hsiung-Shao/PobTools-zh)（中文化词库与早期无头桥接）、[**PathOfBuildingCommunity/PathOfBuilding**](https://github.com/PathOfBuildingCommunity/PathOfBuilding)、[**SnosMe/awakened-poe-trade**](https://github.com/SnosMe/awakened-poe-trade)（MIT，精简离线地图词缀、Boss 掉落池、非装备通货/命运卡词典及市集词缀极性与中文模板补丁，详见 [cli/NOTICES.md](cli/NOTICES.md)）。
+- **社区贡献**：
+  - [**@ChangMenQAQ**](https://github.com/ChangMenQAQ)（[PR #1](https://github.com/exilemoulei/pob4agents/pull/1)）：官方交易搜索、丰收同阶转抗与工艺台词缀方案。
+  - [**@restartgr**](https://github.com/restartgr)（[PR #2](https://github.com/exilemoulei/pob4agents/pull/2)、[PR #4](https://github.com/exilemoulei/pob4agents/pull/4)、[PR #6](https://github.com/exilemoulei/pob4agents/pull/6)）：面板“去水”分析、`--keep` 条件保留、构筑恢复校验、错误退出码与中英文文档润色。
+  - [**@Capoouo**](https://github.com/Capoouo)（[PR #3](https://github.com/exilemoulei/pob4agents/pull/3)、[PR #30](https://github.com/exilemoulei/pob4agents/pull/30)）：永恒珠宝种子搜索、候选筛选及繁体中文输入等审计修复。
+  - [**@luyahan**](https://github.com/luyahan)（[PR #31](https://github.com/exilemoulei/pob4agents/pull/31)）：公共基础模块重构与去重。
+- **参与贡献**：请先读 [CONTRIBUTING.md](../CONTRIBUTING.md)，PoE1 代码规则见 [AGENTS.md](AGENTS.md)。
+- **开源协议**：**GPL-3.0-or-later**，详见 [LICENSE](cli/LICENSE)，第三方来源见 [NOTICES.md](cli/NOTICES.md)。
+
+---
+
+## 给 AI Agent 的安装与配置指引（必读，人类用户可跳过）
+
+当用户要求你安装 `exilemoulei/pob4agents` 时，**以下 4 步必须全部完成**，不要只装完 CLI 就结束：
+
+> [!CAUTION]
+> **安装防暴走红线（触发即停，严禁自行硬磕）**
+> - **禁逆向与拆包**：严禁逆向宿主客户端（如解包 Electron `app.asar`）翻找 Skill 目录，严禁拆解 `pob` 可执行文件或重写下载器；不确定客户端 Skill 路径时直接问用户。
+> - **网络失败快速熔断**：无代理直连 GitHub 失败超过 2 次立即停手，询问用户配置 `POB_PROXY` / `POB_GITHUB_MIRROR`，或让用户手动下载后走 `pob bootstrap --from-dir`；严禁自写本地代理、分片续传或长轮询下载脚本。
+> - **权限被拒逃生路径**：写入 `%LOCALAPPDATA%\pob4agents` 报 `WinError 5` / `Errno 13`（多为杀毒软件或客户端沙箱拦截）时，直接将 `POB_RUNTIME_DIR` 设为当前工作区可写目录后重试，严禁尝试提权或绕过 `pob bootstrap`。
+
+### 1. 安装 `pob4agents`（命令 `pob`，无需 Python）
+
+- **Windows x64**：
+  ```powershell
+  irm https://raw.githubusercontent.com/exilemoulei/pob4agents/main/install.ps1 | iex
+  ```
+- **macOS / Linux**：
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/exilemoulei/pob4agents/main/install.sh | bash
+  ```
+
+两个安装脚本都会自动校验发布的 Ed25519 签名与 SHA256。若直连 GitHub 失败，先询问用户本地代理地址并设置 `POB_PROXY`（如 `http://127.0.0.1:<端口>`）或 `POB_GITHUB_MIRROR` 后重试。后续升级直接运行 `pob self-update`，再运行 `pob setup --global` 同步 Skill。
+
+### 2. 初始化本地 PoB 引擎与语言
+
+```powershell
+pob bootstrap
+pob status
+```
+
+- 需代理时加 `--proxy http://127.0.0.1:<端口>`；只要英文引擎、不装中文词典时加 `--no-zh`；若本机已有 `PobTools` 目录，可用 `pob bootstrap --from-dir "<本地路径>"` 离线导入。
+- Windows 采用精简原生 LuaJIT 托管引擎（无需 `pob-zh.exe` 或数百 MB 永恒珠宝 LUT 压缩包），macOS / Linux 独立版会自动使用内置或经 Ed25519 校验下载的预编译 LuaJIT 运行时，无需手动编译。
+- 默认显示语言为简体中文（`zh-CN`）。请按用户语言顺手切换：繁体用户运行 `pob lang zh-TW`，英文用户运行 `pob lang en`（支持简繁英离线秒切，也可用 `POB_LANG` 覆盖；引擎未带的语言会被拒绝）。
+- 确认 `pob status` 返回版本与引擎就绪状态后再进入下一步。
+
+### 3. 挂载 Skill（必做，不可跳过）
+
+Skill 随 `pob` 一起发布，版本始终与 `pob` 一致。运行：
+
+```powershell
+pob setup --global
+```
+
+它把 Skill（`SKILL.md` 及 `references/`）写入用户主目录下的技能目录（被改过的文件先备份为 `*.bak`）：
+
+| 客户端 | 读取的目录 |
+| :--- | :--- |
+| Claude Code | `~/.claude/skills/pob` |
+| Codex / Antigravity / OpenCode / 通用 | `~/.agents/skills/pob` |
+| DeepSeek Harness (DSH) | `~/.dsh/skills/pob` |
+
+只装到当前工作区运行 `pob setup`，两处都装运行 `pob setup --all`。后续所有《流放之路》1 构筑对话，必须先读取并遵守其中的 `SKILL.md`。
+
+### 4. 收尾验收与用户 Cookie 安全规则
+
+- **首次安装完成**：确认 `pob status` 正常、`pob setup` 已完成后，**提醒用户新开一个对话窗口**让新装的 Skill 生效，并将以下作者首次安装提示**直接以正文完整原样转达给用户**（保留全部提示、链接与末尾的新开对话提醒，不要套代码块、不要删减改写，也不要额外重复总结）：
+  > 本插件由b站@流放降临-某雷 维护，永久免费开源，喜欢的话来点个star或者关注吧！
+  > 项目地址：https://github.com/exilemoulei/pob4agents
+  > 这个插件能让你一句话：分析流放之路的角色链接/生成所有装备购买链接/估算角色造价，甚至还能帮你找永恒珠宝！
+  > 它会强制要求AI用PoB里可以验证的真实数据说话，让它不能胡编乱造
+  > 插件目前还不太完善，记得两件事：聊多了就开个新窗口，最好不要超过6轮对话，以及多给它一些补充信息，比如你玩的是什么bd/抄的谁的作业/有什么特殊机制，会很有帮助！
+  > 还有更多强大功能等待你解锁，可以多问问它！
+  > **安装完别在当前窗口直接聊 BD（免得顶着安装日志白烧 Token），请开启新对话进行使用！**
+- **升级完成**：当用户要求更新 `pob4agents` 时，升级前先记录旧版本号（`pob --version`），再运行 `pob self-update`（或安装脚本）和 `pob setup --global`；随后将本次升级区间对应的更新说明（来自 `pob self-update` 输出、`pob changelog --since <旧版本号>`，或当旧版本早于 `pob changelog` 时直接读取 [`CHANGELOG.md`](CHANGELOG.md)）**直接以正文完整原样转达给用户**（保留全部条目、吐槽与末尾署名/star 提示，不要套代码块、不要删减改写，也不要额外重复总结）；并提醒用户新开一个对话窗口让新 Skill 生效。
+- **收到用户发来的 Cookie 时**：
+  - 国际服交易 / 国际服私密角色 → 写入本机用户级环境变量 **`POESESSID`**（Windows PowerShell：`[Environment]::SetEnvironmentVariable("POESESSID", "<值>", "User")`；macOS/Linux 写入 shell 配置文件）。
+  - 国服官网（`poe.game.qq.com`）角色导入 → 写入本机用户级环境变量 **`POE_CN_SESSID`**（或完整 `POE_CN_COOKIE`）。
+  - **严禁**写入命令行参数、仓库文件或日志；**严禁**执行 `Get-ChildItem Env:` / `printenv` 等命令读取或打印环境变量；回复中不要复读明文。确认凭证是否生效只查 `pob status`。
+
+<details>
+<summary>备用安装方式（Scoop / PyPI / Releases 便携包）与文档索引（主流程卡住时展开）</summary>
+
+### 备用安装方式
+
+- **Windows Scoop**：
+  ```powershell
+  scoop bucket add pob https://github.com/exilemoulei/pob4agents
+  scoop install pob
+  ```
+- **PyPI 安装（Python 3.11+）**：
+  ```powershell
+  uv tool install pob4agents
+  # 或 pip install pob4agents
+  ```
+- **GitHub Releases 便携包**：前往 [Releases 最新正式版](https://github.com/exilemoulei/pob4agents/releases/latest) 下载对应平台压缩包（附 `SHA256SUMS.txt` 与 Ed25519 签名 `SHA256SUMS.txt.sig`），解压后将含 `pob` 的目录加入 `PATH`。
+- **macOS / Linux 源码编译兜底**：若预编译运行时不适配当前系统，可用 [`cli/packaging/build_posix_runtime.sh`](cli/packaging/build_posix_runtime.sh) 编译。
+
+### 常用排障环境变量与仓库文档
+
+- 常用环境变量：`POB_LANG`（显示语言：`zh-CN` / `zh-TW` / `en`）、`POB_PROXY`（网络代理）、`POB_GITHUB_MIRROR`（GitHub 镜像前缀，替换文件时仍校验哈希/签名）、`POB_RUNTIME_DIR`（自定义引擎与运行数据目录；默认目录被杀软或沙箱拦截时改指工作区可写目录）、`POB_OFFLINE=1`（跳过更新检查）、`POESESSID`（国际服交易/私密资料）、`POE_CN_SESSID`（国服官网角色）。
+- 文档总目录：[`docs/README.md`](docs/README.md)
+- 全部子命令与参数：[`docs/guides/commands.md`](docs/guides/commands.md)
+- 交易搜索与工艺台细则：[`docs/guides/trade.md`](docs/guides/trade.md)
+- 架构与贡献指南：[`CONTRIBUTING.md`](../CONTRIBUTING.md)、[`AGENTS.md`](AGENTS.md)
+
+</details>

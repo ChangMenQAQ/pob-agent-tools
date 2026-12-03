@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import { matchingBraceEnd } from "@pob4agents/core";
+export interface ParsedGemLuaEntry {
+  readonly gemId: string;
+  readonly name: string;
+  readonly grantedEffectId: string;
+  readonly secondaryGrantedEffectId?: string | undefined;
+  readonly isSupport: boolean;
+  readonly isLineage: boolean;
+  readonly gemType: string;
+  readonly naturalMaxLevel: number;
+  readonly tags?: readonly string[] | undefined;
+}
+
+export interface GemQualityStatEntry {
+  readonly stat: string;
+  readonly valuePerQuality: number;
+  readonly statSetIndices: readonly number[];
+  readonly isAltQuality: boolean;
+}
+
+export interface ParsedSkillQualityEntry {
+  readonly skillId: string;
+  readonly name: string;
+  readonly support: boolean;
+  readonly hidden: boolean;
+  readonly qualityStats: readonly GemQualityStatEntry[];
+  readonly description?: string | undefined;
+  readonly castTime?: number | undefined;
+  readonly spiritReservation?: number | undefined;
+  readonly manaCost?: number | undefined;
+  readonly levelRequirement?: number | undefined;
+  readonly skillTypes?: readonly string[] | undefined;
+  readonly statLines?: readonly string[] | undefined;
+}
+
+export interface GemQualityRuleRecord {
+  readonly gemId: string;
+  readonly gemName: string;
+  readonly grantedEffectId: string;
+  readonly isSupport: boolean;
+  readonly isLineage: boolean;
+  readonly stat: string;
+  readonly statLabel: string;
+  readonly valuePerQuality: number;
+  readonly perQualityStep: number | null;
+  readonly isIntegerBreakpoint: boolean;
+  readonly isAltQuality: boolean;
+}
+
+export interface GemQualityRulesFilterOptions {
+  readonly integerBreakpointsOnly?: boolean | undefined;
+  readonly includeAltQuality?: boolean | undefined;
+}
+
+function matchStringField(block: string, field: string): string | undefined {
+  const re = new RegExp(`(?:\\[\\s*"${field}"\\s*\\]|\\b${field}\\b)\\s*=\\s*"([^"]*)"`);
+  return re.exec(block)?.[1];
+}
+
+function matchNumberField(block: string, field: string): number | undefined {
+  const re = new RegExp(`(?:\\[\\s*"${field}"\\s*\\]|\\b${field}\\b)\\s*=\\s*(-?\\d+(?:\\.\\d+)?)`);
+  const raw = re.exec(block)?.[1];
+  if (raw === undefined) {
+    return undefined;
+  }
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : undefined;
+}
+
+function matchBoolField(block: string, field: string): boolean | undefined {
+  const re = new RegExp(`(?:\\[\\s*"${field}"\\s*\\]|\\b${field}\\b)\\s*=\\s*(true|false)\\b`);
+  const raw = re.exec(block)?.[1];
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  return undefined;
+}
+
+function extractBraceBlock(source: string, field: string): string | null {
+  const re = new RegExp(`\\b${field}\\s*=\\s*\\{`);
+  const m = re.exec(source);
+  if (m === null) {
+    return null;
+  }
+  const openIdx = m.index + m[0].length - 1;
+  const closeIdx = matchingBraceEnd(source, openIdx);
+  if (closeIdx <= openIdx) {
+    return null;
+  }
+  return source.slice(openIdx + 1, closeIdx);
+}
+
+function parseQualityEntriesFromBlock(
+  body: string | null,
+  isAltQuality: boolean,
+): GemQualityStatEntry[] {
+  if (body === null || body.trim().length === 0) {
+    return [];
+  }
+  const out: GemQualityStatEntry[] = [];
+  let pos = 0;
+  while (pos < body.length) {
+    const openIdx = body.indexOf("{", pos);
+    if (openIdx < 0) {
+      break;
+    }
+    const closeIdx = matchingBraceEnd(body, openIdx);
+    if (closeIdx <= openIdx) {
+      break;
+    }
+    const inner = body.slice(openIdx + 1, closeIdx);
+    const m = /^\s*"([^"]+)"\s*,\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*\{([^}]*)\})?/.exec(inner);
+    if (m?.[1] !== undefined && m[2] !== undefined) {
+      const valuePerQuality = Number(m[2]);
+      if (Number.isFinite(valuePerQuality) && Math.abs(valuePerQuality) > 1e-9) {
+        const statSetIndices: number[] = [];
+        if (m[3] !== undefined) {
+          for (const tok of m[3].split(",")) {
+            const n = Number.parseInt(tok.trim(), 10);
+            if (Number.isInteger(n)) {
+              statSetIndices.push(n);
+            }
+          }
+        }
+        out.push({
+          stat: m[1],
+          valuePerQuality,
+          statSetIndices,
+          isAltQuality,
+        });
+      }
+    }
+    pos = closeIdx + 1;
+  }
+  return out;
+}
+
+/**
+ * Pure parser for PoB2 `Data/Gems.lua` (anti-1.0: zero hardcoded gem lists).
+ */
+export function parseGemsLuaText(source: string): ParsedGemLuaEntry[] {
+  const out: ParsedGemLuaEntry[] = [];
+  const retIdx = source.indexOf("return");
+  const rootOpen = source.indexOf("{", Math.max(0, retIdx));
+  if (rootOpen < 0) {
+    return out;
+  }
+  const rootClose = matchingBraceEnd(source, rootOpen);
+  if (rootClose <= rootOpen) {
+    return out;
+  }
+  const rootBody = source.slice(rootOpen + 1, rootClose);
+  const entryRe = /\[\s*"([^"]+)"\s*\]\s*=\s*\{/g;
+  let pos = 0;
+
+  while (pos < rootBody.length) {
+    entryRe.lastIndex = pos;
+    const match = entryRe.exec(rootBody);
+    if (match === null || match[1] === undefined) {
+      break;
+    }
+    const gemId = match[1];
+    const openIdx = match.index + match[0].length - 1;
+    const closeIdx = matchingBraceEnd(rootBody, openIdx);
+    if (closeIdx <= openIdx) {
+      break;
+    }
+    const block = rootBody.slice(openIdx + 1, closeIdx);
+    const name = matchStringField(block, "name") ?? "";
+    const grantedEffectId = matchStringField(block, "grantedEffectId") ?? "";
+    if (name.length > 0 && grantedEffectId.length > 0) {
+      const secondaryGrantedEffectId = matchStringField(block, "secondaryGrantedEffectId");
+      const gemType = matchStringField(block, "gemType") ?? "";
+      const tagsBody = extractBraceBlock(block, "tags") ?? "";
+      const isSupport =
+        gemType.toLowerCase() === "support" ||
+        /\bsupport\s*=\s*true\b/.test(tagsBody) ||
+        /\bgrants_active_skill\s*=\s*false\b/.test(tagsBody);
+      const isLineage =
+        matchBoolField(block, "isLineage") === true || /\blineage\s*=\s*true\b/.test(tagsBody);
+      const naturalMaxLevel = matchNumberField(block, "naturalMaxLevel") ?? 20;
+      const tags: string[] = [];
+      const tagRe = /\b([a-zA-Z0-9_]+)\s*=\s*true\b/g;
+      let tm = tagRe.exec(tagsBody);
+      while (tm !== null) {
+        const rawTag = tm[1];
+        if (
+          rawTag !== undefined &&
+          rawTag !== "grants_active_skill" &&
+          rawTag !== "support" &&
+          rawTag !== "lineage"
+        ) {
+          tags.push(rawTag.replaceAll("_", " "));
+        }
+        tm = tagRe.exec(tagsBody);
+      }
+
+      out.push({
+        gemId,
+        name,
+        grantedEffectId,
+        ...(secondaryGrantedEffectId !== undefined ? { secondaryGrantedEffectId } : {}),
+        isSupport,
+        isLineage,
+        gemType,
+        naturalMaxLevel,
+        ...(tags.length > 0 ? { tags } : {}),
+      });
+    }
+    pos = closeIdx + 1;
+  }
+
+  return out;
+}
+
+/**
+ * Pure parser for PoB2 `Data/Skills/*.lua` extracting `qualityStats` & `altQualityStats`
+ * per skill entry without evaluating Lua.
+ */
+export function parseSkillQualityStatsLuaText(source: string): ParsedSkillQualityEntry[] {
+  const out: ParsedSkillQualityEntry[] = [];
+  const entryRe = /skills\s*\[\s*"([^"]+)"\s*\]\s*=\s*\{/g;
+  let pos = 0;
+
+  while (pos < source.length) {
+    entryRe.lastIndex = pos;
+    const match = entryRe.exec(source);
+    if (match === null || match[1] === undefined) {
+      break;
+    }
+    const skillId = match[1];
+    const openIdx = match.index + match[0].length - 1;
+    const closeIdx = matchingBraceEnd(source, openIdx);
+    if (closeIdx <= openIdx) {
+      break;
+    }
+    const block = source.slice(openIdx + 1, closeIdx);
+    const qEntries = parseQualityEntriesFromBlock(extractBraceBlock(block, "qualityStats"), false);
+    const altEntries = parseQualityEntriesFromBlock(
+      extractBraceBlock(block, "altQualityStats"),
+      true,
+    );
+    const combined = [...qEntries, ...altEntries];
+    const description = matchStringField(block, "description");
+    const castTime = matchNumberField(block, "castTime");
+    const levelsBody = extractBraceBlock(block, "levels") ?? "";
+    const spiritReservation = matchNumberField(levelsBody, "spiritReservationFlat");
+    const manaCost = matchNumberField(levelsBody, "Mana");
+    const levelRequirement = matchNumberField(levelsBody, "levelRequirement");
+    const skillTypesBody = extractBraceBlock(block, "skillTypes") ?? "";
+    const skillTypes: string[] = [];
+    const stRe = /\[SkillType\.([A-Za-z0-9_]+)\]\s*=\s*true/g;
+    let stm = stRe.exec(skillTypesBody);
+    while (stm !== null) {
+      if (stm[1] !== undefined) {
+        skillTypes.push(stm[1]);
+      }
+      stm = stRe.exec(skillTypesBody);
+    }
+    const statLines: string[] = [];
+    const csBody = extractBraceBlock(block, "constantStats");
+    if (csBody !== null) {
+      const csRe = /\{\s*"([^"]+)"\s*,\s*(-?\d+(?:\.\d+)?)\s*\}/g;
+      let csm = csRe.exec(csBody);
+      while (csm !== null && statLines.length < 10) {
+        if (csm[1] !== undefined && csm[2] !== undefined) {
+          statLines.push(`${csm[1].replaceAll("_", " ")}: ${csm[2]}`);
+        }
+        csm = csRe.exec(csBody);
+      }
+    }
+    if (
+      combined.length > 0 ||
+      description !== undefined ||
+      spiritReservation !== undefined ||
+      skillTypes.length > 0
+    ) {
+      out.push({
+        skillId,
+        name: matchStringField(block, "name") ?? skillId,
+        support: matchBoolField(block, "support") === true,
+        hidden: matchBoolField(block, "hidden") === true,
+        qualityStats: combined,
+        ...(description !== undefined && description.length > 0 ? { description } : {}),
+        ...(castTime !== undefined ? { castTime } : {}),
+        ...(spiritReservation !== undefined ? { spiritReservation } : {}),
+        ...(manaCost !== undefined ? { manaCost } : {}),
+        ...(levelRequirement !== undefined ? { levelRequirement } : {}),
+        ...(skillTypes.length > 0 ? { skillTypes } : {}),
+        ...(statLines.length > 0 ? { statLines } : {}),
+      });
+    }
+    pos = closeIdx + 1;
+  }
+
+  return out;
+}
+
+export function formatQualityStatLabel(stat: string, valuePerQuality: number): string {
+  const clean = stat
+    .replace(/^active_skill_/, "")
+    .replace(/^base_/, "")
+    .replaceAll("_", " ")
+    .trim();
+  const absVal = Math.abs(valuePerQuality);
+  const sign = valuePerQuality < 0 ? "-" : "+";
+  if (absVal > 1e-9 && absVal < 1 - 1e-9) {
+    const step = Math.round((1 / absVal) * 100) / 100;
+    return `${sign}1 ${clean} (per ${step}% Q)`;
+  }
+  return `${sign}${absVal} ${clean} per 1% Q`;
+}
+
+/**
+ * Join parsed `Data/Gems.lua` + `Data/Skills/*.lua` into structured `GemQualityRuleRecord[]`
+ * (~159+ integer quality breakpoint rules in PoE2 0.5.5; zero hardcoding for 1.0).
+ */
+export function buildGemQualityRulesFromLua(
+  gems: readonly ParsedGemLuaEntry[],
+  skills: readonly ParsedSkillQualityEntry[],
+  options: GemQualityRulesFilterOptions = {},
+): GemQualityRuleRecord[] {
+  const integerOnly = options.integerBreakpointsOnly === true;
+  const includeAlt = options.includeAltQuality === true;
+  const skillById = new Map<string, ParsedSkillQualityEntry>();
+  for (const sk of skills) {
+    skillById.set(sk.skillId, sk);
+  }
+
+  const out: GemQualityRuleRecord[] = [];
+  const seen = new Set<string>();
+
+  const pushRulesFor = (
+    gemId: string,
+    gemName: string,
+    grantedEffectId: string,
+    isSupport: boolean,
+    isLineage: boolean,
+    entries: readonly GemQualityStatEntry[],
+  ): void => {
+    for (const q of entries) {
+      if (q.isAltQuality && !includeAlt) {
+        continue;
+      }
+      const absVal = Math.abs(q.valuePerQuality);
+      const isIntegerBreakpoint = absVal > 1e-9 && absVal < 1 - 1e-9;
+      if (integerOnly && !isIntegerBreakpoint) {
+        continue;
+      }
+      const dedupeKey = `${gemName.toLowerCase()}|${q.stat}|${q.isAltQuality ? "alt" : "std"}`;
+      if (seen.has(dedupeKey)) {
+        continue;
+      }
+      seen.add(dedupeKey);
+      out.push({
+        gemId,
+        gemName,
+        grantedEffectId,
+        isSupport,
+        isLineage,
+        stat: q.stat,
+        statLabel: formatQualityStatLabel(q.stat, q.valuePerQuality),
+        valuePerQuality: q.valuePerQuality,
+        perQualityStep: absVal > 1e-9 ? Math.round((1 / absVal) * 100) / 100 : null,
+        isIntegerBreakpoint,
+        isAltQuality: q.isAltQuality,
+      });
+    }
+  };
+
+  if (gems.length > 0) {
+    for (const gem of gems) {
+      const primary = skillById.get(gem.grantedEffectId);
+      if (primary !== undefined) {
+        pushRulesFor(
+          gem.gemId,
+          gem.name,
+          gem.grantedEffectId,
+          gem.isSupport || primary.support,
+          gem.isLineage,
+          primary.qualityStats,
+        );
+      }
+      if (gem.secondaryGrantedEffectId !== undefined) {
+        const secondary = skillById.get(gem.secondaryGrantedEffectId);
+        if (secondary !== undefined) {
+          pushRulesFor(
+            gem.gemId,
+            gem.name,
+            gem.secondaryGrantedEffectId,
+            gem.isSupport || secondary.support,
+            gem.isLineage,
+            secondary.qualityStats,
+          );
+        }
+      }
+    }
+  } else {
+    for (const sk of skills) {
+      if (sk.hidden) {
+        continue;
+      }
+      pushRulesFor(sk.skillId, sk.name, sk.skillId, sk.support, false, sk.qualityStats);
+    }
+  }
+
+  out.sort(
+    (a, b) =>
+      a.gemName.localeCompare(b.gemName) ||
+      a.stat.localeCompare(b.stat) ||
+      Number(a.isAltQuality) - Number(b.isAltQuality),
+  );
+  return out;
+}

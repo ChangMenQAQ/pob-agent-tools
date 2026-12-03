@@ -1,0 +1,12 @@
+Item Class: Tablet
+Rarity: Unique
+Freedom of Faith
+Ritual Tablet
+--------
+Item Level: 82
+--------
+Adds Ritual Altars to a Map (implicit)
+10 uses remaining (implicit)
+--------
+Can Reroll Favours at Ritual Altars in your Maps twice as many times
+Favours at Ritual Altars in Area costs 10% increased Tribute

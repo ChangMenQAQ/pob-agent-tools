@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: GPL-3.0-only
+/**
+ * Omen parsing, GGG/CoE2 family lower-tier exemption, exact 3-choice unveil math,
+ * and target suggestion ranking. Pure isomorphic module (0 node:* imports).
+ */
+
+import { stripNumbersToPattern } from "../catalog/slug_compiler.js";
+import type { AffixSide, LeverEntry, ModEntry } from "../types.js";
+
+export const CRAFTED_LEVER_CATEGORIES: ReadonlySet<string> = new Set([
+  "essence",
+  "perfect_or_corrupted_essence",
+  "alloy",
+  "liquid_emotion",
+]);
+
+export interface ParsedOmens {
+  readonly sideConstraint: AffixSide | null;
+  readonly bossConstraint: string | null;
+  readonly hasWhittling: boolean;
+  readonly hasLight: boolean;
+  readonly hasEchoes: boolean;
+  readonly hasCatalyst: boolean;
+  readonly extraMods: boolean;
+}
+
+export function parseOmens(omenEntries: readonly LeverEntry[]): ParsedOmens {
+  let sideConstraint: AffixSide | null = null;
+  let bossConstraint: string | null = null;
+  let hasWhittling = false;
+  let hasLight = false;
+  let hasEchoes = false;
+  let hasCatalyst = false;
+  let extraMods = false;
+  for (const om of omenEntries) {
+    if (om.omenSideConstraint !== null) {
+      sideConstraint = om.omenSideConstraint;
+    }
+    if (om.omenBossConstraint !== null) {
+      bossConstraint = om.omenBossConstraint;
+    }
+    if (om.leverId === "omen_of_whittling") {
+      hasWhittling = true;
+    } else if (om.leverId === "omen_of_light") {
+      hasLight = true;
+    } else if (om.leverId === "omen_of_abyssal_echoes") {
+      hasEchoes = true;
+    } else if (om.leverId === "omen_of_catalysing_exaltation") {
+      hasCatalyst = true;
+    } else if (om.leverId === "omen_of_greater_exaltation") {
+      extraMods = true;
+    }
+  }
+  return {
+    sideConstraint,
+    bossConstraint,
+    hasWhittling,
+    hasLight,
+    hasEchoes,
+    hasCatalyst,
+    extraMods,
+  };
+}
+
+/**
+ * Official GGG / Craft of Exile 2 `Greater`/`Perfect` mod-family floor exemption:
+ * - Filter `mod.requiredLevel <= ilvl` first.
+ * - If a family/ladder's highest ilvl-eligible tier has `maxReq >= minModLevel`,
+ *   prune lower tiers with `requiredLevel < minModLevel`.
+ * - If `maxReq < minModLevel`, the family is EXEMPTED and retains `requiredLevel === maxReq`.
+ */
+export function filterPoolWithFamilyExemption(
+  candidates: readonly ModEntry[],
+  ilvl: number,
+  minModLevel: number,
+): ModEntry[] {
+  const ilvlOk = candidates.filter((m) => m.requiredLevel <= ilvl);
+  if (minModLevel <= 1 || ilvlOk.length === 0) {
+    return ilvlOk;
+  }
+  const maxReqByLadder = new Map<string, number>();
+  for (const m of ilvlOk) {
+    const key = `${m.sourcePool}\0${m.affixSide}\0${m.familyId}\0${stripNumbersToPattern(m.statText)}`;
+    const prev = maxReqByLadder.get(key);
+    if (prev === undefined || m.requiredLevel > prev) {
+      maxReqByLadder.set(key, m.requiredLevel);
+    }
+  }
+  const out: ModEntry[] = [];
+  for (const m of ilvlOk) {
+    const key = `${m.sourcePool}\0${m.affixSide}\0${m.familyId}\0${stripNumbersToPattern(m.statText)}`;
+    const maxReq = maxReqByLadder.get(key) ?? -1;
+    if (maxReq >= minModLevel) {
+      if (m.requiredLevel >= minModLevel) {
+        out.push(m);
+      }
+    } else if (m.requiredLevel === maxReq) {
+      out.push(m);
+    }
+  }
+  return out;
+}
+
+/** Exact probability that >=1 of 3 without-replacement weighted draws hits `targetModIds`. */
+export function exactThreeChoiceUnveilProb(
+  eligible: ReadonlyArray<readonly [ModEntry, number]>,
+  targetModIds: ReadonlySet<string>,
+): number {
+  let totalW = 0;
+  let hitW = 0;
+  let missCount = 0;
+  const missCounts = new Map<number, number>();
+  for (const [m, w] of eligible) {
+    if (w <= 0) {
+      continue;
+    }
+    totalW += w;
+    if (targetModIds.has(m.modId)) {
+      hitW += w;
+    } else {
+      missCount += 1;
+      missCounts.set(w, (missCounts.get(w) ?? 0) + 1);
+    }
+  }
+  if (totalW <= 0 || hitW <= 0) {
+    return 0.0;
+  }
+  if (missCount < 3) {
+    return 1.0;
+  }
+  const missSum = totalW - hitW;
+  const grouped = [...missCounts.entries()].sort((a, b) => a[0] - b[0]);
+
+  let pAllMiss = 0.0;
+  for (const [wi, ci] of grouped) {
+    const rem1 = totalW - wi;
+    if (rem1 <= 0) {
+      continue;
+    }
+    const p1 = wi / totalW;
+    let inner = 0.0;
+    for (const [wj, cj] of grouped) {
+      const cntJ = wj === wi ? cj - 1 : cj;
+      if (cntJ <= 0) {
+        continue;
+      }
+      const rem2 = rem1 - wj;
+      if (rem2 <= 0) {
+        continue;
+      }
+      const remMw = missSum - wi - wj;
+      if (remMw > 0) {
+        inner += cntJ * (wj / rem1) * (remMw / rem2);
+      }
+    }
+    pAllMiss += ci * p1 * inner;
+  }
+  return Math.max(0.0, Math.min(1.0, 1.0 - pAllMiss));
+}
+
+const FILLER_TOKENS: ReadonlySet<string> = new Set([
+  "to",
+  "of",
+  "the",
+  "on",
+  "in",
+  "with",
+  "and",
+  "per",
+  "all",
+  "for",
+  "your",
+]);
+const SECONDARY_QUALIFIERS: ReadonlySet<string> = new Set([
+  "regeneration",
+  "leech",
+  "leeched",
+  "flask",
+  "minion",
+  "minions",
+  "kill",
+  "recoup",
+  "recouped",
+  "totem",
+  "trap",
+]);
+const CLEAN_PAREN_RE = /[+-]?\([^)]*\)\s*%?\s*(?:to\s+)?/g;
+const CLEAN_LEADING_NUM_RE = /^[+-]?\d+(?:\.\d+)?%?\s*(?:to\s+)?/;
+const MULTI_SPACE_RE = /\s+/g;
+const TIER_PREFIX_RE = /^\s*t(\d+)\b\s*(.*)$/i;
+
+export function cleanModPhrase(statText: string, fallback: string): string {
+  const firstLn = (statText.split(/\r?\n/)[0] ?? fallback).trim();
+  const clean = firstLn
+    .replace(CLEAN_PAREN_RE, "")
+    .trim()
+    .replace(CLEAN_LEADING_NUM_RE, "")
+    .trim()
+    .replace(MULTI_SPACE_RE, " ");
+  return clean.length > 0 ? clean : fallback;
+}
+
+function stemToken(tok: string): string {
+  if (tok.length >= 6 && tok.endsWith("ing")) {
+    return tok.slice(0, -3);
+  }
+  if (tok.length >= 5 && (tok.endsWith("ed") || tok.endsWith("es"))) {
+    return tok.slice(0, -2);
+  }
+  if (tok.length >= 4 && tok.endsWith("s")) {
+    return tok.slice(0, -1);
+  }
+  return tok;
+}
+
+function diceSimilarity(a: string, b: string): number {
+  if (a === b) {
+    return 1.0;
+  }
+  if (a.length < 2 || b.length < 2) {
+    return 0.0;
+  }
+  const counts = new Map<string, number>();
+  for (let i = 0; i < a.length - 1; i += 1) {
+    const bg = a.slice(i, i + 2);
+    counts.set(bg, (counts.get(bg) ?? 0) + 1);
+  }
+  let shared = 0;
+  for (let i = 0; i < b.length - 1; i += 1) {
+    const bg = b.slice(i, i + 2);
+    const c = counts.get(bg) ?? 0;
+    if (c > 0) {
+      shared += 1;
+      counts.set(bg, c - 1);
+    }
+  }
+  return (2 * shared) / (a.length - 1 + (b.length - 1));
+}
+
+export function rankTargetSuggestions(
+  cands: readonly ModEntry[],
+  translatedQuery: string,
+  limit = 6,
+): string[] {
+  const rawQ = translatedQuery.trim();
+  const mTier = TIER_PREFIX_RE.exec(rawQ);
+  const reqTier = mTier !== null ? Number(mTier[1]) : null;
+  const coreQ =
+    ((mTier !== null ? mTier[2] : rawQ) ?? rawQ).trim().toLowerCase() || rawQ.toLowerCase();
+
+  const allQToks = coreQ.split(/[^a-z0-9]+/).filter((t) => t.length >= 2 && !/^\d+$/.test(t));
+  const contentQToks = allQToks.filter((t) => !FILLER_TOKENS.has(t));
+  const effQToks = contentQToks.length > 0 ? contentQToks : allQToks;
+  const qStems = effQToks.map(stemToken);
+
+  const reps = new Map<string, { scoreW: number; maxT: number; clean: string }>();
+  for (const m of cands) {
+    const clean = cleanModPhrase(m.statText, m.modType);
+    const keyLow = clean.toLowerCase();
+    const poolPrio = m.sourcePool === "normal" ? 2 : m.sourcePool === "desecrated" ? 1 : 0;
+    const scoreW = poolPrio * 100_000 + m.weight;
+    const prev = reps.get(keyLow);
+    if (prev === undefined) {
+      reps.set(keyLow, { scoreW, maxT: m.displayTier, clean });
+    } else {
+      reps.set(keyLow, {
+        scoreW: Math.max(prev.scoreW, scoreW),
+        maxT: Math.max(prev.maxT, m.displayTier),
+        clean: prev.scoreW >= scoreW ? prev.clean : clean,
+      });
+    }
+  }
+
+  const ranked: Array<readonly [number, number, string]> = [];
+  for (const [cleanLow, { scoreW, maxT, clean }] of reps.entries()) {
+    const effT = reqTier !== null ? Math.min(reqTier, Math.max(1, maxT)) : 1;
+    const label = `T${effT} ${clean}`;
+    const cToks = cleanLow.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
+    const cContentRaw = cToks.filter((t) => !FILLER_TOKENS.has(t));
+    const cContent = cContentRaw.length > 0 ? cContentRaw : cToks;
+    const cStems = new Set(cContent.map(stemToken));
+    const cWordSet = new Set(cContent);
+
+    let exactFrac = 0.0;
+    let stemFrac = 0.0;
+    let bestTokSim = 0.0;
+    if (effQToks.length > 0) {
+      let exactHits = 0;
+      let stemHits = 0;
+      let simSum = 0.0;
+      for (let i = 0; i < effQToks.length; i += 1) {
+        const qt = effQToks[i] ?? "";
+        const st = qStems[i] ?? "";
+        if (cWordSet.has(qt)) exactHits += 1;
+        if (
+          cStems.has(st) ||
+          [...cStems].some((ct) => ct.length >= 3 && (ct.startsWith(st) || st.startsWith(ct)))
+        ) {
+          stemHits += 1;
+        }
+        let maxSim = 0.0;
+        for (const ct of cContent) {
+          const s = diceSimilarity(qt, ct);
+          if (s > maxSim) maxSim = s;
+        }
+        simSum += maxSim;
+      }
+      exactFrac = exactHits / effQToks.length;
+      stemFrac = stemHits / effQToks.length;
+      bestTokSim = simSum / effQToks.length;
+    }
+
+    const subBonus = coreQ.length > 0 && cleanLow.includes(coreQ) ? 3.0 : 0.0;
+    const seqSim = coreQ.length > 0 ? diceSimilarity(coreQ, cleanLow) : 0.0;
+    let score = exactFrac * 6.0 + stemFrac * 3.5 + subBonus + seqSim * 4.0 + bestTokSim * 2.5;
+    if (exactFrac > 0 || stemFrac > 0 || bestTokSim >= 0.72) {
+      const extraWords = Math.max(0, cContent.length - effQToks.length);
+      score -= 0.45 * extraWords;
+      const unreqSec = cContent.filter(
+        (w) => SECONDARY_QUALIFIERS.has(w) && !effQToks.includes(w),
+      ).length;
+      score -= 0.8 * unreqSec;
+    }
+    ranked.push([score, scoreW, label]);
+  }
+  ranked.sort((a, b) => b[0] - a[0] || b[1] - a[1] || a[2].localeCompare(b[2]));
+  return ranked.slice(0, limit).map((x) => x[2]);
+}

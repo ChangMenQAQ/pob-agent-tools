@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import type { ResistancePolicy, StatSnapshot } from "../rebalance/types.js";
+
+export type PassiveNodeKind =
+  | "small"
+  | "notable"
+  | "keystone"
+  | "mastery"
+  | "jewel"
+  | "start"
+  | "ascendancy"
+  | "ascendancyStart";
+
+export type WeaponSetAllocMode = 0 | 1 | 2;
+
+export interface TreeNode {
+  readonly id: number;
+  readonly name: string;
+  readonly kind: PassiveNodeKind;
+  readonly isAscendancy: boolean;
+  readonly isClassStart: boolean;
+  readonly isAscendancyStart: boolean;
+  readonly isJewelSocket: boolean;
+  readonly groupId: number;
+  readonly stats: readonly string[];
+  readonly neighbors: readonly number[];
+  readonly disallowWeaponSet?: boolean | undefined;
+}
+
+export interface TreeGraph {
+  readonly nodes: ReadonlyMap<number, TreeNode>;
+  readonly classStartIds: ReadonlySet<number>;
+  readonly ascendancyStartIds: ReadonlySet<number>;
+  readonly goldRespecPrices: readonly number[];
+}
+
+export interface GoldRespecBreakdown {
+  readonly normalCount: number;
+  readonly ascendancyCount: number;
+  readonly skippedStartCount: number;
+  readonly unitGold: number;
+  readonly totalGold: number;
+}
+
+export interface WheelRankItem {
+  readonly wheelId: string;
+  readonly groupId: number;
+  readonly notableIds: readonly number[];
+  readonly notableNames: readonly string[];
+  readonly pathNodeIds: readonly number[];
+  readonly pointsNeeded: number;
+  readonly metricName: string;
+  readonly totalMetricGain: number;
+  readonly gainPerPoint: number;
+}
+
+export interface PruneCandidate {
+  readonly nodeId: number;
+  readonly name: string;
+  readonly kind: PassiveNodeKind;
+  readonly isAscendancy: boolean;
+  readonly removedClusterIds: readonly number[];
+  readonly pointsFreed: number;
+  readonly metricName: string;
+  readonly metricLoss: number;
+  readonly lossPerPoint: number;
+  readonly goldRespecCost: number;
+}
+
+export interface SteinerPathResult {
+  readonly ok: true;
+  readonly targetNodeIds: readonly number[];
+  readonly connectedTargets: readonly number[];
+  readonly unreachableTargets: readonly number[];
+  readonly addedNodeIds: readonly number[];
+  readonly totalPoints: number;
+  readonly algorithm: "exact_dreyfus_wagner" | "metric_closure_mst";
+}
+
+export interface WeaponSetCandidateNode {
+  readonly nodeId: number;
+  readonly preferredSet: 1 | 2;
+  readonly metricGain: number;
+  readonly metricName: string;
+  readonly roleTag?: string | undefined;
+}
+
+export interface WeaponSetPlanInput {
+  readonly graph: TreeGraph;
+  readonly sharedNodeIds: readonly number[];
+  readonly currentWs1NodeIds?: readonly number[] | undefined;
+  readonly currentWs2NodeIds?: readonly number[] | undefined;
+  readonly candidates: readonly WeaponSetCandidateNode[];
+  readonly characterLevel: number;
+  readonly maxWeaponSetPoints?: number | undefined;
+}
+
+export interface WeaponSetPlanResult {
+  readonly ok: true;
+  readonly maxWeaponSetPoints: number;
+  readonly sharedNodeIds: readonly number[];
+  readonly ws1NodeIds: readonly number[];
+  readonly ws2NodeIds: readonly number[];
+  readonly allocModes: Readonly<Record<number, WeaponSetAllocMode>>;
+  readonly ws1PointsUsed: number;
+  readonly ws2PointsUsed: number;
+  readonly ws1TotalGain: number;
+  readonly ws2TotalGain: number;
+  readonly ws1Connected: boolean;
+  readonly ws2Connected: boolean;
+  readonly respecGoldCost: number;
+  readonly rejectedNodeIds: readonly number[];
+  readonly warnings: readonly string[];
+}
+
+export interface WeaponSwapGapFinding {
+  readonly severity: "critical" | "warning";
+  readonly code:
+    | "SWAP_RESISTANCE_CAP_DROP"
+    | "SWAP_RESISTANCE_OVERCAP_DROP"
+    | "SWAP_CHAOS_RES_DROP"
+    | "SWAP_ATTRIBUTE_SHORTFALL"
+    | "SWAP_SPIRIT_OVER_RESERVED"
+    | "SWAP_EHP_DROP";
+  readonly message: string;
+}
+
+export interface WeaponSwapSurvivalAudit {
+  readonly ok: true;
+  readonly policy: ResistancePolicy;
+  readonly swapSafe: boolean;
+  readonly overcapTargetPct: number;
+  readonly chaosFloorPct: number;
+  readonly ehpDropPct: number;
+  readonly findings: readonly WeaponSwapGapFinding[];
+  readonly ws1Summary: {
+    readonly spiritUnreserved: number;
+    readonly totalEhp: number;
+  };
+  readonly ws2Summary: {
+    readonly spiritUnreserved: number;
+    readonly totalEhp: number;
+  };
+}
+
+export interface WeaponSwapAuditOptions {
+  readonly ws1: StatSnapshot;
+  readonly ws2: StatSnapshot;
+  readonly overcapTargetPct?: number | undefined;
+  readonly chaosFloorPct?: number | undefined;
+  readonly maxAcceptableEhpDropPct?: number | undefined;
+}

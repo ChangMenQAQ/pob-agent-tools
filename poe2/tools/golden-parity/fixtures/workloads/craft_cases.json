@@ -1,0 +1,277 @@
+{
+  "schemaVersion": "1.0.0",
+  "spec": "WORKLOAD_SPEC.md#s1-craft-mdp",
+  "weightsDataRelPath": "assets/data/modsview_weights.json.gz",
+  "solverConfig": {
+    "bfsStateCap": 4000,
+    "maxPolicyIters": 44,
+    "maxGaussSeidelSweeps": 30,
+    "gsTolA": 0.01,
+    "gsTolB": 1e-6,
+    "policyImproveTolRel": 0.0001,
+    "policyImproveTolCap": 1000000.0,
+    "infCost": 1000000000000.0,
+    "desecratedDefaultWeight": 2500,
+    "nSims": 5000,
+    "maxSteps": 800,
+    "prng": "xorshift64star",
+    "prngSeedHex": "0x9E3779B97F4A7C15"
+  },
+  "pricesEx": {
+    "Exalted Orb": 1.0,
+    "Greater Exalted Orb": 4.5,
+    "Perfect Exalted Orb": 38.0,
+    "Orb of Transmutation": 0.05,
+    "Greater Orb of Transmutation": 0.3,
+    "Perfect Orb of Transmutation": 2.5,
+    "Orb of Augmentation": 0.05,
+    "Greater Orb of Augmentation": 0.3,
+    "Perfect Orb of Augmentation": 2.5,
+    "Regal Orb": 0.2,
+    "Greater Regal Orb": 1.0,
+    "Perfect Regal Orb": 6.5,
+    "Chaos Orb": 12.0,
+    "Greater Chaos Orb": 30.0,
+    "Perfect Chaos Orb": 95.0,
+    "Orb of Annulment": 18.0,
+    "Fracturing Orb": 180.0,
+    "Omen of Sinistral Exaltation": 14.0,
+    "Omen of Dextral Exaltation": 14.0,
+    "Omen of Sinistral Coronation": 6.0,
+    "Omen of Dextral Coronation": 6.0,
+    "Omen of Sinistral Annulment": 40.0,
+    "Omen of Dextral Annulment": 40.0,
+    "Omen of Whittling": 140.0,
+    "Omen of Sinistral Crystallisation": 32.0,
+    "Omen of Dextral Crystallisation": 32.0,
+    "Omen of Sinistral Necromancy": 18.0,
+    "Omen of Dextral Necromancy": 18.0,
+    "Omen of Abyssal Echoes": 55.0,
+    "Preserved Jawbone": 4.0,
+    "Ancient Jawbone": 32.0,
+    "Preserved Collarbone": 5.0,
+    "Ancient Collarbone": 36.0,
+    "Essence of Hysteria": 80.0
+  },
+  "categoryFallbackPricesEx": {
+    "lesser_essence": 0.2,
+    "essence": 1.0,
+    "greater_essence": 3.5,
+    "perfect_essence": 42.0,
+    "alloy": 55.0
+  },
+  "cases": [
+    {
+      "caseId": "wand_3t",
+      "baseName": "Attuned Wand",
+      "slug": "Wands",
+      "ilvl": 82,
+      "maxPrefixes": 3,
+      "maxSuffixes": 3,
+      "boneFamily": "Jawbone",
+      "baseCostEx": 5.0,
+      "targets": [
+        {
+          "id": "spell_dmg",
+          "label": "T1-T3 Increased Spell Damage",
+          "side": "prefix",
+          "family": "WeaponCasterDamagePrefix",
+          "matchingModIds": [
+            "SpellDamageOnWeapon6",
+            "SpellDamageOnWeapon7",
+            "SpellDamageOnWeapon8_"
+          ]
+        },
+        {
+          "id": "spell_levels",
+          "label": "+3/+4 All Spell or +4/+5 Lightning Spell Skills",
+          "side": "suffix",
+          "family": "IncreaseSocketedGemLevel",
+          "matchingModIds": [
+            "GlobalSpellGemsLevelWeapon3",
+            "GlobalSpellGemsLevelWeapon4",
+            "GlobalLightningSpellGemsLevelWeapon4",
+            "GlobalLightningSpellGemsLevelWeapon5",
+            "EssenceSpellSkillLevel1H1"
+          ]
+        },
+        {
+          "id": "cast_speed",
+          "label": "T1-T3 Increased Cast Speed",
+          "side": "suffix",
+          "family": "IncreasedCastSpeed",
+          "matchingModIds": [
+            "IncreasedCastSpeed5",
+            "IncreasedCastSpeed6",
+            "IncreasedCastSpeed7"
+          ]
+        }
+      ],
+      "golden": {
+        "caseId": "wand_3t",
+        "slug": "Wands",
+        "ilvl": 82,
+        "targetsCount": 3,
+        "stateCount": 684,
+        "policyIters": 11,
+        "expectedEx": 626.0281,
+        "p50Ex": 443.15,
+        "p80Ex": 960.02,
+        "p95Ex": 1751.49,
+        "restartRate": 0.9862
+      }
+    },
+    {
+      "caseId": "wand_4t",
+      "baseName": "Attuned Wand",
+      "slug": "Wands",
+      "ilvl": 82,
+      "maxPrefixes": 3,
+      "maxSuffixes": 3,
+      "boneFamily": "Jawbone",
+      "baseCostEx": 5.0,
+      "targets": [
+        {
+          "id": "spell_dmg",
+          "label": "T1-T3 Increased Spell Damage",
+          "side": "prefix",
+          "family": "WeaponCasterDamagePrefix",
+          "matchingModIds": [
+            "SpellDamageOnWeapon6",
+            "SpellDamageOnWeapon7",
+            "SpellDamageOnWeapon8_"
+          ]
+        },
+        {
+          "id": "extra_lightning",
+          "label": "T1-T2 Gain Extra Lightning Damage",
+          "side": "prefix",
+          "family": "LightningDamage",
+          "matchingModIds": [
+            "SpellDamageGainedAsLightning5",
+            "SpellDamageGainedAsLightning6"
+          ]
+        },
+        {
+          "id": "spell_levels",
+          "label": "+3/+4 All Spell or +4/+5 Lightning Spell Skills",
+          "side": "suffix",
+          "family": "IncreaseSocketedGemLevel",
+          "matchingModIds": [
+            "GlobalSpellGemsLevelWeapon3",
+            "GlobalSpellGemsLevelWeapon4",
+            "GlobalLightningSpellGemsLevelWeapon4",
+            "GlobalLightningSpellGemsLevelWeapon5",
+            "EssenceSpellSkillLevel1H1"
+          ]
+        },
+        {
+          "id": "cast_speed",
+          "label": "T1-T3 Increased Cast Speed",
+          "side": "suffix",
+          "family": "IncreasedCastSpeed",
+          "matchingModIds": [
+            "IncreasedCastSpeed5",
+            "IncreasedCastSpeed6",
+            "IncreasedCastSpeed7"
+          ]
+        }
+      ],
+      "golden": {
+        "caseId": "wand_4t",
+        "slug": "Wands",
+        "ilvl": 82,
+        "targetsCount": 4,
+        "stateCount": 1168,
+        "policyIters": 13,
+        "expectedEx": 1500.9839,
+        "p50Ex": 1173.2,
+        "p80Ex": 2154.1,
+        "p95Ex": 3181.03,
+        "restartRate": 0.9892
+      }
+    },
+    {
+      "caseId": "ring_5t",
+      "baseName": "Amethyst Ring",
+      "slug": "Rings",
+      "ilvl": 82,
+      "maxPrefixes": 3,
+      "maxSuffixes": 3,
+      "boneFamily": "Collarbone",
+      "baseCostEx": 3.0,
+      "targets": [
+        {
+          "id": "max_life",
+          "label": "T1-T3 Maximum Life",
+          "side": "prefix",
+          "family": "IncreasedLife",
+          "matchingModIds": [
+            "IncreasedLife6",
+            "IncreasedLife7",
+            "IncreasedLife8"
+          ]
+        },
+        {
+          "id": "max_mana",
+          "label": "T1-T5 Maximum Mana",
+          "side": "prefix",
+          "family": "IncreasedMana",
+          "matchingModIds": [
+            "IncreasedMana8",
+            "IncreasedMana9",
+            "IncreasedMana10",
+            "IncreasedMana11",
+            "IncreasedMana12"
+          ]
+        },
+        {
+          "id": "fire_res",
+          "label": "T1-T3 Fire Resistance",
+          "side": "suffix",
+          "family": "FireResistance",
+          "matchingModIds": [
+            "FireResist6",
+            "FireResist7",
+            "FireResist8"
+          ]
+        },
+        {
+          "id": "cold_res",
+          "label": "T1-T3 Cold Resistance",
+          "side": "suffix",
+          "family": "ColdResistance",
+          "matchingModIds": [
+            "ColdResist6",
+            "ColdResist7",
+            "ColdResist8"
+          ]
+        },
+        {
+          "id": "chaos_res",
+          "label": "T1-T3 Chaos Resistance",
+          "side": "suffix",
+          "family": "ChaosResistance",
+          "matchingModIds": [
+            "ChaosResist4",
+            "ChaosResist5",
+            "ChaosResist6"
+          ]
+        }
+      ],
+      "golden": {
+        "caseId": "ring_5t",
+        "slug": "Rings",
+        "ilvl": 82,
+        "targetsCount": 5,
+        "stateCount": 1940,
+        "policyIters": 10,
+        "expectedEx": 1074.6077,
+        "p50Ex": 857.55,
+        "p80Ex": 1629.82,
+        "p95Ex": 2622.51,
+        "restartRate": 0.9814
+      }
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 <#
 .SYNOPSIS
     One-click installer and updater for pob4agents (standalone Windows x64 `pob.exe`).
@@ -84,7 +85,7 @@ function Download-File([string]$Url, [string]$OutFile, [string]$ProxyUrl) {
 }
 
 # Release signing keys: base64 raw Ed25519 public keys, the same list as RELEASE_PUBLIC_KEYS in
-# pob_cli/src/pob_cli/updater/signature.py (test_release_signature.py keeps them equal).
+# poe1/cli/src/pob_cli/updater/signature.py (test_release_signature.py keeps them equal).
 $ReleasePublicKeys = @("fvwea+k3NZ54EzRFCoMYgvZLy3XTkKGXxo2UPmsNZIM=")
 # Releases after v0.8.0 require SHA256SUMS.txt.sig; through a mirror every release needs a valid signature.
 $FirstSignedVersion = [version]"0.8.1"

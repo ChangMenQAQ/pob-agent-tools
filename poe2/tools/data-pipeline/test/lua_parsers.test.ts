@@ -1,0 +1,417 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
+import {
+  computeDisplayTiers,
+  isPoE1DormantCurrency,
+  parseBasesLua,
+  parseEssencesLua,
+  parseGemsLua,
+  parseModRunesLua,
+  parseQuestRewardsLua,
+  parseSpectresLua,
+  parseUniquesLua,
+} from "../src/lua/parsers.js";
+import { extractPob2LuaDataDir, runRegeneratePipeline } from "../src/regenerate.js";
+import { SchemaValidationError } from "../src/schemas.js";
+import { isRecord, isUnknownArray } from "../src/types.js";
+
+const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
+const TOOL_ROOT = path.resolve(TEST_DIR, "..");
+const BASE_FIXTURES_DIR = TOOL_ROOT.endsWith(`${path.sep}dist`)
+  ? path.resolve(TOOL_ROOT, "../fixtures/trade2_meta")
+  : path.resolve(TOOL_ROOT, "fixtures/trade2_meta");
+
+const SAMPLE_BASES_LUA = `
+-- PoB2 Bases sample
+local itemBases = ...
+itemBases["Warmonger Bow"] = {
+  type = "Bow",
+  socketLimit = 2,
+  tags = { bow = true, two_hand_weapon = true, weapon = true },
+  implicit = "Bow Attacks fire an additional Arrow",
+  req = { level = 78, dex = 185 },
+}
+itemBases["Abyssal Cuirass"] = {
+  type = "Body Armour",
+  subType = "Armour",
+  socketLimit = 2,
+  tags = { body_armour = true, str_armour = true },
+  req = { level = 75, str = 170 },
+}
+`;
+
+const SAMPLE_UNIQUES_LUA = `
+return {
+[[
+Rarity: UNIQUE
+Astramentis
+Stellar Amulet
+League: Standard
+Variant: Pre 0.5.5
+Variant: Current
+Implicits: 1
++7 to all Attributes
++100 to all Attributes
+]],
+[[
+Rarity: UNIQUE
+Ingenuity
+Utility Belt
+Source: Drops from The King in the Mists
+Implicits: 1
+20% of Flask Recovery applied Instantly
+(40-80)% increased bonuses gained from Equipped Rings
+]]
+}
+`;
+
+const SAMPLE_GEMS_LUA = `
+return {
+  ["Metadata/Items/Gems/SkillGemIceNova"] = {
+    name = "Ice Nova",
+    gameId = "Metadata/Items/Gems/SkillGemIceNova",
+    variantId = "IceNovaPlayer",
+    grantedEffectId = "IceNovaPlayer",
+    tags = { spell = true, cold = true, area = true },
+    naturalMaxLevel = 20,
+    reqInt = 100,
+  },
+  ["Metadata/Items/Gems/SupportGemClarity"] = {
+    name = "Clarity I",
+    gameId = "Metadata/Items/Gems/SupportGemClarity",
+    variantId = "SupportClarityPlayer",
+    grantedEffectId = "SupportClarityPlayer",
+    tags = { support = true, persistent = true },
+    gemFamily = "Clarity",
+    isLineage = false,
+    spiritCost = 10,
+    naturalMaxLevel = 20,
+    reqInt = 50,
+  },
+  ["Metadata/Items/Gems/SupportGemLineageArcane"] = {
+    name = "Atalui's Bloodletting",
+    gameId = "Metadata/Items/Gems/SupportGemLineageArcane",
+    variantId = "SupportAtaluiPlayer",
+    grantedEffectId = "SupportAtaluiPlayer",
+    tags = { support = true, lineage = true },
+    isLineage = true,
+    naturalMaxLevel = 20,
+    reqStr = 40,
+  },
+}
+`;
+
+const SAMPLE_ESSENCES_LUA = `
+return {
+  ["Metadata/Items/Currency/EssenceBodyLesser"] = {
+    name = "Lesser Essence of the Body",
+    tier = 1,
+    type = "Life",
+    mods = { BodyArmour = "IncreasedLife4", Boots = "IncreasedLife3" },
+  },
+  ["Metadata/Items/Currency/EssenceBodyNormal"] = {
+    name = "Essence of the Body",
+    tier = 2,
+    type = "Life",
+    mods = { BodyArmour = "IncreasedLife6", Boots = "IncreasedLife5" },
+  },
+  ["Metadata/Items/Currency/EssenceBodyGreater"] = {
+    name = "Greater Essence of the Body",
+    tier = 3,
+    type = "Life",
+    mods = { BodyArmour = "IncreasedLife8", Boots = "IncreasedLife7" },
+  },
+  ["Metadata/Items/Currency/EssenceHorrorLegacy"] = {
+    name = "Essence of Horror",
+    tier = 4,
+    type = "Special",
+    mods = { Helmet = "LegacyHorrorMod" },
+  },
+  ["Metadata/Items/Currency/RemnantOfCorruption"] = {
+    name = "Remnant of Corruption",
+    tier = 4,
+    type = "Special",
+    mods = {},
+  },
+}
+`;
+
+const SAMPLE_RUNES_LUA = `
+return {
+  ["Iron Rune"] = {
+    reqLevel = 1,
+    weapon = { "20% increased Physical Damage" },
+    armour = { "20% increased Armour, Evasion and Energy Shield" },
+  },
+  ["Hayoxi's Soul Core of Heatproofing"] = {
+    kind = "SoulCore",
+    reqLevel = 50,
+    isSocketBound = true,
+    slots = {
+      armour = { "+15% to Fire Resistance", "+2% to Maximum Fire Resistance" },
+    },
+  },
+}
+`;
+
+const SAMPLE_QUEST_REWARDS_LUA = `
+return {
+  {
+    act = 1,
+    area = "Clearfell",
+    quest = "Beira of the Rotten Pack",
+    reward = "+10% to Cold Resistance",
+    stat = "ColdResist",
+    amount = 10,
+    permanent = true,
+  },
+  {
+    Act = 5,
+    Type = "Spirit",
+    Area = "The Sunken Spire",
+    Quest = "Lord of the Deep",
+    Reward = "+30 to Maximum Spirit",
+    Stat = "Spirit",
+    Amount = 30,
+    Permanent = true,
+  },
+  ["Act 6"] = {
+    ["Passive"] = {
+      ["Citadel of the Sun"] = {
+        Quest = "Fall of the Usurper",
+        Reward = "+2 Passive Skill Points",
+        Stat = "PassivePoints",
+        Amount = 2,
+        Permanent = true,
+      },
+    },
+    ["Resistance"] = {
+      ["Shattered Bastion"] = {
+        Quest = "Ashen Ward",
+        Reward = "+10% to All Elemental Resistances",
+        Stat = "ElementalResist",
+        Amount = 10,
+        Permanent = true,
+      },
+    },
+  },
+}
+`;
+
+const SAMPLE_SPECTRES_LUA = `
+local minions = ...
+minions["Metadata/Monsters/Beast/QuadrillaAlpha"] = {
+  name = "Quadrilla Alpha",
+  life = 3.6,
+  damage = 1.45,
+  damageSpread = 0.2,
+  attackTime = 1.15,
+  spiritCost = 55,
+  monsterCategory = "Beast",
+  tameable = true,
+  bindable = true,
+  areas = { "Jungle Ruins", "Infested Barrens" },
+  skillList = { "MeleeAtAnimationSpeed", "QuadrillaSlam" },
+}
+minions["Metadata/Monsters/Vaal/VaalGuard"] = {
+  name = "Vaal Guard",
+  life = 2.8,
+  damage = 1.3,
+  damageSpread = 0.2,
+  attackTime = 1.0,
+  spectreReservation = 50,
+  spawnAreas = { "Utzaal", "Aggorat" },
+  skillList = { "VaalGuardOilGrenade" },
+}
+`;
+
+describe("PoB2 Data/*.lua Zod-validated parsers (#11)", () => {
+  it("parses Bases.lua with baseSlug derivation and fails closed on invalid entries", () => {
+    const bases = parseBasesLua(SAMPLE_BASES_LUA);
+    assert.equal(bases.length, 2);
+
+    const cuirass = bases.find((b) => b.name === "Abyssal Cuirass");
+    assert.ok(cuirass !== undefined);
+    assert.equal(cuirass.baseSlug, "Body_Armours_str");
+    assert.equal(cuirass.req?.level, 75);
+    assert.equal(cuirass.req?.str, 170);
+
+    const bow = bases.find((b) => b.name === "Warmonger Bow");
+    assert.ok(bow !== undefined);
+    assert.equal(bow.baseSlug, "Bows");
+    assert.equal(bow.implicit, "Bow Attacks fire an additional Arrow");
+
+    assert.throws(
+      () => parseBasesLua(`itemBases["Broken Base"] = { tags = { bow = true } }`),
+      SchemaValidationError,
+    );
+  });
+
+  it("parses Uniques.lua multi-variant blocks and Gems.lua Lineage/Spirit metadata", () => {
+    const uniques = parseUniquesLua(SAMPLE_UNIQUES_LUA, "Amulets");
+    assert.equal(uniques.length, 2);
+    const astra = uniques.find((u) => u.name === "Astramentis");
+    assert.ok(astra !== undefined);
+    assert.equal(astra.baseType, "Stellar Amulet");
+    assert.equal(astra.variantCount, 2);
+    assert.ok(astra.mods.includes("+100 to all Attributes"));
+
+    const gems = parseGemsLua(SAMPLE_GEMS_LUA);
+    assert.equal(gems.length, 3);
+    const clarity = gems.find((g) => g.name === "Clarity I");
+    assert.ok(clarity !== undefined);
+    assert.equal(clarity.isSupport, true);
+    assert.equal(clarity.gemFamily, "Clarity");
+    assert.equal(clarity.spiritCost, 10);
+
+    const lineage = gems.find((g) => g.isLineage);
+    assert.ok(lineage !== undefined);
+    assert.equal(lineage.name, "Atalui's Bloodletting");
+  });
+
+  it("enforces PoE1 dormant currency blacklist and reverse display_tier ordering on Essences.lua", () => {
+    assert.equal(isPoE1DormantCurrency("Orb of Scouring"), true);
+    assert.equal(isPoE1DormantCurrency("Orb of Alteration"), true);
+    assert.equal(isPoE1DormantCurrency("Homogenising Omen"), true);
+    assert.equal(isPoE1DormantCurrency("Recombinator"), true);
+    assert.equal(isPoE1DormantCurrency("Tainted Chromatic Orb"), true);
+    assert.equal(isPoE1DormantCurrency("Greater Essence of the Body"), false);
+
+    const { essences, skippedDormant } = parseEssencesLua(SAMPLE_ESSENCES_LUA);
+    assert.deepEqual(skippedDormant, ["Essence of Horror", "Remnant of Corruption"]);
+    assert.equal(essences.length, 3);
+
+    // Reverse display_tier: Greater (rawTier 3) -> displayTier 1 (T1), Lesser (rawTier 1) -> displayTier 3
+    assert.equal(essences[0]?.name, "Greater Essence of the Body");
+    assert.equal(essences[0]?.displayTier, 1);
+    assert.equal(essences[1]?.name, "Essence of the Body");
+    assert.equal(essences[1]?.displayTier, 2);
+    assert.equal(essences[2]?.name, "Lesser Essence of the Body");
+    assert.equal(essences[2]?.displayTier, 3);
+
+    const ranked = computeDisplayTiers(
+      [
+        { mod: "Phys1", raw: 1 },
+        { mod: "Phys8", raw: 8 },
+        { mod: "Phys4", raw: 4 },
+      ],
+      (x) => x.raw,
+    );
+    assert.equal(ranked[0]?.item.mod, "Phys8");
+    assert.equal(ranked[0]?.displayTier, 1);
+    assert.equal(ranked[2]?.item.mod, "Phys1");
+    assert.equal(ranked[2]?.displayTier, 3);
+  });
+
+  it("parses ModRunes.lua, 1.0 Acts 5-6 QuestRewards.lua, and #20 Spectres.lua", () => {
+    const runes = parseModRunesLua(SAMPLE_RUNES_LUA);
+    assert.equal(runes.length, 2);
+    const core = runes.find((r) => r.kind === "SoulCore");
+    assert.ok(core !== undefined);
+    assert.equal(core.isSocketBound, true);
+    assert.equal(core.reqLevel, 50);
+    assert.equal(core.slots.armour?.length, 2);
+
+    const quests = parseQuestRewardsLua(SAMPLE_QUEST_REWARDS_LUA);
+    assert.equal(quests.length, 4);
+    const act1 = quests.find((q) => q.act === 1);
+    const act5 = quests.find((q) => q.act === 5);
+    const act6Passive = quests.find((q) => q.act === 6 && q.rewardType === "Passive");
+    const act6Res = quests.find((q) => q.act === 6 && q.rewardType === "Resistance");
+    assert.equal(act1?.formatVersion, "legacy");
+    assert.equal(act5?.formatVersion, "act_type_area_1_0");
+    assert.equal(act5?.rewardType, "Spirit");
+    assert.equal(act5?.area, "The Sunken Spire");
+    assert.equal(act6Passive?.area, "Citadel of the Sun");
+    assert.equal(act6Passive?.amount, 2);
+    assert.equal(act6Res?.area, "Shattered Bastion");
+
+    assert.throws(
+      () =>
+        parseQuestRewardsLua(`return { { Act = 7, Type = "Spirit", Area = "Bad", Reward = "x" } }`),
+      SchemaValidationError,
+    );
+
+    const spectres = parseSpectresLua(SAMPLE_SPECTRES_LUA);
+    assert.equal(spectres.length, 2);
+    const beast = spectres.find((s) => s.name === "Quadrilla Alpha");
+    assert.ok(beast !== undefined);
+    assert.equal(beast.spiritCost, 55);
+    assert.equal(beast.tameable, true);
+    assert.deepEqual(beast.areas, ["Infested Barrens", "Jungle Ruins"]);
+
+    const vaal = spectres.find((s) => s.name === "Vaal Guard");
+    assert.ok(vaal !== undefined);
+    assert.equal(vaal.spiritCost, 50);
+    assert.equal(vaal.tameable, false);
+    assert.deepEqual(vaal.areas, ["Aggorat", "Utzaal"]);
+
+    assert.throws(
+      () => parseSpectresLua(`minions["Metadata/Monsters/Bad"] = { name = "NoCost" }`),
+      /missing numeric spiritCost/,
+    );
+  });
+
+  it("extracts a full PoB2 Data/ directory and emits gzipped pipeline bundle in tmpdir", () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-pipeline-lua-"));
+    try {
+      const luaDir = path.join(tmpRoot, "Data");
+      const outDir = path.join(tmpRoot, "out");
+      fs.mkdirSync(path.join(luaDir, "Bases"), { recursive: true });
+      fs.mkdirSync(path.join(luaDir, "Uniques"), { recursive: true });
+      fs.writeFileSync(path.join(luaDir, "Bases", "bow.lua"), SAMPLE_BASES_LUA, "utf8");
+      fs.writeFileSync(path.join(luaDir, "Uniques", "amulet.lua"), SAMPLE_UNIQUES_LUA, "utf8");
+      fs.writeFileSync(path.join(luaDir, "Gems.lua"), SAMPLE_GEMS_LUA, "utf8");
+      fs.writeFileSync(path.join(luaDir, "Essences.lua"), SAMPLE_ESSENCES_LUA, "utf8");
+      fs.writeFileSync(path.join(luaDir, "ModRunes.lua"), SAMPLE_RUNES_LUA, "utf8");
+      fs.writeFileSync(path.join(luaDir, "QuestRewards.lua"), SAMPLE_QUEST_REWARDS_LUA, "utf8");
+      fs.writeFileSync(path.join(luaDir, "Spectres.lua"), SAMPLE_SPECTRES_LUA, "utf8");
+
+      const extracted = extractPob2LuaDataDir(luaDir);
+      assert.equal(extracted.bases.length, 2);
+      assert.equal(extracted.uniques.length, 2);
+      assert.equal(extracted.gems.length, 3);
+      assert.equal(extracted.essences.length, 3);
+      assert.equal(extracted.skippedDormantCurrencies.length, 2);
+      assert.equal(extracted.runes.length, 2);
+      assert.equal(extracted.questRewards.length, 4);
+      assert.equal(extracted.spectres.length, 2);
+
+      const res = runRegeneratePipeline({
+        metaDir: BASE_FIXTURES_DIR,
+        luaDataDir: luaDir,
+        outDir,
+        poe2Patch: "1.0.0",
+        writeGz: true,
+      });
+      assert.equal(res.ok, true);
+      assert.ok(fs.existsSync(path.join(outDir, "schema_fingerprints.json")));
+      assert.ok(fs.existsSync(path.join(outDir, "tablet_relic_dict.json")));
+      assert.ok(fs.existsSync(path.join(outDir, "cross_realm_stats.json")));
+      assert.ok(fs.existsSync(path.join(outDir, "missing_translations.md")));
+
+      const gzPath = path.join(outDir, "poe2_pipeline_bundle.json.gz");
+      assert.ok(fs.existsSync(gzPath));
+      const unpacked: unknown = JSON.parse(gunzipSync(fs.readFileSync(gzPath)).toString("utf8"));
+      assert.ok(isRecord(unpacked));
+      assert.equal(unpacked.poe2Patch, "1.0.0");
+      assert.ok(isRecord(unpacked.tabletRelicDict));
+      assert.ok(
+        isUnknownArray(unpacked.tabletRelicDict.tabletBases) &&
+          unpacked.tabletRelicDict.tabletBases.length === 8,
+      );
+      assert.ok(isRecord(unpacked.luaData));
+      assert.ok(
+        isUnknownArray(unpacked.luaData.spectres) && unpacked.luaData.spectres.length === 2,
+      );
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});

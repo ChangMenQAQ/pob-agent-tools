@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Install or upgrade pob4agents (`pob`) on macOS or Linux.
 #   curl -fsSL https://raw.githubusercontent.com/exilemoulei/pob4agents/main/install.sh | bash
 # Verifies Ed25519 signature + SHA256SUMS.txt; falls back to wheel/sdist if standalone does not run.
@@ -10,7 +11,7 @@ set -euo pipefail
 
 REPO="exilemoulei/pob4agents"
 # Release signing keys: base64 raw Ed25519 public keys, the same list as RELEASE_PUBLIC_KEYS in
-# pob_cli/src/pob_cli/updater/signature.py (test_release_signature.py keeps them equal).
+# poe1/cli/src/pob_cli/updater/signature.py (test_release_signature.py keeps them equal).
 RELEASE_PUBLIC_KEYS=(fvwea+k3NZ54EzRFCoMYgvZLy3XTkKGXxo2UPmsNZIM=)
 # Releases after v0.8.0 ship SHA256SUMS.txt.sig; for them a missing or bad signature stops the install.
 FIRST_SIGNED_VERSION="0.8.1"
@@ -71,7 +72,7 @@ signature_required() { # version: false only for a well-formed X.Y.Z[-pre] older
 
 # --- Ed25519 (RFC 8032) ------------------------------------------------------------------------
 
-# Same algorithm as pob_cli/src/pob_cli/updater/signature.py, for machines without OpenSSL 3.
+# Same algorithm as poe1/cli/src/pob_cli/updater/signature.py, for machines without OpenSSL 3.
 PY_ED25519='
 import base64, hashlib, sys
 P = 2**255 - 19
@@ -393,7 +394,7 @@ main() {
 
   if [ -n "${POB_BRANCH:-}" ]; then
     say "Installing $REPO@$POB_BRANCH from source."
-    install_python_package "git+https://github.com/$REPO.git@$POB_BRANCH#subdirectory=pob_cli"
+    install_python_package "git+https://github.com/$REPO.git@$POB_BRANCH#subdirectory=poe1/cli"
     return
   fi
 
@@ -463,7 +464,8 @@ main() {
   fi
 
   # Only files the signed SHA256SUMS.txt lists are installed here; a git tag can be moved.
-  wheel="$(awk '$2 ~ /-py3-none-any\.whl$/ { sub(/^\*/, "", $2); print $2; exit }' "$tmp/SHA256SUMS.txt")"
+  # Anchored on this product's names (pob_cli before 0.9): a sums file never hands over another product's wheel.
+  wheel="$(awk '$2 ~ /^\*?(pob4agents|pob_cli)-[^-]+-py3-none-any\.whl$/ { sub(/^\*/, "", $2); print $2; exit }' "$tmp/SHA256SUMS.txt")"
   sdist=""
   for name in "pob4agents-$version.tar.gz" "pob_cli-$version.tar.gz"; do
     if [ -n "$(sum_of "$name")" ]; then sdist="$name"; break; fi

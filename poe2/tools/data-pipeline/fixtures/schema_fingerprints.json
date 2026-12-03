@@ -1,0 +1,360 @@
+{
+  "schemaVersion": "1.0.0",
+  "poe2Patch": "0.5.5",
+  "generatedAt": "2026-12-01T00:00:00Z",
+  "overallHash": "21dfd6c73701b738dae98b193c6a7e348f77ad980c44a4a4e37815719b80ab8f",
+  "tables": {
+    "cross_realm_stats": {
+      "tableName": "cross_realm_stats",
+      "keyField": "statId",
+      "rowCount": 880,
+      "minExpectedRows": 616,
+      "columnCount": 7,
+      "keyShapeHash": "41fc83873b865d47f4ccaeb2866972763f656ab9804d5c7e54e502f4adea0b33",
+      "contentHash": "1ced26d653e8f99f919ee2613e7249bc3340b1a114e346fe54a8be5cd9a7f6f6",
+      "requiredKeys": [
+        "cn",
+        "cnFallback",
+        "group",
+        "intl",
+        "statId",
+        "tw",
+        "twFallback"
+      ],
+      "columns": [
+        {
+          "field": "cn",
+          "types": [
+            "string"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "cnFallback",
+          "types": [
+            "boolean"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "group",
+          "types": [
+            "string"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "intl",
+          "types": [
+            "string"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "statId",
+          "types": [
+            "string"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "tw",
+          "types": [
+            "string"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "twFallback",
+          "types": [
+            "boolean"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        }
+      ]
+    },
+    "relic_bases": {
+      "tableName": "relic_bases",
+      "keyField": "canonicalEn",
+      "rowCount": 7,
+      "minExpectedRows": 7,
+      "columnCount": 8,
+      "keyShapeHash": "09f32e41637e8d9beb27c31b2c37c449e442f7702b2f6260fc068130f2b3767f",
+      "contentHash": "ca43e24268155276ef909193b641fd1ebfb8e8f80d5cbd957a3ff99053beeb27",
+      "requiredKeys": [
+        "aliases",
+        "canonicalEn",
+        "height",
+        "itemClassId",
+        "realmNames",
+        "sizeCategory",
+        "slug",
+        "width"
+      ],
+      "columns": [
+        {
+          "field": "aliases",
+          "types": [
+            "array"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "canonicalEn",
+          "types": [
+            "string"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "height",
+          "types": [
+            "number"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "itemClassId",
+          "types": [
+            "string"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "realmNames",
+          "types": [
+            "object"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "sizeCategory",
+          "types": [
+            "string"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "slug",
+          "types": [
+            "string"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "width",
+          "types": [
+            "number"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        }
+      ]
+    },
+    "tablet_bases": {
+      "tableName": "tablet_bases",
+      "keyField": "canonicalEn",
+      "rowCount": 8,
+      "minExpectedRows": 8,
+      "columnCount": 7,
+      "keyShapeHash": "99a85adfe0054a22f7d5c2f1d01bc7f2c6cb1431737134fa29bc2fdceec01f79",
+      "contentHash": "c5492b4c4e79acdd02b0d5d15169e7da8dd000f5769144b321cf222ae8fd9c9b",
+      "requiredKeys": [
+        "baseUsesMax",
+        "canonicalEn",
+        "implicitStatId",
+        "itemClassId",
+        "legacyAliases",
+        "realmNames",
+        "slug"
+      ],
+      "columns": [
+        {
+          "field": "baseUsesMax",
+          "types": [
+            "number"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "canonicalEn",
+          "types": [
+            "string"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "implicitStatId",
+          "types": [
+            "string"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "itemClassId",
+          "types": [
+            "string"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "legacyAliases",
+          "types": [
+            "array"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "realmNames",
+          "types": [
+            "object"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "slug",
+          "types": [
+            "string"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        }
+      ]
+    },
+    "tablet_uniques": {
+      "tableName": "tablet_uniques",
+      "keyField": "canonicalEn",
+      "rowCount": 10,
+      "minExpectedRows": 10,
+      "columnCount": 8,
+      "keyShapeHash": "957af191dfde3c1045f3a958a897c5c3f13480b596bcd4a2c9ee9615dddde004",
+      "contentHash": "d32259f0de3b0f087bb188d5d7dab9e3ecbf858f92bbae337fb6d01d46117240",
+      "requiredKeys": [
+        "canonicalBase",
+        "canonicalEn",
+        "isOneUseFullCharge",
+        "minUsesTradeFilter",
+        "realmNames",
+        "reverseBetterRoll",
+        "riskNote",
+        "usesMax"
+      ],
+      "columns": [
+        {
+          "field": "canonicalBase",
+          "types": [
+            "string"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "canonicalEn",
+          "types": [
+            "string"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "isOneUseFullCharge",
+          "types": [
+            "boolean"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "minUsesTradeFilter",
+          "types": [
+            "number"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "realmNames",
+          "types": [
+            "object"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "reverseBetterRoll",
+          "types": [
+            "boolean"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "riskNote",
+          "types": [
+            "string"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        },
+        {
+          "field": "usesMax",
+          "types": [
+            "number"
+          ],
+          "nullable": false,
+          "optional": false,
+          "presenceRatio": 1
+        }
+      ]
+    }
+  }
+}

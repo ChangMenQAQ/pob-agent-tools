@@ -1,0 +1,483 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import {
+  AppError,
+  EXIT_CODES,
+  echoArg,
+  GAME_ID,
+  isUnknownArray,
+  normalizePoe2EquipmentSlot,
+  readStringOr,
+} from "@pob4agents/core";
+import {
+  applyTradeFilters,
+  buildTrade2Shortlink,
+  extractWeightedBodyFromPobQuery,
+  lockSecurableQuery,
+  priceSingleItem,
+} from "@pob4agents/importers";
+import { TRADE2_LOCKED_STATUS, type Trade2QueryBody } from "@pob4agents/schema";
+import { inspectTablet, parseRealm } from "@pob4agents/solvers";
+import { loadTrade2MetaBundle, parseJsonOrFile } from "../../../assets/data_loader.js";
+import { callDaemon, readDaemonState } from "../../../daemon/index.js";
+import { parseFloatFlag, parseIntFlag, parseSubFlags, resolveTargetSlot } from "../../args.js";
+import { resolveCliInput } from "../../clipboard.js";
+import { emitCommandOutput } from "../../output.js";
+import type { CliCommandContext, CliCommandRegistry } from "../../types.js";
+import { looksLikeTabletItemText } from "../craft/item.js";
+import {
+  buildBasicSecurableQuery,
+  collectRedactedTradeWarnings,
+  createCliTrade2Session,
+  parseItemTextToSecurableQuery,
+  parseTrade2CurrencyFlag,
+  parseTrade2RealmFlag,
+  resolveCliCxPriceBook,
+  resolveDefaultLeagueForRealm,
+} from "./helpers.js";
+import { handleTradeRecommend } from "./recommend.js";
+import { handleTradeAppraise, handleTradeShoppingList } from "./shopping.js";
+
+async function handleTradeLink(ctx: CliCommandContext, args: readonly string[]): Promise<number> {
+  const parsed = parseSubFlags(
+    args,
+    {
+      booleans: ["--no-check"],
+      strings: [
+        "--slot",
+        "--realm",
+        "--league",
+        "--stat",
+        "--ehp-weight",
+        "--budget",
+        "--currency",
+        "--max-filters",
+        "--min-weight",
+        "--max-level",
+        "--type",
+        "--name",
+        "--query",
+        "--target",
+        "--meta-dir",
+      ],
+    },
+    "trade link",
+  );
+  const session = createCliTrade2Session(ctx);
+  const realm = parseTrade2RealmFlag(parsed.strings.get("--realm"));
+  const league = resolveDefaultLeagueForRealm(
+    ctx,
+    realm,
+    parsed.strings.get("--league"),
+    parsed.strings.get("--meta-dir"),
+  );
+  const currency = parseTrade2CurrencyFlag(parsed.strings.get("--currency"));
+  const budget = parseFloatFlag(parsed.strings.get("--budget"), "--budget", { min: 0.01 });
+  const maxFilters =
+    parseIntFlag(parsed.strings.get("--max-filters"), "--max-filters", {
+      min: 1,
+      max: 35,
+      fallback: 20,
+    }) ?? 20;
+  const minWeight = parseFloatFlag(parsed.strings.get("--min-weight"), "--min-weight", { min: 0 });
+  const ehpWeight =
+    parseFloatFlag(parsed.strings.get("--ehp-weight"), "--ehp-weight", {
+      min: 0,
+      fallback: 0.5,
+    }) ?? 0.5;
+  const maxLevel = parseIntFlag(parsed.strings.get("--max-level"), "--max-level", {
+    min: 1,
+    max: 100,
+  });
+
+  const rawSlot = parsed.strings.get("--slot");
+  const canonSlot =
+    rawSlot !== undefined && rawSlot.trim().length > 0
+      ? normalizePoe2EquipmentSlot(rawSlot, { command: "trade link" })
+      : undefined;
+  const queryRaw = parsed.strings.get("--query");
+  const typeRaw = parsed.strings.get("--type");
+  const nameRaw = parsed.strings.get("--name");
+
+  if (
+    canonSlot === undefined &&
+    queryRaw === undefined &&
+    typeRaw === undefined &&
+    nameRaw === undefined
+  ) {
+    throw new AppError(
+      "POE2-INVALID-ARGS",
+      "InvalidArgs",
+      "trade link requires --slot <SLOT>, --type <Base>, --name <Unique>, or --query <json|@file>.",
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+    );
+  }
+
+  let body: Trade2QueryBody;
+  let weights: readonly unknown[] = [];
+  let statName: string | undefined = parsed.strings.get("--stat");
+  let equippedItem: string | null = null;
+  const warnings: string[] = [];
+
+  if (queryRaw !== undefined) {
+    body = lockSecurableQuery(parseJsonOrFile(queryRaw, ctx.cwd));
+  } else if (
+    canonSlot !== undefined &&
+    typeRaw === undefined &&
+    nameRaw === undefined &&
+    readDaemonState(ctx.runtimeDir) !== null
+  ) {
+    try {
+      const target = resolveTargetSlot(parsed.strings.get("--target"), ctx.env);
+      const gen = await callDaemon(
+        "rpc",
+        {
+          target,
+          method: "trade_generate_query",
+          params: { slotName: canonSlot, league, stat: statName, ehpWeight },
+        },
+        {
+          runtimeDir: ctx.runtimeDir,
+          env: ctx.env,
+          platform: ctx.options.platform,
+          autoStart: false,
+          timeoutMs: 120_000,
+        },
+      );
+      const qJsonStr = readStringOr(gen, "queryJson");
+      if (qJsonStr.length > 0) {
+        const parsedQuery: unknown = JSON.parse(qJsonStr);
+        body = extractWeightedBodyFromPobQuery(parsedQuery, { maxFilters, minWeight });
+        weights = isUnknownArray(gen.filters) ? gen.filters.slice(0, maxFilters) : [];
+        statName = readStringOr(gen, "stat") || statName;
+        equippedItem = readStringOr(gen, "equippedItem") || null;
+      } else {
+        body = buildBasicSecurableQuery({ slot: canonSlot });
+        warnings.push(
+          "Daemon returned empty trade_generate_query; emitted category-locked L0 link.",
+        );
+      }
+    } catch {
+      body = buildBasicSecurableQuery({ slot: canonSlot });
+      warnings.push(
+        "Live daemon trade_generate_query unavailable; emitted offline L0 securable link.",
+      );
+    }
+  } else {
+    body = buildBasicSecurableQuery({ slot: canonSlot, type: typeRaw, name: nameRaw });
+  }
+
+  const filtered = applyTradeFilters(body, { budget, currency, maxLevel });
+  const link = buildTrade2Shortlink(realm, league, filtered);
+  const authTier = session.client.getAuthTier(realm);
+
+  const payload: Record<string, unknown> = {
+    ok: true,
+    game: GAME_ID,
+    tier: "L0",
+    realm,
+    league,
+    authTier,
+    statusOption: TRADE2_LOCKED_STATUS,
+    ...(canonSlot !== undefined ? { slot: canonSlot } : {}),
+    ...(statName !== undefined ? { stat: statName } : {}),
+    ehpWeight,
+    equippedItem,
+    minWeight: minWeight ?? null,
+    weights,
+    format: link.format,
+    url: link.url,
+    tradeUrl: link.url,
+    body: link.queryPayload,
+    queryPayload: link.queryPayload,
+    warnings,
+  };
+  const md = [
+    `### PoE2 Instant Buyout Trade2 Link (${realm} | ${league} | status=securable)`,
+    ...(canonSlot !== undefined ? [`- Slot: ${canonSlot} | authTier=\`${authTier}\``] : []),
+    `- URL: ${link.url}`,
+    ...warnings.map((w) => `- [warning] ${w}`),
+  ].join("\n");
+  return emitCommandOutput(ctx, payload, md);
+}
+
+async function handleTradeSearch(ctx: CliCommandContext, args: readonly string[]): Promise<number> {
+  const parsed = parseSubFlags(
+    args,
+    {
+      strings: [
+        "--query",
+        "--type",
+        "--name",
+        "--slot",
+        "--realm",
+        "--league",
+        "--budget",
+        "--currency",
+        "--max-level",
+        "--fetch",
+        "--meta-dir",
+      ],
+    },
+    "trade search",
+  );
+  const session = createCliTrade2Session(ctx);
+  const realm = parseTrade2RealmFlag(parsed.strings.get("--realm"));
+  const league = resolveDefaultLeagueForRealm(
+    ctx,
+    realm,
+    parsed.strings.get("--league"),
+    parsed.strings.get("--meta-dir"),
+  );
+  const currency = parseTrade2CurrencyFlag(parsed.strings.get("--currency"));
+  const budget = parseFloatFlag(parsed.strings.get("--budget"), "--budget", { min: 0.01 });
+  const maxLevel = parseIntFlag(parsed.strings.get("--max-level"), "--max-level", {
+    min: 1,
+    max: 100,
+  });
+  const fetchLimit =
+    parseIntFlag(parsed.strings.get("--fetch"), "--fetch", { min: 0, max: 50, fallback: 10 }) ?? 10;
+
+  const queryRaw = parsed.strings.get("--query");
+  const rawSlot = parsed.strings.get("--slot");
+  const canonSlot =
+    rawSlot !== undefined && rawSlot.trim().length > 0
+      ? normalizePoe2EquipmentSlot(rawSlot, { command: "trade search" })
+      : undefined;
+  const typeRaw = parsed.strings.get("--type");
+  const nameRaw = parsed.strings.get("--name");
+
+  if (
+    queryRaw === undefined &&
+    canonSlot === undefined &&
+    typeRaw === undefined &&
+    nameRaw === undefined
+  ) {
+    throw new AppError(
+      "POE2-INVALID-ARGS",
+      "InvalidArgs",
+      "trade search requires --query <json|@file>, --type <Base>, --name <Unique>, or --slot <SLOT>.",
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+    );
+  }
+
+  const baseQuery =
+    queryRaw !== undefined
+      ? lockSecurableQuery(parseJsonOrFile(queryRaw, ctx.cwd))
+      : buildBasicSecurableQuery({ slot: canonSlot, type: typeRaw, name: nameRaw });
+  const finalQuery = applyTradeFilters(baseQuery, { budget, currency, maxLevel });
+
+  const priceBook = await resolveCliCxPriceBook(ctx, league);
+  const res = await session.client.search({
+    realm,
+    league,
+    queryBody: finalQuery,
+    fetchLimit,
+    offline: session.offline,
+    priceBook,
+  });
+  const safeWarnings = collectRedactedTradeWarnings(session, res.warnings, {
+    authFallback: res.authFallback,
+    degradedReason: res.degradedReason,
+  });
+  const payload = {
+    ...res,
+    cxSource: priceBook.sourceSummary,
+    warnings: safeWarnings,
+  };
+  const md = [
+    `### PoE2 Trade2 Search (${res.tier} | realm=${res.realm} | league=${res.league} | authTier=${res.authTier})`,
+    `- Total: ${res.total ?? "N/A"} | Fetched: ${res.listings.length} (${res.distinctAccounts} distinct accounts) | Fallback=${res.authFallback}`,
+    `- URL: ${res.searchUrl ?? res.tradeUrl}`,
+    ...safeWarnings.map((w) => `- [warning] ${w}`),
+  ].join("\n");
+  return emitCommandOutput(ctx, payload, md);
+}
+
+async function handleTradePrice(ctx: CliCommandContext, args: readonly string[]): Promise<number> {
+  const parsed = parseSubFlags(
+    args,
+    {
+      positionals: 1,
+      booleans: ["--clipboard"],
+      strings: [
+        "--text",
+        "--file",
+        "--query",
+        "--type",
+        "--name",
+        "--realm",
+        "--league",
+        "--currency",
+        "--fetch",
+        "--meta-dir",
+      ],
+    },
+    "trade price",
+  );
+  const session = createCliTrade2Session(ctx);
+  const realm = parseTrade2RealmFlag(parsed.strings.get("--realm"));
+  const league = resolveDefaultLeagueForRealm(
+    ctx,
+    realm,
+    parsed.strings.get("--league"),
+    parsed.strings.get("--meta-dir"),
+  );
+  const currency = parseTrade2CurrencyFlag(parsed.strings.get("--currency"));
+  const fetchLimit =
+    parseIntFlag(parsed.strings.get("--fetch"), "--fetch", { min: 1, max: 10, fallback: 10 }) ?? 10;
+
+  const textOpt = parsed.strings.get("--text") ?? parsed.positionals[0];
+  const fileOpt = parsed.strings.get("--file");
+  const useClipboard = parsed.booleans.get("--clipboard") === true;
+  const queryRaw = parsed.strings.get("--query");
+  const typeRaw = parsed.strings.get("--type");
+  const nameRaw = parsed.strings.get("--name");
+
+  let queryBody: Trade2QueryBody;
+  if (queryRaw !== undefined) {
+    queryBody = lockSecurableQuery(parseJsonOrFile(queryRaw, ctx.cwd));
+  } else if (textOpt !== undefined || fileOpt !== undefined || useClipboard) {
+    const rawText = resolveCliInput({
+      inline: textOpt,
+      filePath: fileOpt,
+      useClipboard,
+      cwd: ctx.cwd,
+      io: ctx.io,
+      platform: ctx.options.platform,
+      clipboardRunner: ctx.options.clipboardRunner,
+    }).content;
+    if (looksLikeTabletItemText(rawText)) {
+      const rRes = parseRealm(realm);
+      const bundle = loadTrade2MetaBundle(rRes.ok ? rRes.value : "intl", {
+        metaDir: parsed.strings.get("--meta-dir") ?? ctx.options.metaDir,
+        cwd: ctx.cwd,
+        env: ctx.env,
+      });
+      const tab = inspectTablet({ text: rawText, targetMeta: bundle.targetMeta, realm });
+      queryBody = lockSecurableQuery(tab.queryPayload);
+    } else {
+      queryBody = parseItemTextToSecurableQuery(rawText);
+    }
+  } else if (typeRaw !== undefined || nameRaw !== undefined) {
+    queryBody = buildBasicSecurableQuery({ type: typeRaw, name: nameRaw });
+  } else {
+    throw new AppError(
+      "POE2-INVALID-ARGS",
+      "InvalidArgs",
+      "trade price requires --text, --file, --clipboard, --query, --type, or --name.",
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+    );
+  }
+
+  const priceBook = await resolveCliCxPriceBook(ctx, league);
+  const res = await priceSingleItem({
+    realm,
+    league,
+    queryBody,
+    currency,
+    fetchLimit,
+    offline: session.offline,
+    priceBook,
+    client: session.client,
+  });
+  const safeWarnings = collectRedactedTradeWarnings(session, [], {
+    authFallback: res.authFallback,
+    degradedReason: res.degradedReason,
+    note: res.note,
+  });
+  const payload = {
+    ok: true,
+    game: GAME_ID,
+    realm,
+    league,
+    statusOption: TRADE2_LOCKED_STATUS,
+    cxSource: priceBook.sourceSummary,
+    ...res,
+    ...(res.note !== undefined ? { note: session.authProvider.redact(res.note) } : {}),
+    warnings: safeWarnings,
+  };
+  const md = [
+    `### PoE2 Single-Item Securable Price (${res.tier} | realm=${realm} | authTier=${res.authTier ?? "none"})`,
+    `- Median: ${res.medianPrice ?? "N/A"} | Floor: ${res.minPrice ?? "N/A"} | Samples: ${res.sampleCount ?? 0}`,
+    `- URL: ${res.tradeUrl}`,
+    ...safeWarnings.map((w) => `- [warning] ${w}`),
+  ].join("\n");
+  return emitCommandOutput(ctx, payload, md);
+}
+
+async function handleTradeGroup(ctx: CliCommandContext): Promise<number> {
+  const sub = ctx.subArgs[0];
+  const rest = ctx.subArgs.slice(1);
+  switch (sub) {
+    case "link":
+      return handleTradeLink(ctx, rest);
+    case "shopping-list":
+      return handleTradeShoppingList(ctx, rest);
+    case "appraise":
+      return handleTradeAppraise(ctx, rest);
+    case "search":
+      return handleTradeSearch(ctx, rest);
+    case "price":
+      return handleTradePrice(ctx, rest);
+    case "recommend":
+      return handleTradeRecommend(ctx, rest);
+    default:
+      throw new AppError(
+        "POE2-INVALID-ARGS",
+        "InvalidArgs",
+        sub === undefined
+          ? "Missing trade subcommand. Expected one of: link, shopping-list, appraise, search, price, recommend."
+          : `Unknown trade subcommand '${echoArg(sub)}'. Expected one of: link, shopping-list, appraise, search, price, recommend.`,
+        { exitCode: EXIT_CODES.INVALID_ARGS },
+      );
+  }
+}
+
+export function registerTradeCommands(registry: CliCommandRegistry): void {
+  registry.register({
+    name: "trade",
+    summary:
+      "PoE2 Instant Buyout (securable-locked) Trade2 suite: link, shopping-list, appraise, search, price, recommend.",
+    usage: "<link|shopping-list|appraise|search|price|recommend> [options]",
+    subcommands: [
+      {
+        name: "link",
+        usage:
+          "--slot <S> [--realm intl|tw|cn] [--league <L>] [--budget <N>] [--currency exalted|chaos|divine]",
+        summary: "Generate Instant Buyout (securable) Trade2 weighted or slot shortlink.",
+      },
+      {
+        name: "shopping-list",
+        usage:
+          "[--realm intl|tw|cn] [--league <L>] [--currency exalted|chaos|divine] [--max-level N] [--build-file <json>]",
+        summary:
+          "Zero-quota L0 build shopping list with stripped runes/emotions (0 Search API calls).",
+      },
+      {
+        name: "appraise",
+        usage:
+          "[--realm intl|tw|cn] [--league <L>] [--currency exalted|chaos|divine] [--build-file <json>]",
+        summary: "Zero-quota L0 build cost appraisal (consumables + uniques + rare links).",
+      },
+      {
+        name: "search",
+        usage:
+          "(--query <json|@file> | --type <B> | --name <U> | --slot <S>) [--realm intl|tw|cn] [--fetch 10]",
+        summary: "Dual-mode Auth/Guest L1 securable Trade2 search with graceful L0 degradation.",
+      },
+      {
+        name: "price",
+        usage:
+          "(--text <T> | --file <F> | --clipboard | --query <json> | --type <B>) [--realm intl|tw|cn]",
+        summary: "Single-item L1 securable pricing (1 Search + 1 Fetch <= 10 listings).",
+      },
+      {
+        name: "recommend",
+        usage:
+          "--slot <S> [--realm intl|tw|cn] [--budget <N>] [--fetch 20] [--limit 5] [--target main]",
+        summary: "Recommend PoB2-evaluated Instant Buyout upgrades for an equipped slot.",
+      },
+    ],
+    handler: handleTradeGroup,
+  });
+}

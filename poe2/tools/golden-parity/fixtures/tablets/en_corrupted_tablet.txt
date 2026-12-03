@@ -1,0 +1,13 @@
+Item Class: Tablet
+Rarity: Magic
+Gilded Breach Tablet of Shrines
+--------
+Item Level: 80
+--------
+Adds an Otherworldy Breach to a Map (implicit)
+4 uses remaining (implicit)
+--------
+27% increased Gold found in Map (Gold Piles)
+Map has 75% increased chance to contain Shrines
+--------
+Corrupted

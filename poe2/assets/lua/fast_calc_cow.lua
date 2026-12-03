@@ -1,0 +1,539 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+-- PoE2 Lua CoW snapshot/restore kernel:
+--   * Node-level dual weapon-set allocMode (0 | 1 | 2) and spec.allocMode / spec.attributeIndex
+--   * Travel attribute node (+5 Str/Dex/Int) hashOverrides + spec.nodes[nid] restoration
+--   * Per-skill-group set1 / set2 / forcedBoth (#2498 weaponSetEnvs & weaponSetValidityCache)
+--     plus gem-level enableGlobal1 / enableGlobal2
+--   * PoE2 items, Flask 1..2, Charm 1..3, Weapon 1/2 & Swap, activeItemSet.useSecondWeaponSet
+local H = require("pob_host")
+local ok_sp, SP = pcall(require, "cow_spec_snapshot")
+if not ok_sp or type(SP) ~= "table" then
+	local src = (debug.getinfo(1, "S") or {}).source or ""
+	local dir = (_G.__POB_LUA_DIR or src:gsub("\\", "/"):match("^@?(.*)/[^/]+$") or "."):gsub("\\", "/")
+	SP = dofile(dir .. "/cow_spec_snapshot.lua")
+end
+local M = {}
+local t_insert, t_remove = table.insert, table.remove
+local shallow_copy, copy_array = SP.shallow_copy, SP.copy_array
+local replace_arr, replace_tbl, tables_eq = SP.replace_arr, SP.replace_tbl, SP.tables_eq
+
+local MAX_SNAPS = 16
+local snapshots, snap_order, next_seq = {}, {}, 0
+
+local function get_build()
+	return H.get_build({ rebuild = false })
+end
+
+local function prims_eq(a, b)
+	for k, v in pairs(a) do if type(v) ~= "table" and b[k] ~= v then return false end end
+	for k, v in pairs(b) do if type(v) ~= "table" and a[k] ~= v then return false end end
+	return true
+end
+
+local function copy_sg(sg)
+	local out, gl = shallow_copy(sg), {}
+	if type(sg.gemList) == "table" then
+		for i = 1, #sg.gemList do gl[i] = shallow_copy(sg.gemList[i]) end
+	end
+	out.gemList = gl
+	return out
+end
+
+local function clone_cmods(list)
+	if type(list) ~= "table" then return nil end
+	local out = {}
+	for i = 1, #list do
+		out[i] = { title = list[i].title, enabled = list[i].enabled, text = list[i].text }
+	end
+	return out
+end
+
+local function sync_slots(itab, snap)
+	local aset, j_chg = itab.activeItemSet, false
+	for sn, sl in pairs(itab.slots or {}) do
+		local w = snap.slotSel[sn]
+		if w ~= nil and sl.selItemId ~= w then
+			sl.selItemId = w
+			if sl.nodeId ~= nil then j_chg = true end
+		elseif w == nil then
+			sl.selItemId = 0
+		end
+		sl.active = snap.slotAct[sn]
+	end
+	if type(aset) == "table" then
+		for sn, ss in pairs(aset) do
+			if type(ss) == "table" and ss.selItemId ~= nil and snap.setSel[sn] == nil then aset[sn] = nil end
+		end
+		for sn, sel in pairs(snap.setSel) do
+			local ss = aset[sn]
+			if type(ss) ~= "table" then ss = {}; aset[sn] = ss end
+			ss.selItemId, ss.active = sel, snap.setAct[sn]
+		end
+	end
+	return j_chg
+end
+
+local function restore_items(b, snap)
+	local itab = b.itemsTab
+	if type(itab) ~= "table" then return false, false, false end
+	local aset = itab.activeItemSet or {}
+	local dirty, tbl_dirty, j_dirty = false, false, false
+
+	for id in pairs(itab.items) do
+		if snap.itemsRef[id] == nil then dirty, tbl_dirty = true, true; break end
+	end
+	if not tbl_dirty then
+		for id, orig in pairs(snap.itemsRef) do
+			local cur_sock = type(orig) == "table" and (orig.itemSocketCount or 0) or 0
+			local cur_runes = (type(orig) == "table" and type(orig.runes) == "table") and #orig.runes or 0
+			if itab.items[id] ~= orig
+				or (type(orig) == "table" and orig.raw ~= snap.itemRaw[id])
+				or cur_sock ~= (snap.itemSockCnt and snap.itemSockCnt[id] or cur_sock)
+				or cur_runes ~= (snap.itemRunesCnt and snap.itemRunesCnt[id] or cur_runes) then
+				dirty, tbl_dirty = true, true
+				if snap.jewelIds[id] then j_dirty = true end
+				break
+			end
+		end
+	end
+	if not dirty and not tables_eq(itab.itemOrderList, snap.itemOrderList) then
+		dirty, tbl_dirty = true, true
+	end
+	for sn, sl in pairs(itab.slots or {}) do
+		local ss = aset[sn]
+		if sl.selItemId ~= snap.slotSel[sn] or sl.active ~= snap.slotAct[sn]
+			or (ss and (ss.selItemId ~= snap.setSel[sn] or ss.active ~= snap.setAct[sn])) then
+			dirty = true
+			if sl.nodeId ~= nil then j_dirty = true end
+		end
+	end
+	for sn in pairs(snap.slotSel) do
+		if itab.slots[sn] == nil then dirty, j_dirty = true, true; break end
+	end
+	if not dirty then
+		for sn, sel in pairs(snap.setSel) do
+			local ss = aset[sn]
+			if type(ss) ~= "table" or ss.selItemId ~= sel or ss.active ~= snap.setAct[sn] then dirty = true; break end
+		end
+	end
+	if not dirty then return false, false, false end
+
+	for id in pairs(itab.items) do
+		if snap.itemsRef[id] == nil then itab.items[id] = nil end
+	end
+	for id, orig in pairs(snap.itemsRef) do
+		local cur_sock = type(orig) == "table" and (orig.itemSocketCount or 0) or 0
+		local cur_runes = (type(orig) == "table" and type(orig.runes) == "table") and #orig.runes or 0
+		local mutated_in_place = type(orig) == "table" and (
+			orig.raw ~= snap.itemRaw[id]
+			or cur_sock ~= (snap.itemSockCnt and snap.itemSockCnt[id] or cur_sock)
+			or cur_runes ~= (snap.itemRunesCnt and snap.itemRunesCnt[id] or cur_runes)
+		)
+		if mutated_in_place and type(snap.itemRaw[id]) == "string" then
+			local rb = H.make_obj("Item", snap.itemRaw[id])
+			rb.id = id; rb:BuildModList()
+			itab.items[id], snap.itemsRef[id] = rb, rb
+			if snap.jewelIds[id] then j_dirty = true end
+		elseif itab.items[id] ~= orig then
+			itab.items[id] = orig
+		end
+	end
+	replace_arr(itab.itemOrderList, snap.itemOrderList)
+	sync_slots(itab, snap)
+	return true, j_dirty, tbl_dirty
+end
+
+local function skills_differ(b, snap)
+	local st = b.skillsTab
+	if b.mainSocketGroup ~= snap.mainSG then return true end
+	if (b.calcsTab and b.calcsTab.input and b.calcsTab.input.skill_number) ~= snap.calcsSkillNum then return true end
+	local cur = st.socketGroupList or {}
+	if #cur ~= #snap.groups then return true end
+	for gi = 1, #snap.groups do
+		local sg, ssg = cur[gi], snap.groups[gi]
+		if sg.set1 ~= ssg.set1 or sg.set2 ~= ssg.set2 or sg.forcedBoth ~= ssg.forcedBoth then return true end
+		if not prims_eq(sg, ssg) then return true end
+		local cgl, sgl = sg.gemList or {}, ssg.gemList or {}
+		if #cgl ~= #sgl then return true end
+		for ji = 1, #sgl do
+			if not prims_eq(cgl[ji], sgl[ji]) then return true end
+		end
+	end
+	return false
+end
+
+local function restore_skills(b, snap)
+	local st = b.skillsTab
+	if type(st) ~= "table" or not skills_differ(b, snap) then return false end
+	local list = st.socketGroupList
+	for i = 1, #snap.groups do list[i] = copy_sg(snap.groups[i]) end
+	while #list > #snap.groups do t_remove(list) end
+	if st.skillSets and st.activeSkillSetId and st.skillSets[st.activeSkillSetId] then
+		st.skillSets[st.activeSkillSetId].socketGroupList = list
+	end
+	-- Invalidate PoE2 0.5.5+ #2498 per-skill weapon-set validity cache & weaponSetEnvs
+	if type(st.weaponSetValidityCache) == "table" then st.weaponSetValidityCache = {} end
+	b.mainSocketGroup = snap.mainSG
+	if b.calcsTab and b.calcsTab.input then b.calcsTab.input.skill_number = snap.calcsSkillNum end
+	if b.calcsTab and type(b.calcsTab.mainEnv) == "table" then
+		b.calcsTab.mainEnv.weaponSetEnvs = nil
+	end
+	if type(st.ReconcileSocketGroupWeaponSets) == "function" then
+		pcall(st.ReconcileSocketGroupWeaponSets, st)
+	end
+	if type(st.UpdateSocketGroups) == "function" then
+		st:UpdateSocketGroups()
+	elseif type(st.ProcessSocketGroup) == "function" then
+		for i = 1, #list do st:ProcessSocketGroup(list[i]) end
+	end
+	return true
+end
+
+local function cmods_differ(cur, saved)
+	if cur == saved then return false end
+	if type(cur) ~= "table" or type(saved) ~= "table" or #cur ~= #saved then return true end
+	for i = 1, #saved do
+		if cur[i].title ~= saved[i].title or cur[i].enabled ~= saved[i].enabled or cur[i].text ~= saved[i].text then
+			return true
+		end
+	end
+	return false
+end
+
+local function restore_config(b, snap)
+	local ct = b.configTab
+	if type(ct) ~= "table" then return false end
+	local cs = ct.configSets and ct.activeConfigSetId and ct.configSets[ct.activeConfigSetId]
+	local ci = (cs and cs.input) or ct.input
+	if tables_eq(ci, snap.cfgIn) and not cmods_differ(cs and cs.customModsList, snap.cmods) then return false end
+	replace_tbl(ci, snap.cfgIn)
+	if ct.input and ct.input ~= ci then replace_tbl(ct.input, snap.cfgIn) end
+	if cs then cs.customModsList = clone_cmods(snap.cmods) end
+	if type(ct.UpdateControls) == "function" then ct:UpdateControls() end
+	if type(ct.BuildModList) == "function" then ct:BuildModList() end
+	return true
+end
+
+local function set_sig(b)
+	local tt, it, st, ct = b.treeTab or {}, b.itemsTab or {}, b.skillsTab or {}, b.configTab or {}
+	return table.concat({
+		tostring(tt.activeSpec), #(tt.specList or {}),
+		tostring(it.activeItemSetId), #(it.itemSetOrderList or {}),
+		tostring(st.activeSkillSetId), #(st.skillSetOrderList or {}),
+		tostring(ct.activeConfigSetId), #(ct.configSetOrderList or {}),
+	}, ",")
+end
+
+local function forget(sid)
+	snapshots[sid] = nil
+	for i = #snap_order, 1, -1 do if snap_order[i] == sid then t_remove(snap_order, i) end end
+end
+
+local function remember(sid, snap)
+	forget(sid)
+	snapshots[sid] = snap
+	t_insert(snap_order, sid)
+	while #snap_order > MAX_SNAPS do snapshots[t_remove(snap_order, 1)] = nil end
+end
+
+local DEFAULT_DERIVED_STATS = { "Tribute", "Devotion" }
+
+local function normalize_stat_keys(list, fallback)
+	local out, seen = {}, {}
+	if type(list) == "table" then
+		for i = 1, #list do
+			local k = list[i]
+			if type(k) == "string" and k ~= "" and not seen[k] then
+				seen[k] = true
+				out[#out + 1] = k
+			end
+		end
+	end
+	if #out == 0 and type(fallback) == "table" then
+		for i = 1, #fallback do
+			local k = fallback[i]
+			if type(k) == "string" and k ~= "" and not seen[k] then
+				seen[k] = true
+				out[#out + 1] = k
+			end
+		end
+	end
+	return out
+end
+
+local function merge_stat_keys(a, b)
+	local out, seen = {}, {}
+	for _, list in ipairs({ a, b }) do
+		if type(list) == "table" then
+			for i = 1, #list do
+				local k = list[i]
+				if type(k) == "string" and k ~= "" and not seen[k] then
+					seen[k] = true
+					out[#out + 1] = k
+				end
+			end
+		end
+	end
+	return out
+end
+
+local function capture_derived_values(b, keys)
+	local vals, present = {}, {}
+	local out = b and b.calcsTab and b.calcsTab.mainOutput
+	if type(out) ~= "table" then return vals, present end
+	for i = 1, #keys do
+		local k = keys[i]
+		if out[k] ~= nil then
+			vals[k] = out[k]
+			present[k] = true
+		end
+	end
+	return vals, present
+end
+
+local function derived_values_differ(b, keys, baseline, present)
+	local out = b and b.calcsTab and b.calcsTab.mainOutput
+	if type(out) ~= "table" then return #keys > 0 end
+	for i = 1, #keys do
+		local k = keys[i]
+		local cur = out[k]
+		if (cur ~= nil) ~= (present[k] == true) then return true end
+		if cur ~= nil and cur ~= baseline[k] then
+			if not (type(cur) == "number" and type(baseline[k]) == "number" and cur ~= cur and baseline[k] ~= baseline[k]) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function wipe_derived_stat_caches(b, keys)
+	local ct = b and b.calcsTab
+	if type(ct) == "table" then
+		local targets = {
+			ct.mainOutput,
+			ct.calcsOutput,
+			type(ct.mainEnv) == "table" and type(ct.mainEnv.player) == "table" and ct.mainEnv.player.output or nil,
+			type(ct.calcsEnv) == "table" and type(ct.calcsEnv.player) == "table" and ct.calcsEnv.player.output or nil,
+		}
+		for idx = 1, 4 do
+			local tbl = targets[idx]
+			if type(tbl) == "table" then
+				for i = 1, #keys do tbl[keys[i]] = nil end
+			end
+		end
+		if type(ct.mainEnv) == "table" then ct.mainEnv.weaponSetEnvs = nil end
+		if type(ct.calcsEnv) == "table" then ct.calcsEnv.weaponSetEnvs = nil end
+	end
+	if type(wipeGlobalCache) == "function" then wipeGlobalCache() end
+end
+
+local function rpc_cow_snapshot(params)
+	local b = get_build()
+	local sp, it, st, ct = b.spec, b.itemsTab, b.skillsTab, b.configTab
+	local cs = ct.configSets and ct.activeConfigSetId and ct.configSets[ct.activeConfigSetId]
+	local sl_s, sl_a, st_s, st_a, j_ids, i_ref, i_raw, i_sc, i_rc, grps = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
+	for sn, sl in pairs(it.slots or {}) do
+		sl_s[sn], sl_a[sn] = sl.selItemId, sl.active
+		if sl.nodeId ~= nil and sl.selItemId and sl.selItemId ~= 0 then j_ids[sl.selItemId] = true end
+	end
+	for sn, ss in pairs(it.activeItemSet or {}) do
+		if type(ss) == "table" and ss.selItemId ~= nil then st_s[sn], st_a[sn] = ss.selItemId, ss.active end
+	end
+	for id, o in pairs(it.items or {}) do
+		i_ref[id], i_raw[id] = o, type(o) == "table" and o.raw or nil
+		i_sc[id] = type(o) == "table" and (o.itemSocketCount or 0) or 0
+		i_rc[id] = (type(o) == "table" and type(o.runes) == "table") and #o.runes or 0
+	end
+	for gi, sg in ipairs(st.socketGroupList or {}) do grps[gi] = copy_sg(sg) end
+	local iso_keys = normalize_stat_keys(type(params) == "table" and params.isolateDerivedStats or nil)
+	local iso_vals, iso_pres = capture_derived_values(b, iso_keys)
+	next_seq = next_seq + 1
+	local sid = "cow_" .. next_seq
+	local snap = {
+		build = b, treeTabRef = b.treeTab, specRef = sp, itemsTabRef = it, skillsTabRef = st, configTabRef = ct,
+		sets = set_sig(b), charLvl = b.characterLevel, charLvlAuto = b.characterLevelAutoMode,
+		mainSG = b.mainSocketGroup, calcsSkillNum = b.calcsTab and b.calcsTab.input and b.calcsTab.input.skill_number,
+		slotSel = sl_s, slotAct = sl_a, setSel = st_s, setAct = st_a,
+		weaponSwap = (it.activeItemSet or {}).useSecondWeaponSet and true or false,
+		jewelIds = j_ids, itemsRef = i_ref, itemRaw = i_raw, itemSockCnt = i_sc, itemRunesCnt = i_rc,
+		itemOrderList = copy_array(it.itemOrderList),
+		groups = grps, cfgIn = shallow_copy((cs and cs.input) or ct.input),
+		cmods = clone_cmods(cs and cs.customModsList),
+		isolatedDerivedKeys = iso_keys,
+		isolatedDerivedBaseline = iso_vals,
+		isolatedDerivedPresent = iso_pres,
+	}
+	SP.capture_spec_into(snap, sp, j_ids)
+	remember(sid, snap)
+	return { snapId = sid, isolatedDerivedStats = iso_keys }
+end
+
+local function req_sid(p, fn)
+	local sid = type(p) == "table" and p.snapId or nil
+	if type(sid) ~= "string" or sid == "" then error(fn .. " requires non-empty snapId", 0) end
+	return sid
+end
+
+local function rpc_cow_restore(params)
+	local sid = req_sid(params, "cow_restore")
+	local snap = snapshots[sid] or error("Unknown cow snapshot: " .. sid, 0)
+	local b = get_build()
+	local stale = (b ~= snap.build or b.treeTab ~= snap.treeTabRef or b.itemsTab ~= snap.itemsTabRef
+		or b.skillsTab ~= snap.skillsTabRef or b.configTab ~= snap.configTabRef) and "the build was replaced"
+		or (set_sig(b) ~= snap.sets and "the active tree, item, skill or config set changed")
+	if stale then forget(sid); error("Stale cow snapshot " .. sid .. ": " .. stale .. " since it was taken", 0) end
+
+	local sc_d = b.characterLevel ~= snap.charLvl or b.characterLevelAutoMode ~= snap.charLvlAuto
+	if sc_d then
+		b.characterLevel, b.characterLevelAutoMode = snap.charLvl, snap.charLvlAuto
+		local cl = b.controls and b.controls.characterLevel
+		if cl and type(cl.SetText) == "function" then cl:SetText(tostring(snap.charLvl)) end
+	end
+	local it_d, j_d, tb_d = restore_items(b, snap)
+	local aset = b.itemsTab and b.itemsTab.activeItemSet
+	local sw_d = type(aset) == "table" and (aset.useSecondWeaponSet and true or false) ~= snap.weaponSwap
+	if sw_d then aset.useSecondWeaponSet = snap.weaponSwap end
+	local sp_d = SP.restore_spec(b, snap, j_d)
+	local it = b.itemsTab
+	if (it_d or tb_d or j_d or sp_d or sw_d) and type(it) == "table" then
+		if type(it.PopulateSlots) == "function" then it:PopulateSlots() end
+		sync_slots(it, snap)
+		if type(it.UpdateSockets) == "function" then it:UpdateSockets() end
+	end
+	local sk_d, cf_d = restore_skills(b, snap), restore_config(b, snap)
+	if sw_d and not sk_d and type(b.skillsTab) == "table" then
+		if type(b.skillsTab.weaponSetValidityCache) == "table" then b.skillsTab.weaponSetValidityCache = {} end
+		if type(b.skillsTab.ReconcileSocketGroupWeaponSets) == "function" then
+			pcall(b.skillsTab.ReconcileSocketGroupWeaponSets, b.skillsTab)
+		end
+	end
+	if sc_d and not cf_d and b.configTab and type(b.configTab.BuildModList) == "function" then
+		b.configTab:BuildModList()
+	end
+	local iso_keys = snap.isolatedDerivedKeys or {}
+	local req_clear = normalize_stat_keys(type(params) == "table" and params.clearDerivedStats or nil)
+	local clear_keys = merge_stat_keys(iso_keys, req_clear)
+	local drv_d = (#iso_keys > 0) and derived_values_differ(b, iso_keys, snap.isolatedDerivedBaseline or {}, snap.isolatedDerivedPresent or {})
+	local extra_clear = #clear_keys > #iso_keys
+	if (drv_d or extra_clear) and not sp_d and b.spec and type(b.spec.BuildAllDependsAndPaths) == "function" then
+		b.spec:BuildAllDependsAndPaths()
+	end
+	if sc_d or sw_d or it_d or sp_d or sk_d or cf_d or drv_d or extra_clear then
+		wipe_derived_stat_caches(b, clear_keys)
+		b.buildFlag = true
+		if params.rebuild ~= false then H.frame() end
+	end
+	if params.drop == true then forget(sid) else remember(sid, snap) end
+	return { ok = true, clearedDerivedStats = clear_keys }
+end
+
+local function rpc_cow_drop(params)
+	forget(req_sid(params, "cow_drop"))
+	return { ok = true }
+end
+
+local function rpc_clear_derived_cache(params)
+	params = type(params) == "table" and params or {}
+	local b = get_build()
+	local keys = normalize_stat_keys(params.stats, DEFAULT_DERIVED_STATS)
+	wipe_derived_stat_caches(b, keys)
+	if b.spec and type(b.spec.BuildAllDependsAndPaths) == "function" then
+		b.spec:BuildAllDependsAndPaths()
+	end
+	if b.configTab and type(b.configTab.BuildModList) == "function" then
+		b.configTab:BuildModList()
+	end
+	b.buildFlag = true
+	if params.rebuild ~= false then H.frame() end
+	local out = (b.calcsTab and b.calcsTab.mainOutput) or {}
+	local values, matches_baseline = H.json_obj({}), true
+	local baseline = type(params.baseline) == "table" and params.baseline or nil
+	for i = 1, #keys do
+		local k = keys[i]
+		if out[k] ~= nil then values[k] = out[k] end
+		if baseline ~= nil and baseline[k] ~= nil then
+			local cur, exp = out[k], baseline[k]
+			if type(cur) == "number" and type(exp) == "number" then
+				if cur ~= cur and exp ~= exp then
+					-- both NaN
+				elseif math.abs(cur - exp) > 1e-6 * math.max(1.0, math.abs(exp)) then
+					matches_baseline = false
+				end
+			elseif cur ~= exp then
+				matches_baseline = false
+			end
+		end
+	end
+	return { ok = true, cleared = keys, values = values, matchesBaseline = matches_baseline }
+end
+
+local function norm_lf(s)
+	return (tostring(s or ""):gsub("\r\n", "\n"):gsub("\r", "\n"))
+end
+
+local function trim_str(s)
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function extract_target_cmods(params)
+	if type(params) ~= "table" then return "" end
+	if type(params.text) == "string" then
+		return norm_lf(params.text)
+	end
+	if type(params.list) == "table" then
+		local parts = {}
+		for i = 1, #params.list do
+			local it = params.list[i]
+			if type(it) == "table" and it.enabled ~= false and type(it.text) == "string" and it.text ~= "" then
+				parts[#parts + 1] = norm_lf(it.text)
+			end
+		end
+		return table.concat(parts, "\n")
+	end
+	return ""
+end
+
+local function rpc_set_custom_mods(params)
+	local b = get_build()
+	local ct = b and b.configTab
+	if type(ct) ~= "table" then error("configTab unavailable", 0) end
+	local cs = ct.configSets and ct.activeConfigSetId and ct.configSets[ct.activeConfigSetId]
+	local target = extract_target_cmods(params)
+	local cur_raw = (type(cs) == "table" and type(cs.input) == "table" and type(cs.input.customMods) == "string" and cs.input.customMods)
+		or (type(ct.input) == "table" and type(ct.input.customMods) == "string" and ct.input.customMods)
+		or ""
+	local has_poe1_list = type(cs) == "table" and cs.customModsList ~= nil
+	if trim_str(norm_lf(cur_raw)) == trim_str(target) and not has_poe1_list then
+		return { ok = true, changed = false, noOp = true, customMods = target }
+	end
+	if type(cs) == "table" and type(cs.input) == "table" then
+		cs.input.customMods = target
+	end
+	if type(ct.input) == "table" then
+		ct.input.customMods = target
+	end
+	if type(cs) == "table" then
+		cs.customModsList = nil
+	end
+	if type(ct.UpdateControls) == "function" then ct:UpdateControls() end
+	if type(ct.BuildModList) == "function" then ct:BuildModList() end
+	if b.calcsTab and type(b.calcsTab.mainEnv) == "table" then b.calcsTab.mainEnv.weaponSetEnvs = nil end
+	if type(wipeGlobalCache) == "function" then wipeGlobalCache() end
+	b.buildFlag = true
+	H.frame()
+	return { ok = true, changed = true, noOp = false, customMods = target }
+end
+
+M.rpc_handlers = {
+	cow_snapshot = rpc_cow_snapshot,
+	cow_restore = rpc_cow_restore,
+	cow_drop = rpc_cow_drop,
+	clear_derived_cache = rpc_clear_derived_cache,
+	set_custom_mods = rpc_set_custom_mods,
+	set_gem = SP.rpc_set_gem,
+	set_skill_weapon_set = SP.rpc_set_skill_weapon_set,
+	get_weapon_set_state = SP.rpc_get_weapon_set_state,
+}
+
+return M

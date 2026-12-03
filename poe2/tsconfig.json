@@ -1,0 +1,21 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/schema" },
+    { "path": "./packages/schema/tsconfig.test.json" },
+    { "path": "./packages/core" },
+    { "path": "./packages/core/tsconfig.test.json" },
+    { "path": "./packages/craft" },
+    { "path": "./packages/craft/tsconfig.test.json" },
+    { "path": "./packages/solvers" },
+    { "path": "./packages/solvers/tsconfig.test.json" },
+    { "path": "./packages/lua-bridge" },
+    { "path": "./packages/updater" },
+    { "path": "./packages/importers" },
+    { "path": "./packages/analyzer" },
+    { "path": "./apps/cli" },
+    { "path": "./tools/arch-lint" },
+    { "path": "./tools/data-pipeline" },
+    { "path": "./tools/golden-parity" }
+  ]
+}

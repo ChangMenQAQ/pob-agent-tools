@@ -1,9 +1,13 @@
-name: Release (PoE2)
+name: Release (PoE2 Pure SEA)
 
-# prepare -> gate (clean real PoB2 engine) + builds (no write access) -> assemble (checksums; dry runs
-#   sign with a throwaway key and verify) -> sign (tag runs only, environment "release": sign with the
-#   release key, verify) -> publish (draft, upload, verify, publish with --latest=false so PoE1
-#   /releases/latest is never hijacked) -> installer tests -> Scoop PR (bucket/pob2.json), PyPI (pob24agents).
+# prepare -> gate (layout + lint + arch-lint + typecheck + test + data-pipeline + golden-parity all)
+#   + 5-platform SEA builds (windows-x64, macos-arm64, macos-x64, linux-x64, linux-arm64; zero Python/PyPI)
+#   -> assemble (SHA256SUMS.txt; dry runs sign with a throwaway key and verify all 16 assets)
+#   -> sign (tag runs only, environment "release-poe2": sign with POE2_RELEASE_SIGNING_KEY and verify)
+#   -> publish (draft, attest, upload, verify uploaded, publish with --latest=false so PoE1 /releases/latest
+#      is never hijacked)
+#   -> latest-check (verify /releases/latest still names a PoE1 v* release) + installer tests
+#   -> Scoop PR (bucket/pob2.json).
 on:
   push:
     tags: ["poe2-v*"]
@@ -12,8 +16,11 @@ on:
     branches: ["main"]
     paths:
       - ".github/workflows/release-poe2.yml"
-      - "pob2_cli/packaging/**"
-      - "pob2_cli/pyproject.toml"
+      - "poe2/apps/cli/scripts/**"
+      - "poe2/apps/cli/sea-assets.json"
+      - "poe2/apps/cli/package.json"
+      - "poe2/apps/cli/src/version.ts"
+      - "poe2/packages/updater/src/constants.ts"
       - "install-poe2.ps1"
       - "install-poe2.sh"
 
@@ -23,10 +30,6 @@ permissions:
 concurrency:
   group: release-poe2-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-# uv installs packages only; the interpreter is always the official CPython from setup-python.
-env:
-  UV_PYTHON_DOWNLOADS: never
 
 jobs:
   prepare:
@@ -44,6 +47,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Set up Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+
       - name: Resolve tag, version and commit
         id: meta
         # Values reach the script through env, never ${{ }}, so a crafted tag cannot inject shell.
@@ -55,14 +63,26 @@ jobs:
         run: |
           set -euo pipefail
           version_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
-          read_version() { git show "$1:pob2_cli/src/pob2_cli/__init__.py" | sed -nE 's/^__version__ = "([^"]+)"$/\1/p'; }
           sha="$(git rev-parse HEAD)"
-          version="$(read_version "$sha")"
+          version="$(node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("poe2/apps/cli/package.json", "utf8"));
+            const ver = String(pkg.version || "").trim();
+            const cliSrc = fs.readFileSync("poe2/apps/cli/src/version.ts", "utf8");
+            const updSrc = fs.readFileSync("poe2/packages/updater/src/constants.ts", "utf8");
+            const cliVer = (/CLI_VERSION\s*=\s*"([^"]+)"/.exec(cliSrc) || [])[1];
+            const updVer = (/PACKAGE_VERSION\s*=\s*"([^"]+)"/.exec(updSrc) || [])[1];
+            if (!ver || cliVer !== ver || updVer !== ver) {
+              console.error(`Version mismatch: package.json=${ver}, CLI_VERSION=${cliVer}, PACKAGE_VERSION=${updVer}`);
+              process.exit(1);
+            }
+            process.stdout.write(ver);
+          ')"
           if [ "$REF_TYPE" = tag ]; then
             dry_run=false
             tag="$REF_NAME"
             if [ "poe2-v$version" != "$tag" ]; then
-              echo "::error::Tag $tag does not match __version__ '$version' (expected poe2-v$version) at that commit."
+              echo "::error::Tag $tag does not match poe2/apps/cli/package.json version '$version' (expected poe2-v$version)."
               exit 1
             fi
             if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || echo none)" = false ]; then
@@ -74,7 +94,7 @@ jobs:
             tag="poe2-v$version"
           fi
           if ! [[ "$version" =~ $version_re ]]; then
-            echo "::error::__version__ '$version' is not X.Y.Z or X.Y.Z-pre."
+            echo "::error::Version '$version' is not X.Y.Z or X.Y.Z-pre."
             exit 1
           fi
           prerelease=false
@@ -85,17 +105,10 @@ jobs:
             echo "dry_run=$dry_run"
             echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
-          echo "PoE2 Release $tag (version $version, commit $sha, dry run: $dry_run, prerelease: $prerelease)"
+          echo "PoE2 SEA Release $tag (version $version, commit $sha, dry run: $dry_run, prerelease: $prerelease)"
 
-  # Nothing is published unless the clean real-engine gate passes on Windows, macOS, and Linux.
   gate:
-    name: Real-engine gate (PoE2)
-    needs: prepare
-    if: github.event_name != 'pull_request'
-    uses: ./.github/workflows/engine-poe2-release.yml
-
-  build-python:
-    name: Build wheel and sdist (pob24agents)
+    name: Pre-release quality & golden-parity gate (PoE2)
     needs: prepare
     runs-on: ubuntu-latest
     steps:
@@ -104,40 +117,40 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python 3.14
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.14"
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          python-version: "3.14"
-          activate-environment: true
-          enable-cache: false
-
-      - name: Install build tools from the lockfile
-        run: uv sync --project pob2_cli --locked --extra dev --no-editable --active
-
-      - name: Build wheel and sdist
-        run: python -m build pob2_cli --outdir dist-python
-
-      - name: Check wheel installs and runs pob2
+      - name: Verify repo layout, SPDX & zero cross-game coupling
         run: |
           set -euo pipefail
-          uv venv "$RUNNER_TEMP/check-venv"
-          uv pip install --python "$RUNNER_TEMP/check-venv" dist-python/*.whl
-          "$RUNNER_TEMP/check-venv/bin/pob2" --version
+          python3 .github/scripts/check_layout.py --self-test
+          python3 .github/scripts/check_layout.py
 
-      - name: Upload Python distributions
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          name: asset-python
-          path: dist-python/*
-          if-no-files-found: error
+          package_json_file: poe2/package.json
+
+      - name: Set up Node.js 26 (clean, no cache)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+
+      - name: Install workspace dependencies (frozen)
+        working-directory: poe2
+        run: pnpm install --frozen-lockfile
+
+      - name: Run lint, arch-lint, typecheck, unit tests, data-pipeline & golden-parity (all)
+        working-directory: poe2
+        run: |
+          set -euo pipefail
+          pnpm lint
+          pnpm arch-lint
+          pnpm typecheck
+          pnpm test
+          pnpm data-pipeline
+          pnpm --filter @pob4agents/golden-parity run parity:all
+          node apps/cli/scripts/release-tools.mjs --self-test
 
   build-windows:
-    name: Build Windows x64 (pob2)
+    name: Build windows-x64 SEA (pob2)
     needs: prepare
     runs-on: windows-latest
     defaults:
@@ -149,60 +162,105 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python 3.14
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          python-version: "3.14"
+          package_json_file: poe2/package.json
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Set up Node.js 26 (clean, no cache)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          python-version: "3.14"
-          activate-environment: true
-          enable-cache: false
+          node-version: "26"
 
-      - name: Install package and build tools from the lockfile
-        run: uv sync --project pob2_cli --locked --extra dev --no-editable --active
+      - name: Install workspace dependencies and build TypeScript packages
+        run: |
+          pnpm -C poe2 install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { throw "pnpm install failed" }
+          pnpm -C poe2 typecheck
+          if ($LASTEXITCODE -ne 0) { throw "pnpm typecheck failed" }
 
-      - name: Build standalone pob2.exe (PyInstaller onedir)
-        run: pyinstaller --noconfirm --clean pob2_cli/packaging/pob2.spec
+      - name: Build standalone Windows x64 Node SEA (pob2.exe)
+        run: |
+          pnpm -C poe2 --filter @pob4agents/pob2-cli run build:sea
+          if ($LASTEXITCODE -ne 0) { throw "build:sea failed" }
 
-      - name: Smoke-test standalone pob2.exe (including frozen _daemon spawn)
+      - name: Smoke-test standalone SEA pob2.exe in clean temp directory
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          RUN_LIVE_ENGINE: ${{ github.event_name != 'pull_request' }}
         run: |
-          $exe = Join-Path (Resolve-Path "dist/pob2") "pob2.exe"
-          $ver = (& $exe --version).Trim()
-          if ($LASTEXITCODE -ne 0 -or ($ver -split ' ')[-1] -ne $env:VERSION) {
-            throw "Unexpected pob2.exe --version output: '$ver' (exit $LASTEXITCODE)"
+          $smoke = Join-Path $env:RUNNER_TEMP "pob2-win-sea-smoke"
+          $rt = Join-Path $env:RUNNER_TEMP "pob2-win-sea-rt"
+          $ws = Join-Path $env:RUNNER_TEMP "pob2-win-sea-ws"
+          $liveRt = Join-Path $env:RUNNER_TEMP "pob2-win-live-rt"
+          try {
+            Remove-Item -Path $smoke, $rt, $ws, $liveRt -Recurse -Force -ErrorAction SilentlyContinue
+            Copy-Item -Path "poe2/apps/cli/dist/sea" -Destination $smoke -Recurse -Force
+            New-Item -ItemType Directory -Path $rt, $ws, $liveRt -Force | Out-Null
+            $exe = Join-Path $smoke "pob2.exe"
+
+            $env:POB2_ASSETS_DIR = ""
+            $env:POB2_META_FIXTURE_DIR = ""
+            $env:POB2_ENGINE_DIR = ""
+            $env:POB2_ROOT = ""
+            $env:POB2_RUNTIME_DIR = $rt
+            $env:POB2_OFFLINE = "1"
+
+            $verObj = (& $exe --version --json) | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or -not $verObj.ok -or $verObj.version -ne $env:VERSION) {
+              throw "Unexpected pob2.exe --version --json: '$($verObj | ConvertTo-Json -Compress)' (expected $($env:VERSION), exit $LASTEXITCODE)"
+            }
+            & $exe about --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "pob2.exe about --json failed" }
+            & $exe assets --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "pob2.exe assets --json failed" }
+            & $exe ground "Spirit" --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "pob2.exe ground failed" }
+            & $exe regex waystone --list --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "pob2.exe regex waystone failed" }
+            & $exe tablet plan --strategy breach --slots 3 --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "pob2.exe tablet plan failed" }
+            & $exe craft --help | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "pob2.exe craft --help failed" }
+            & $exe instill --help | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "pob2.exe instill --help failed" }
+            & $exe setup --workspace $ws --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "pob2.exe setup failed" }
+            $out = & $exe status --no-start 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 1 -and $LASTEXITCODE -ne 5) {
+              throw "Offline status --no-start smoke failed (exit $LASTEXITCODE): $out"
+            }
+
+            if ($env:RUN_LIVE_ENGINE -eq "true") {
+              $env:POB2_RUNTIME_DIR = $liveRt
+              $env:POB2_OFFLINE = ""
+              foreach ($attempt in 1..3) {
+                & $exe bootstrap --json
+                if ($LASTEXITCODE -eq 0) { break }
+                if ($attempt -eq 3) { throw "pob2.exe bootstrap failed after $attempt attempts" }
+                Write-Host "::warning::pob2.exe bootstrap attempt $attempt failed; retrying in $($attempt * 20)s"
+                Start-Sleep -Seconds ($attempt * 20)
+              }
+              if (-not (Test-Path "$liveRt/engine/PoE2/lua51.dll")) {
+                throw "Slim Windows PoE2 engine is missing PoE2/lua51.dll"
+              }
+              & $exe status --json | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "pob2.exe real-engine status failed" }
+              & $exe stop --json | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "pob2.exe stop failed" }
+            }
+            Write-Host "Standalone Windows SEA pob2.exe smoke test passed ($($verObj.version))."
+          } finally {
+            Remove-Item -Path $smoke, $rt, $ws, $liveRt -Recurse -Force -ErrorAction SilentlyContinue
           }
-          & $exe about --json | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "pob2.exe about --json failed" }
-          & $exe ground "Spirit" --json | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "pob2.exe ground failed" }
-          & $exe craft --help | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "pob2.exe craft --help failed" }
-          & $exe instill --help | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "pob2.exe instill --help failed" }
-          $rt = Join-Path $env:RUNNER_TEMP "pob2-release-smoke-rt"
-          New-Item -ItemType Directory -Path $rt -Force | Out-Null
-          $env:POB2_RUNTIME_DIR = $rt
-          $env:POB2_ENGINE_DIR = ""
-          $env:POB2_ROOT = ""
-          $env:POB2_OFFLINE = "1"
-          $out = & $exe status 2>&1 | Out-String
-          if (($LASTEXITCODE -ne 1 -and $LASTEXITCODE -ne 5) -or $out -notmatch "bootstrap|engine") {
-            throw "Frozen daemon smoke test failed (exit $LASTEXITCODE): $out"
-          }
-          Write-Host "Standalone pob2.exe smoke test passed ($ver)."
           exit 0
 
-      - name: Package the zip and its alias
+      - name: Package Windows SEA zip and alias
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          python pob2_cli/packaging/release_tools.py pack-windows --dist dist/pob2 --out dist-windows --version $env:VERSION
-          if ($LASTEXITCODE -ne 0) { throw "release_tools.py pack-windows failed" }
+          node poe2/apps/cli/scripts/release-tools.mjs pack-windows --dist poe2/apps/cli/dist/sea --out dist-windows --version $env:VERSION
+          if ($LASTEXITCODE -ne 0) { throw "release-tools.mjs pack-windows failed" }
 
       - name: Upload Windows assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -212,98 +270,141 @@ jobs:
           if-no-files-found: error
 
   build-posix:
-    name: Build ${{ matrix.platform }} (pob2)
+    name: Build ${{ matrix.platform }} SEA (pob2)
     needs: prepare
     runs-on: ${{ matrix.runner }}
-    container: ${{ matrix.container }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: macos-arm64
             runner: xcode-27
-            container: ""
+            live_smoke: true
           - platform: macos-x64
             runner: macos-26-intel
-            container: ""
+            live_smoke: false
           - platform: linux-x64
             runner: ubuntu-24.04
-            container: python:3.14-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b
+            live_smoke: true
           - platform: linux-arm64
             runner: ubuntu-24.04-arm
-            container: python:3.14-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b
+            live_smoke: false
     steps:
-      - name: Install build tools (Linux container)
-        if: runner.os == 'Linux'
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends build-essential binutils curl ca-certificates git
-
       - name: Checkout release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up Python 3.14 (macOS)
-        if: runner.os == 'macOS'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          python-version: "3.14"
+          package_json_file: poe2/package.json
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Set up Node.js 26 (clean, no cache)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          python-version: "3.14"
-          activate-environment: true
-          enable-cache: false
+          node-version: "26"
 
-      - name: Install package and build tools from the lockfile
-        run: uv sync --project pob2_cli --locked --extra dev --no-editable --active
+      - name: Install workspace dependencies and build TypeScript packages
+        working-directory: poe2
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm typecheck
 
-      - name: Build the LuaJIT 2460b3f + lua-utf8 runtime from pinned sources
-        run: bash pob2_cli/packaging/build_posix_runtime.sh runtime-dist
+      - name: Build pinned POSIX LuaJIT 2460b3f + lua-utf8 0.1.6 runtime
+        run: bash poe2/apps/cli/scripts/build-posix-runtime.sh runtime-dist
 
-      - name: Build standalone pob2 with the runtime inside (PyInstaller onedir)
-        env:
-          POB2_BUNDLE_RUNTIME: runtime-dist
-        run: pyinstaller --noconfirm --clean pob2_cli/packaging/pob2.spec
+      - name: Build standalone POSIX Node SEA with bundled LuaJIT runtime
+        # On macOS, build-sea.mjs runs codesign --remove-signature -> NODE_SEA inject -> ad-hoc codesign --sign -.
+        run: |
+          set -euo pipefail
+          POB2_BUNDLE_RUNTIME="$(pwd)/runtime-dist" pnpm -C poe2 --filter @pob4agents/pob2-cli run build:sea
 
-      - name: Smoke-test standalone pob2
+      - name: Smoke-test standalone POSIX SEA in clean temp directory
         shell: bash
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          RUN_LIVE_ENGINE: ${{ github.event_name != 'pull_request' && matrix.live_smoke }}
         run: |
           set -euo pipefail
-          exe="dist/pob2/pob2"
-          ver="$("$exe" --version)"
-          [ "${ver##* }" = "$VERSION" ] || { echo "::error::pob2 --version printed '$ver', expected $VERSION"; exit 1; }
-          "$exe" about --json >/dev/null
-          "$exe" ground "Spirit" --json >/dev/null
-          "$exe" craft --help >/dev/null
-          "$exe" instill --help >/dev/null
-          runtime="$(dirname "$exe")/_internal/runtime/bin"
-          [ -x "$runtime/luajit" ] || { echo "::error::no bundled runtime at $runtime"; exit 1; }
-          LUA_CPATH="$runtime/?.so;;" "$runtime/luajit" -e \
-            'local c = 1; c += 41; assert(c == 42); assert(require("lua-utf8").len("ab") == 2)'
-          rt="$(mktemp -d)"
-          trap 'rm -rf "$rt"' EXIT
-          set +e
-          out="$(POB2_ROOT="" POB2_ENGINE_DIR="" POB2_RUNTIME_DIR="$rt" POB2_OFFLINE=1 "$exe" status 2>&1)"
-          code=$?
-          set -e
-          if [ "$code" -ne 1 ] && [ "$code" -ne 5 ]; then
-            echo "::error::pob2 status without an engine exited $code, expected 1 or 5: $out"
-            exit 1
-          fi
-          echo "Standalone pob2 smoke test passed ($ver)."
+          smoke="$RUNNER_TEMP/pob2-posix-sea-smoke"
+          rt="$RUNNER_TEMP/pob2-posix-sea-rt"
+          ws="$RUNNER_TEMP/pob2-posix-sea-ws"
+          live_rt="$RUNNER_TEMP/pob2-posix-live-rt"
+          trap 'rm -rf "$smoke" "$rt" "$ws" "$live_rt"' EXIT
+          rm -rf "$smoke" "$rt" "$ws" "$live_rt"
+          cp -R poe2/apps/cli/dist/sea "$smoke"
+          mkdir -p "$rt" "$ws" "$live_rt"
+          exe="$smoke/pob2"
+          chmod +x "$exe"
 
-      - name: Package the build, its alias and the runtime
+          if [ "$(uname -s)" = "Darwin" ]; then
+            codesign --verify --verbose "$exe"
+          fi
+
+          bundled_rt="$smoke/runtime/bin"
+          [ -x "$bundled_rt/luajit" ] || { echo "::error::no bundled LuaJIT runtime at $bundled_rt"; exit 1; }
+          [ -f "$bundled_rt/lua-utf8.so" ] || { echo "::error::no bundled lua-utf8.so at $bundled_rt"; exit 1; }
+          LUA_CPATH="$bundled_rt/?.so;;" "$bundled_rt/luajit" -e \
+            'local c = 1; c += 41; assert(c == 42); local s = "poe"; s ..= "2"; assert(s == "poe2"); assert(require("lua-utf8").len("精魂") == 2)'
+
+          ver="$(env -u POB2_ASSETS_DIR -u POB2_META_FIXTURE_DIR -u POB2_ENGINE_DIR -u POB2_ROOT -u POB2_LUAJIT \
+            POB2_RUNTIME_DIR="$rt" POB2_OFFLINE=1 "$exe" --version --json \
+            | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); if (!d.ok) process.exit(1); process.stdout.write(String(d.version || ""));')"
+          [ "$ver" = "$VERSION" ] || { echo "::error::pob2 --version --json returned '$ver', expected $VERSION"; exit 1; }
+
+          env -u POB2_ASSETS_DIR -u POB2_META_FIXTURE_DIR -u POB2_ENGINE_DIR -u POB2_ROOT -u POB2_LUAJIT \
+            POB2_RUNTIME_DIR="$rt" POB2_OFFLINE=1 bash -euo pipefail -c '
+              "$1" about --json >/dev/null
+              "$1" assets --json >/dev/null
+              "$1" ground "Spirit" --json >/dev/null
+              "$1" regex waystone --list --json >/dev/null
+              "$1" tablet plan --strategy breach --slots 3 --json >/dev/null
+              "$1" craft --help >/dev/null
+              "$1" instill --help >/dev/null
+              "$1" setup --workspace "$2" --json >/dev/null
+              set +e
+              "$1" status --no-start >/dev/null 2>&1
+              code=$?
+              set -e
+              if [ "$code" -ne 1 ] && [ "$code" -ne 5 ]; then
+                echo "::error::Expected exit 1 or 5 for status --no-start, got $code"
+                exit 1
+              fi
+            ' _ "$exe" "$ws"
+
+          if [ "$RUN_LIVE_ENGINE" = "true" ]; then
+            for attempt in 1 2 3; do
+              if env -u POB2_ASSETS_DIR -u POB2_META_FIXTURE_DIR -u POB2_ENGINE_DIR -u POB2_ROOT -u POB2_LUAJIT \
+                POB2_RUNTIME_DIR="$live_rt" "$exe" bootstrap --json; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                echo "::error::pob2 bootstrap failed after $attempt attempts"
+                exit 1
+              fi
+              echo "::warning::pob2 bootstrap attempt $attempt failed; retrying in $((attempt * 20))s"
+              sleep $((attempt * 20))
+            done
+            env -u POB2_ASSETS_DIR -u POB2_META_FIXTURE_DIR -u POB2_ENGINE_DIR -u POB2_ROOT -u POB2_LUAJIT \
+              POB2_RUNTIME_DIR="$live_rt" "$exe" status --json >/dev/null
+            env -u POB2_ASSETS_DIR -u POB2_META_FIXTURE_DIR -u POB2_ENGINE_DIR -u POB2_ROOT -u POB2_LUAJIT \
+              POB2_RUNTIME_DIR="$live_rt" "$exe" stop --json >/dev/null
+          fi
+          echo "Standalone POSIX SEA smoke test passed ($ver)."
+
+      - name: Package POSIX SEA tarball, alias, and pinned runtime tarball
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           PLATFORM: ${{ matrix.platform }}
         run: |
-          python pob2_cli/packaging/release_tools.py pack-posix --dist dist/pob2 --runtime runtime-dist \
-            --out dist-posix --version "$VERSION" --platform "$PLATFORM"
+          node poe2/apps/cli/scripts/release-tools.mjs pack-posix \
+            --dist poe2/apps/cli/dist/sea \
+            --runtime runtime-dist \
+            --out dist-posix \
+            --version "$VERSION" \
+            --platform "$PLATFORM"
 
       - name: Upload ${{ matrix.platform }} assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -314,7 +415,7 @@ jobs:
 
   assemble:
     name: Checksums and verification (PoE2)
-    needs: [prepare, build-python, build-windows, build-posix]
+    needs: [prepare, build-windows, build-posix]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout release commit
@@ -322,12 +423,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python 3.14
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          python-version: "3.14"
+          node-version: "26"
 
-      - name: Download build outputs
+      - name: Download 5-platform SEA outputs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: asset-*
@@ -335,22 +436,22 @@ jobs:
           merge-multiple: true
 
       - name: Write SHA256SUMS.txt
-        run: python pob2_cli/packaging/release_tools.py sums --dir release-assets
+        run: node poe2/apps/cli/scripts/release-tools.mjs sums --dir release-assets
 
-      - name: Dry run - sign with a throwaway key and verify the file set
+      - name: Dry run - sign with a throwaway key and verify the 16-file SEA set
         if: needs.prepare.outputs.dry_run == 'true'
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          tools=pob2_cli/packaging/release_tools.py
+          tools=poe2/apps/cli/scripts/release-tools.mjs
           key="$RUNNER_TEMP/throwaway-signing-key.pem"
           trap 'rm -f "$key"' EXIT
-          python "$tools" keygen --out "$key" > /dev/null
-          python "$tools" sign --dir release-assets --key "$key"
-          python "$tools" verify --dir release-assets --version "$VERSION" --public-key "$(python "$tools" pubkey --key "$key")"
+          node "$tools" keygen --out "$key" > /dev/null
+          node "$tools" sign --dir release-assets --key "$key"
+          node "$tools" verify --dir release-assets --version "$VERSION" --public-key "$(node "$tools" pubkey --key "$key")"
 
-      - name: Upload the checksummed files for signing
+      - name: Upload checksummed files for signing
         if: needs.prepare.outputs.dry_run == 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -363,19 +464,19 @@ jobs:
     needs: [prepare, assemble]
     if: needs.prepare.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
-    environment: release
+    environment: release-poe2
     steps:
       - name: Checkout release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up Python 3.14
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          python-version: "3.14"
+          node-version: "26"
 
-      - name: Download the checksummed files
+      - name: Download checksummed files
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-unsigned
@@ -384,22 +485,22 @@ jobs:
       - name: Sign SHA256SUMS.txt, then verify against pob2 public keys
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-          SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          SIGNING_KEY: ${{ secrets.POE2_RELEASE_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          tools=pob2_cli/packaging/release_tools.py
+          tools=poe2/apps/cli/scripts/release-tools.mjs
           if [ -z "$SIGNING_KEY" ]; then
-            echo "::error::The RELEASE_SIGNING_KEY secret is not set in the release environment; releases must be signed."
+            echo "::error::The POE2_RELEASE_SIGNING_KEY secret is not set in the release-poe2 environment; releases must be signed."
             exit 1
           fi
           key="$RUNNER_TEMP/release-signing-key.pem"
           trap 'rm -f "$key"' EXIT
           (umask 077; printf '%s\n' "$SIGNING_KEY" > "$key")
-          python "$tools" sign --dir release-assets --key "$key"
+          node "$tools" sign --dir release-assets --key "$key"
           rm -f "$key"
-          python "$tools" verify --dir release-assets --version "$VERSION"
+          node "$tools" verify --dir release-assets --version "$VERSION"
 
-      - name: Upload release assets
+      - name: Upload signed release assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets
@@ -426,15 +527,16 @@ jobs:
       - name: Checkout release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
 
-      - name: Set up Python 3.14
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          python-version: "3.14"
+          node-version: "26"
 
-      - name: Download release assets
+      - name: Download signed release assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-assets
@@ -448,7 +550,10 @@ jobs:
       - name: Create or refresh the draft release
         run: |
           set -euo pipefail
-          python pob2_cli/packaging/release_tools.py notes --version "$VERSION" > "$RUNNER_TEMP/notes.md"
+          prev_tag="$(git -c versionsort.suffix=- tag -l 'poe2-v[0-9]*' --sort=-v:refname \
+            | { if [ "$PRERELEASE" = true ]; then cat; else grep -Ev '\.[0-9]+-' || true; fi; } \
+            | awk -v cur="$TAG" 'found { print; exit } $0 == cur { found = 1 }' || true)"
+          node poe2/apps/cli/scripts/release-tools.mjs notes --version "$VERSION" --since "$prev_tag" --until "$TAG" > "$RUNNER_TEMP/notes.md"
           state="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo none)"
           if [ "$state" = false ]; then
             echo "::error::$TAG is already published; releases are never replaced."
@@ -457,17 +562,12 @@ jobs:
             gh release view "$TAG" --json assets --jq '.assets[].name' | while read -r name; do
               [ -f "release-assets/$name" ] || gh release delete-asset "$TAG" "$name" --yes
             done
+            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
           else
             pre=()
             if [ "$PRERELEASE" = true ]; then pre=(--prerelease); fi
-            notes_start=()
-            prev_tag="$(git tag -l 'poe2-v[0-9]*' --sort=-v:refname | awk -v cur="$TAG" 'found { print; exit } $0 == cur { found = 1 }' || true)"
-            if [ -z "$prev_tag" ]; then
-              prev_tag="$(git tag -l 'poe2-v[0-9]*' --sort=-v:refname | grep -vxF "$TAG" | head -n 1 || true)"
-            fi
-            if [ -n "$prev_tag" ]; then notes_start=(--notes-start-tag "$prev_tag"); fi
-            gh release create "$TAG" --draft --latest=false --verify-tag "${pre[@]}" "${notes_start[@]}" \
-              --title "pob24agents $TAG" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
+            gh release create "$TAG" --draft --latest=false --verify-tag "${pre[@]}" \
+              --title "pob4agents2 $TAG" --notes-file "$RUNNER_TEMP/notes.md"
           fi
           gh release upload "$TAG" release-assets/* --clobber
 
@@ -475,7 +575,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release download "$TAG" --dir "$RUNNER_TEMP/uploaded"
-          python pob2_cli/packaging/release_tools.py verify --dir "$RUNNER_TEMP/uploaded" --version "$VERSION"
+          node poe2/apps/cli/scripts/release-tools.mjs verify --dir "$RUNNER_TEMP/uploaded" --version "$VERSION"
 
       - name: Publish (never hijack /releases/latest)
         # PoE2 releases ALWAYS pass --latest=false so PoE1's /releases/latest channel stays isolated.
@@ -485,6 +585,31 @@ jobs:
           else
             gh release edit "$TAG" --draft=false --latest=false
           fi
+
+  latest-check:
+    name: Check /releases/latest still names a PoE1 release
+    needs: [prepare, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check /releases/latest
+        run: |
+          set -euo pipefail
+          if ! latest="$(gh release view --json tagName --jq .tagName 2>&1)"; then
+            echo "::error::Could not read /releases/latest: $latest"
+            exit 1
+          fi
+          case "$latest" in
+            v[0-9]*) echo "/releases/latest is $latest (PoE1)." ;;
+            *)
+              echo "::error::/releases/latest is $latest, not a PoE1 v* release. Mark the newest v* release as latest: gh release edit <v-tag> --latest"
+              exit 1
+              ;;
+          esac
 
   installer-posix:
     name: Install with install-poe2.sh (${{ matrix.os }})
@@ -503,11 +628,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up uv (for fallback wheel install)
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          enable-cache: false
-
       - name: Verify install-poe2.sh
         env:
           DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
@@ -521,9 +641,11 @@ jobs:
             export POB2_VERSION="$VERSION"
             bash install-poe2.sh
             export PATH="$POB2_BIN_DIR:$HOME/.local/bin:$PATH"
-            ver="$(pob2 --version)"
-            [ "${ver##* }" = "$VERSION" ] || { echo "::error::install-poe2.sh installed '$ver', expected $VERSION"; exit 1; }
-            [ -L "$POB2_BIN_DIR/pob2" ] || { echo "::error::install-poe2.sh did not install the standalone build"; exit 1; }
+            ver="$(pob2 --version --json | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); if (!d.ok) process.exit(1); process.stdout.write(String(d.version || ""));')"
+            [ "$ver" = "$VERSION" ] || { echo "::error::install-poe2.sh installed '$ver', expected $VERSION"; exit 1; }
+            [ -L "$POB2_BIN_DIR/pob2" ] || { echo "::error::install-poe2.sh did not install the standalone SEA symlink"; exit 1; }
+            POB2_OFFLINE=1 POB2_RUNTIME_DIR="$RUNNER_TEMP/pob2-rt" "$POB2_BIN_DIR/pob2" assets --json >/dev/null
+            POB2_OFFLINE=1 POB2_RUNTIME_DIR="$RUNNER_TEMP/pob2-rt" "$POB2_BIN_DIR/pob2" ground "Spirit" --json >/dev/null
             echo "install-poe2.sh OK: $ver"
           fi
 
@@ -554,12 +676,12 @@ jobs:
           if ($env:DRY_RUN -eq "false") {
             $dir = Join-Path $env:RUNNER_TEMP "pob2-install"
             ./install-poe2.ps1 -InstallDir $dir -NoPath -Version $env:VERSION
-            $ver = (& (Join-Path $dir "pob2.exe") --version).Trim()
-            if ($LASTEXITCODE -ne 0) { throw "Installed pob2.exe --version failed: $ver" }
-            if (($ver -split ' ')[-1] -ne $env:VERSION) {
-              throw "install-poe2.ps1 installed '$ver', expected $env:VERSION"
+            $verObj = (& (Join-Path $dir "pob2.exe") --version --json) | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or -not $verObj.ok) { throw "Installed pob2.exe --version --json failed" }
+            if ($verObj.version -ne $env:VERSION) {
+              throw "install-poe2.ps1 installed '$($verObj.version)', expected $env:VERSION"
             }
-            Write-Host "install-poe2.ps1 OK: $ver"
+            Write-Host "install-poe2.ps1 OK: $($verObj.version)"
           }
 
   scoop:
@@ -582,14 +704,19 @@ jobs:
           ref: main
           persist-credentials: true
 
+      - name: Set up Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+
       - name: Open and merge the manifest PR
         run: |
           set -euo pipefail
           gh release download "$TAG" --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP"
-          zip="pob24agents-$VERSION-windows-x64.zip"
+          zip="pob4agents2-$VERSION-windows-x64.zip"
           sha="$(awk -v f="$zip" '$2 == f || $2 == "*" f { print $1 }' "$RUNNER_TEMP/SHA256SUMS.txt")"
           [ -n "$sha" ] || { echo "::error::$zip is missing from SHA256SUMS.txt"; exit 1; }
-          python3 pob2_cli/packaging/release_tools.py update-scoop --manifest bucket/pob2.json --version "$VERSION" --sha256 "$sha"
+          node poe2/apps/cli/scripts/release-tools.mjs update-scoop --manifest bucket/pob2.json --version "$VERSION" --sha256 "$sha"
           if git diff --quiet -- bucket/pob2.json; then
             echo "bucket/pob2.json already points at $TAG."
             exit 0
@@ -610,26 +737,6 @@ jobs:
           if [ -z "$url" ]; then
             url="$(gh pr create --base main --head "$branch" \
               --title "chore(scoop): update pob2 manifest to $TAG" \
-              --body "Points \`scoop update pob2\` and PoE2 installers at the $TAG release. Opened by the PoE2 release workflow.")"
+              --body "Points \`scoop update pob2\` and PoE2 installers at the $TAG release. Opened by the PoE2 SEA release workflow.")"
           fi
           gh pr merge "$url" --squash --delete-branch
-
-  publish-pypi:
-    name: Publish pob24agents to PyPI
-    needs: [prepare, publish, installer, installer-posix]
-    if: vars.ENABLE_PYPI == 'true' && needs.prepare.outputs.prerelease == 'false'
-    runs-on: ubuntu-latest
-    environment:
-      name: pypi
-      url: https://pypi.org/p/pob24agents
-    permissions:
-      id-token: write
-    steps:
-      - name: Download pob24agents
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: asset-python
-          path: dist/
-
-      - name: Publish to PyPI via Trusted Publishing
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

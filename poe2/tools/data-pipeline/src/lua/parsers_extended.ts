@@ -1,0 +1,531 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import fs from "node:fs";
+import path from "node:path";
+import {
+  type Pob2LiquidEmotion,
+  Pob2LiquidEmotionSchema,
+  type Pob2MiscData,
+  Pob2MiscDataSchema,
+  type Pob2SkillMetadata,
+  Pob2SkillMetadataSchema,
+  type Pob2SkillQualityStat,
+  type Pob2TreeClass,
+  type Pob2TreeInstillNode,
+  type Pob2TreeSummary,
+  Pob2TreeSummarySchema,
+} from "../common/schemas.js";
+import { assertJsonDepth, parseJsonSafely } from "../guards.js";
+import {
+  type Pob2Gem,
+  Pob2GemSchema,
+  type Pob2UniqueItem,
+  Pob2UniqueItemSchema,
+  parseWithSchema,
+} from "../schemas.js";
+import { isRecord, isUnknownArray } from "../types.js";
+import {
+  isLuaTable,
+  luaBoolean,
+  luaNumber,
+  luaString,
+  luaStringArray,
+  parseLuaIndexedTable,
+  parseLuaPropertyAssignments,
+  parseLuaReturnTable,
+} from "./lua_reader.js";
+
+const EMOTION_TIER_ORDER: readonly string[] = [
+  "Ire",
+  "Guilt",
+  "Greed",
+  "Paranoia",
+  "Envy",
+  "Disgust",
+  "Despair",
+  "Fear",
+  "Suffering",
+  "Isolation",
+  "Melancholy",
+  "Ferocity",
+  "Contempt",
+] as const;
+
+const ROMAN_TIER_MAP: Readonly<Record<string, number>> = {
+  I: 1,
+  II: 2,
+  III: 3,
+  IV: 4,
+  V: 5,
+};
+
+export interface ParsedLiquidEmotionsResult {
+  readonly emotions: readonly Pob2LiquidEmotion[];
+  readonly excludedJewelEmotions: readonly string[];
+}
+
+function extractShortEmotionName(liveName: string): string {
+  const parts = liveName.trim().split(/\s+/);
+  return parts[parts.length - 1] ?? liveName.trim();
+}
+
+export function parseLiquidEmotionsLua(source: string): ParsedLiquidEmotionsResult {
+  const tbl = parseLuaReturnTable(source);
+  const emotions: Pob2LiquidEmotion[] = [];
+  const excludedJewelEmotions: string[] = [];
+
+  for (const [id, rawVal] of Object.entries(tbl.entries)) {
+    if (!isLuaTable(rawVal)) {
+      throw new Error(`Invalid LiquidEmotions.lua entry '${id}': expected Lua table`);
+    }
+    const e = rawVal.entries;
+    const liveName = luaString(e.name) ?? "";
+    const radiusJewel = luaBoolean(e.radiusJewel) ?? liveName.startsWith("Ancient ");
+    const tierLevel = luaNumber(e.tierLevel) ?? 1;
+    const short = extractShortEmotionName(liveName);
+    const legacyName = `Distilled ${short}`;
+
+    const entry = parseWithSchema(
+      Pob2LiquidEmotionSchema,
+      { id, short, legacyName, liveName, tierLevel, radiusJewel },
+      `LiquidEmotions.lua[${id}]`,
+    );
+
+    if (entry.radiusJewel) {
+      excludedJewelEmotions.push(entry.liveName);
+    } else {
+      emotions.push(entry);
+    }
+  }
+
+  emotions.sort((a, b) => {
+    const idxA = EMOTION_TIER_ORDER.indexOf(a.short);
+    const idxB = EMOTION_TIER_ORDER.indexOf(b.short);
+    if (idxA !== -1 && idxB !== -1) {
+      return idxA - idxB;
+    }
+    if (idxA !== -1) {
+      return -1;
+    }
+    if (idxB !== -1) {
+      return 1;
+    }
+    return a.tierLevel - b.tierLevel || a.short.localeCompare(b.short);
+  });
+  excludedJewelEmotions.sort();
+
+  return { emotions, excludedJewelEmotions };
+}
+
+export function parseMiscLua(source: string): Pob2MiscData {
+  const props = parseLuaPropertyAssignments(source, "data");
+
+  const goldRespecPrices: number[] = [];
+  const goldVal = props.goldRespecPrices;
+  if (isLuaTable(goldVal)) {
+    for (const elem of goldVal.array) {
+      if (typeof elem === "number" && Number.isFinite(elem)) {
+        goldRespecPrices.push(Math.round(elem));
+      }
+    }
+  }
+
+  const gameConstants: Record<string, number> = {};
+  const gcVal = props.gameConstants;
+  if (isLuaTable(gcVal)) {
+    for (const [rawKey, rawNum] of Object.entries(gcVal.entries)) {
+      const key = rawKey.trim();
+      if (key.length > 0 && typeof rawNum === "number" && Number.isFinite(rawNum)) {
+        gameConstants[key] = rawNum;
+      }
+    }
+  }
+
+  const characterConstants: Record<string, number> = {};
+  const ccVal = props.characterConstants;
+  if (isLuaTable(ccVal)) {
+    for (const [rawKey, rawNum] of Object.entries(ccVal.entries)) {
+      const key = rawKey.trim();
+      if (key.length > 0 && typeof rawNum === "number" && Number.isFinite(rawNum)) {
+        characterConstants[key] = rawNum;
+      }
+    }
+  }
+
+  return parseWithSchema(
+    Pob2MiscDataSchema,
+    { goldRespecPrices, gameConstants, characterConstants },
+    "Misc.lua",
+  );
+}
+
+export function parseSkillsLua(source: string): Map<string, Pob2SkillMetadata> {
+  const rawMap = parseLuaIndexedTable(source, "skills");
+  const out = new Map<string, Pob2SkillMetadata>();
+
+  for (const [skillId, rawVal] of Object.entries(rawMap)) {
+    if (!isLuaTable(rawVal)) {
+      continue;
+    }
+    const e = rawVal.entries;
+    const name = luaString(e.name);
+    const support = luaBoolean(e.support) ?? false;
+    const isLineage = luaBoolean(e.isLineage) ?? false;
+    const gemFamily = luaStringArray(e.gemFamily);
+
+    let spiritReservationFlat: number | undefined;
+    if (isLuaTable(e.levels)) {
+      const lvl1 = e.levels.entries["1"] ?? e.levels.array[0];
+      if (isLuaTable(lvl1)) {
+        spiritReservationFlat =
+          luaNumber(lvl1.entries.spiritReservationFlat) ??
+          luaNumber(lvl1.entries.spiritReservation);
+      }
+    }
+
+    const qualityStats: Pob2SkillQualityStat[] = [];
+    if (isLuaTable(e.qualityStats)) {
+      for (const qItem of e.qualityStats.array) {
+        if (!isLuaTable(qItem)) {
+          continue;
+        }
+        const stat = typeof qItem.array[0] === "string" ? qItem.array[0] : undefined;
+        const perQuality = typeof qItem.array[1] === "number" ? qItem.array[1] : undefined;
+        if (stat !== undefined && stat.length > 0 && perQuality !== undefined) {
+          qualityStats.push({ stat, perQuality });
+        }
+      }
+    }
+
+    const parsed = parseWithSchema(
+      Pob2SkillMetadataSchema,
+      {
+        skillId,
+        support,
+        isLineage,
+        gemFamily,
+        qualityStats,
+        ...(name !== undefined ? { name } : {}),
+        ...(spiritReservationFlat !== undefined ? { spiritReservationFlat } : {}),
+      },
+      `Skills.lua[${skillId}]`,
+    );
+    out.set(skillId, parsed);
+  }
+
+  return out;
+}
+
+export function parseSupportRomanTier(name: string): number | undefined {
+  const match = /\s+(I|II|III|IV|V)$/.exec(name.trim());
+  const token = match?.[1];
+  return token !== undefined ? ROMAN_TIER_MAP[token] : undefined;
+}
+
+export interface SpiritSupportRecord {
+  readonly name: string;
+  readonly skillId: string;
+  readonly spiritCost: number;
+  readonly downgradeTo: string | null;
+}
+
+export function enrichGemsWithSkills(
+  gems: readonly Pob2Gem[],
+  skills: ReadonlyMap<string, Pob2SkillMetadata>,
+): {
+  readonly gems: readonly Pob2Gem[];
+  readonly spiritSupports: readonly SpiritSupportRecord[];
+} {
+  const enriched: Pob2Gem[] = [];
+  const rawSpiritSupports: Array<{
+    name: string;
+    skillId: string;
+    spiritCost: number;
+    familyKey: string;
+    tier: number;
+  }> = [];
+  const seenSkillIds = new Set<string>();
+
+  for (const gem of gems) {
+    const skill = skills.get(gem.grantedEffectId);
+    const isLineage = gem.isLineage || (skill?.isLineage ?? false);
+    const spiritCost = gem.spiritCost ?? skill?.spiritReservationFlat;
+    const supportTier = gem.isSupport ? parseSupportRomanTier(gem.name) : undefined;
+    const qualityStats =
+      skill !== undefined && skill.qualityStats.length > 0 ? skill.qualityStats : gem.qualityStats;
+    const gemFamily = gem.gemFamily ?? skill?.gemFamily[0];
+
+    const updated = parseWithSchema(
+      Pob2GemSchema,
+      {
+        ...gem,
+        isLineage,
+        ...(supportTier !== undefined ? { supportTier } : {}),
+        ...(gemFamily !== undefined ? { gemFamily } : {}),
+        ...(spiritCost !== undefined ? { spiritCost } : {}),
+        ...(qualityStats !== undefined ? { qualityStats } : {}),
+      },
+      `EnrichedGem[${gem.id}]`,
+    );
+    enriched.push(updated);
+
+    if (updated.isSupport && spiritCost !== undefined && spiritCost > 0) {
+      seenSkillIds.add(updated.grantedEffectId);
+      rawSpiritSupports.push({
+        name: updated.name,
+        skillId: updated.grantedEffectId,
+        spiritCost,
+        familyKey: updated.gemFamily ?? updated.name.replace(/\s+(?:I|II|III|IV|V)$/, ""),
+        tier: supportTier ?? 1,
+      });
+    }
+  }
+
+  for (const skill of skills.values()) {
+    if (
+      skill.support &&
+      skill.spiritReservationFlat !== undefined &&
+      skill.spiritReservationFlat > 0 &&
+      !seenSkillIds.has(skill.skillId) &&
+      skill.name !== undefined
+    ) {
+      const tier = parseSupportRomanTier(skill.name) ?? 1;
+      rawSpiritSupports.push({
+        name: skill.name,
+        skillId: skill.skillId,
+        spiritCost: skill.spiritReservationFlat,
+        familyKey: skill.gemFamily[0] ?? skill.name.replace(/\s+(?:I|II|III|IV|V)$/, ""),
+        tier,
+      });
+    }
+  }
+
+  const byFamily = new Map<string, Array<{ name: string; tier: number; spiritCost: number }>>();
+  for (const sp of rawSpiritSupports) {
+    const list = byFamily.get(sp.familyKey) ?? [];
+    list.push({ name: sp.name, tier: sp.tier, spiritCost: sp.spiritCost });
+    byFamily.set(sp.familyKey, list);
+  }
+  for (const list of byFamily.values()) {
+    list.sort((a, b) => a.tier - b.tier || a.spiritCost - b.spiritCost);
+  }
+
+  const spiritSupports: SpiritSupportRecord[] = rawSpiritSupports
+    .map((sp) => {
+      const familyList = byFamily.get(sp.familyKey) ?? [];
+      const lower = [...familyList]
+        .reverse()
+        .find((cand) => cand.tier < sp.tier && cand.spiritCost <= sp.spiritCost);
+      return {
+        name: sp.name,
+        skillId: sp.skillId,
+        spiritCost: sp.spiritCost,
+        downgradeTo: lower?.name ?? null,
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  return { gems: enriched, spiritSupports };
+}
+
+/**
+ * Extracts dynamically constructed unique definitions from `Uniques/Special/Generated.lua`
+ * (`local <var> = { "<Name>", "<BaseType>", ... }` + `table.insert(data.uniques.generated, ...)`).
+ */
+export function parseGeneratedUniquesLua(source: string): Pob2UniqueItem[] {
+  const out: Pob2UniqueItem[] = [];
+  const tableDefRe = /local\s+([A-Za-z_]\w*)\s*=\s*\{([\s\S]*?)\}/g;
+  const insertRe =
+    /table\.insert\(\s*data\.uniques\.generated\s*,\s*table\.concat\(\s*([A-Za-z_]\w*)\b/g;
+
+  const targetVars = new Set<string>();
+  for (const m of source.matchAll(insertRe)) {
+    const varName = m[1];
+    if (varName !== undefined) {
+      targetVars.add(varName);
+    }
+  }
+
+  const stringLitRe = /"((?:[^"\\]|\\.)*)"/g;
+  const seenNames = new Set<string>();
+
+  for (const defMatch of source.matchAll(tableDefRe)) {
+    const varName = defMatch[1];
+    if (varName === undefined || (targetVars.size > 0 && !targetVars.has(varName))) {
+      continue;
+    }
+    const tableBody = defMatch[2] ?? "";
+    const lines: string[] = [];
+    for (const sMatch of tableBody.matchAll(stringLitRe)) {
+      const rawStr = sMatch[1];
+      if (rawStr !== undefined && rawStr.trim().length > 0) {
+        lines.push(rawStr.replace(/\\"/g, '"').trim());
+      }
+    }
+    const name = lines[0];
+    const baseType = lines[1];
+    if (name === undefined || baseType === undefined || seenNames.has(name)) {
+      continue;
+    }
+    if (name.startsWith("Variant:") || name.startsWith("Source:")) {
+      continue;
+    }
+    seenNames.add(name);
+    let league: string | undefined;
+    let sourceStr: string | undefined;
+    const mods: string[] = [];
+    for (const ln of lines.slice(2)) {
+      if (ln.startsWith("League:")) {
+        league = ln.slice("League:".length).trim();
+      } else if (ln.startsWith("Source:")) {
+        sourceStr = ln.slice("Source:".length).trim();
+      } else if (
+        !ln.startsWith("Limited to:") &&
+        !ln.startsWith("Has Alt Variant") &&
+        !ln.startsWith("Radius:") &&
+        !ln.startsWith("Implicits:")
+      ) {
+        mods.push(ln);
+      }
+    }
+    out.push(
+      parseWithSchema(
+        Pob2UniqueItemSchema,
+        {
+          name,
+          baseType,
+          itemClass: "Generated",
+          variantCount: 1,
+          mods,
+          ...(league !== undefined && league.length > 0 ? { league } : {}),
+          ...(sourceStr !== undefined && sourceStr.length > 0 ? { source: sourceStr } : {}),
+        },
+        `Generated.lua[${name}]`,
+      ),
+    );
+  }
+
+  out.sort((a, b) => a.name.localeCompare(b.name));
+  return out;
+}
+
+export function parseTreeJson(raw: unknown, treeVersion: string): Pob2TreeSummary {
+  assertJsonDepth(raw, `TreeData/${treeVersion}/tree.json`);
+  if (!isRecord(raw)) {
+    throw new Error(`Invalid tree.json for ${treeVersion}: root must be an object`);
+  }
+
+  const classes: Pob2TreeClass[] = [];
+  if (isUnknownArray(raw.classes)) {
+    for (const cls of raw.classes) {
+      if (!isRecord(cls) || typeof cls.name !== "string" || cls.name.trim().length === 0) {
+        continue;
+      }
+      const ascendancies: string[] = [];
+      if (isUnknownArray(cls.ascendancies)) {
+        for (const asc of cls.ascendancies) {
+          if (isRecord(asc) && typeof asc.name === "string" && asc.name.trim().length > 0) {
+            ascendancies.push(asc.name.trim());
+          }
+        }
+      }
+      classes.push({ name: cls.name.trim(), ascendancies });
+    }
+  }
+
+  const jewelSlots: number[] = [];
+  if (isUnknownArray(raw.jewelSlots)) {
+    for (const slot of raw.jewelSlots) {
+      if (typeof slot === "number" && Number.isInteger(slot) && slot >= 0) {
+        jewelSlots.push(slot);
+      }
+    }
+  }
+  jewelSlots.sort((a, b) => a - b);
+
+  const instills: Pob2TreeInstillNode[] = [];
+  if (isRecord(raw.nodes)) {
+    for (const [key, nodeVal] of Object.entries(raw.nodes)) {
+      if (
+        !isRecord(nodeVal) ||
+        typeof nodeVal.name !== "string" ||
+        !isUnknownArray(nodeVal.recipe)
+      ) {
+        continue;
+      }
+      const rec = nodeVal.recipe.filter(
+        (item): item is string => typeof item === "string" && item.length > 0,
+      );
+      if (rec.length !== 3) {
+        continue;
+      }
+      const r0 = rec[0];
+      const r1 = rec[1];
+      const r2 = rec[2];
+      if (r0 === undefined || r1 === undefined || r2 === undefined) {
+        continue;
+      }
+      const nodeId =
+        typeof nodeVal.skill === "number" && Number.isInteger(nodeVal.skill)
+          ? nodeVal.skill
+          : Number.parseInt(key, 10);
+      if (!Number.isInteger(nodeId) || nodeId < 0) {
+        continue;
+      }
+      const stats = isUnknownArray(nodeVal.stats)
+        ? nodeVal.stats.filter((s): s is string => typeof s === "string")
+        : [];
+      instills.push({ nodeId, name: nodeVal.name, recipe: [r0, r1, r2], stats });
+    }
+  }
+  instills.sort((a, b) => a.name.localeCompare(b.name) || a.nodeId - b.nodeId);
+
+  return parseWithSchema(
+    Pob2TreeSummarySchema,
+    { treeVersion, classes, jewelSlots, instills },
+    `TreeData/${treeVersion}/tree.json`,
+  );
+}
+
+function compareTreeVersions(a: string, b: string): number {
+  const partsA = a.split("_").map((n) => Number.parseInt(n, 10));
+  const partsB = b.split("_").map((n) => Number.parseInt(n, 10));
+  const maxLen = Math.max(partsA.length, partsB.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    const va = partsA[i] ?? 0;
+    const vb = partsB[i] ?? 0;
+    if (va !== vb) {
+      return va - vb;
+    }
+  }
+  return 0;
+}
+
+export function discoverLatestTreeJson(
+  poe2RootDir: string,
+): { readonly treeVersion: string; readonly treeJsonPath: string } | null {
+  const treeDataDir = path.join(poe2RootDir, "TreeData");
+  if (!fs.existsSync(treeDataDir)) {
+    return null;
+  }
+  const candidates = fs
+    .readdirSync(treeDataDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && /^\d+_\d+$/.test(entry.name))
+    .map((entry) => ({
+      treeVersion: entry.name,
+      treeJsonPath: path.join(treeDataDir, entry.name, "tree.json"),
+    }))
+    .filter((item) => fs.existsSync(item.treeJsonPath))
+    .sort((a, b) => compareTreeVersions(a.treeVersion, b.treeVersion));
+
+  return candidates[candidates.length - 1] ?? null;
+}
+
+export function readLatestTreeSummary(poe2RootDir: string): Pob2TreeSummary | null {
+  const discovered = discoverLatestTreeJson(poe2RootDir);
+  if (discovered === null) {
+    return null;
+  }
+  const text = fs.readFileSync(discovered.treeJsonPath, "utf8");
+  const raw = parseJsonSafely(text, discovered.treeJsonPath);
+  return parseTreeJson(raw, discovered.treeVersion);
+}

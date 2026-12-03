@@ -1,0 +1,70 @@
+[build-system]
+# 77 is the first setuptools with PEP 639 license expressions and license-files.
+requires = ["setuptools>=77.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pob4agents"
+dynamic = ["version"]
+description = "Path of Building headless daemon and high-SNR CLI for agents"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE", "NOTICES.md"]
+requires-python = ">=3.11"
+keywords = ["path-of-exile", "path-of-building", "pob", "cli", "agent"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+]
+dependencies = [
+    "click>=8.1.0",
+    "httpx[socks]>=0.25.0",
+    "tabulate>=0.9.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "build>=1.2.0",
+    "pyinstaller>=6.0.0",
+    "ruff>=0.17.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/exilemoulei/pob4agents"
+Repository = "https://github.com/exilemoulei/pob4agents"
+Issues = "https://github.com/exilemoulei/pob4agents/issues"
+
+[project.scripts]
+pob = "pob_cli.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "pob_cli.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+# Keep in step with pob.spec: timeless_prng.lua reads data/*.lua.gz; APT supplements use data/*.json.gz; changelog uses data/CHANGELOG.md; `pob setup` deploys skill/.
+pob_cli = ["data/*.json", "data/*.json.gz", "data/*.lua.gz", "data/*.md", "lua/*.lua", "skill/*.md", "skill/references/*.md"]
+
+[tool.ruff]
+src = ["src"]
+target-version = "py311"
+line-length = 108
+extend-exclude = ["build", "dist", "*.egg-info"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "PIE", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["pob_cli"]
+

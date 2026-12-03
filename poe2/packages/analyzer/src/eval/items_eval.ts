@@ -1,0 +1,424 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import {
+  AppError,
+  type BridgeTransport,
+  EXIT_CODES,
+  GAME_ID,
+  normalizePoe2EquipmentSlot,
+  readStringOr,
+} from "@pob4agents/core";
+import {
+  BuildTransaction,
+  captureDigest,
+  type EngineMethodParams,
+  restoreSnapshot,
+  takeSnapshot,
+} from "@pob4agents/lua-bridge";
+import { attachVersionStamp, type VersionStampMeta } from "../version_stamp.js";
+import {
+  type AnalyzerWorker,
+  ensureAnalyzerWorker,
+  fetchBuildInfoOrEmpty,
+  pctDelta,
+  readFiniteNumber,
+  readInteger,
+  readRecord,
+  readRecordArray,
+  resolveWorkerPobVersion,
+  roundTo,
+  workerStampOptions,
+} from "../worker_adapter.js";
+
+// ============================================================================
+// `item db` Unique Slot Ranker (`unique_rank_kernel.lua`)
+// ============================================================================
+
+export interface RankUniquesOptions {
+  readonly slot: string;
+  readonly stat?: string | undefined;
+  readonly top?: number | undefined;
+  readonly evalSanctified?: boolean | undefined;
+  readonly maxScan?: number | undefined;
+}
+
+export interface RankUniquesResult extends VersionStampMeta {
+  readonly ok: true;
+  readonly game: "poe2";
+  readonly slot: string;
+  readonly stat: string;
+  readonly baseStat: number;
+  readonly baseDps: number;
+  readonly baseEhp: number;
+  readonly scannedCount: number;
+  readonly results: ReadonlyArray<Readonly<Record<string, unknown>>>;
+  readonly elapsedMs: number;
+}
+
+export async function rankUniquesForBuild(
+  workerOrTransport: AnalyzerWorker | BridgeTransport,
+  options: RankUniquesOptions,
+): Promise<RankUniquesResult> {
+  const worker = ensureAnalyzerWorker(workerOrTransport);
+  const canonSlot = normalizePoe2EquipmentSlot(options.slot, { command: "item db" });
+  const top = Math.max(1, Math.min(Math.trunc(options.top ?? 15), 50));
+  const maxScan = Math.max(10, Math.min(Math.trunc(options.maxScan ?? 300), 600));
+  const evalSanctified = options.evalSanctified ?? true;
+
+  const stat = options.stat?.trim() ?? "";
+  const rpcParams: EngineMethodParams["rank_uniques_slot"] = {
+    slot: canonSlot,
+    top,
+    evalSanctified,
+    maxScan,
+    ...(stat.length > 0 ? { stat } : {}),
+  };
+
+  const res = await worker.call("rank_uniques_slot", rpcParams, 60_000);
+  const info = await fetchBuildInfoOrEmpty(worker);
+
+  return attachVersionStamp(
+    {
+      ok: true as const,
+      game: GAME_ID,
+      slot: readStringOr(res, "slot") || canonSlot,
+      stat: readStringOr(res, "stat") || options.stat || "CombinedDPS",
+      baseStat: readFiniteNumber(res, "baseStat", 0),
+      baseDps: readFiniteNumber(res, "baseDps", 0),
+      baseEhp: readFiniteNumber(res, "baseEhp", 0),
+      scannedCount: readInteger(res, "scannedCount", 0),
+      results: readRecordArray(res, "results"),
+      elapsedMs: readFiniteNumber(res, "elapsedMs", 0),
+    },
+    workerStampOptions(worker, info),
+  );
+}
+
+// ============================================================================
+// #37 `item inspect --ablate`: Single-Batch Marginal Affix Ablation
+// ============================================================================
+
+const IMPLICITS_RE = /^Implicits:\s*(\d+)\s*$/i;
+const META_HEADER_RE =
+  /^(?:Rarity:|Item Class:|Unique ID:|Item Level:|Quality:|Sockets:|Rune:|LevelReq:|Implicits:|Variant:|Selected |Has Alt |League:|Radius:|Limited to:|Armour:|Evasion:|Energy Shield:|Block Chance:|Physical Damage:|Elemental Damage:|Chaos Damage:|Critical Hit Chance:|Attacks per Second:|Requirements:|Str:|Dex:|Int:|Level:|--------$|Corrupted$|Mirrored$|Sanctified$)/i;
+
+export interface AblationVariantSpec {
+  readonly lineIndex: number;
+  readonly lineText: string;
+  readonly section: "implicit" | "explicit";
+  readonly ablatedRaw: string;
+}
+
+export interface AffixAblationRow {
+  readonly rank: number;
+  readonly lineIndex: number;
+  readonly section: "implicit" | "explicit";
+  readonly affixLine: string;
+  readonly marginalDps: number;
+  readonly marginalDpsPct: number;
+  readonly marginalEhp: number;
+  readonly marginalEhpPct: number;
+  readonly marginalLife: number;
+  readonly marginalSpirit: number;
+  readonly isLoadBearing: boolean;
+}
+
+export interface AblateItemAffixesOptions {
+  readonly slot: string;
+  readonly rawItemText?: string | undefined;
+  readonly includeImplicits?: boolean | undefined;
+}
+
+export interface AblateItemAffixesResult extends VersionStampMeta {
+  readonly ok: true;
+  readonly game: "poe2";
+  readonly slot: string;
+  readonly itemName: string;
+  readonly evaluationMode: "trade_eval_batch" | "cow_single_batch";
+  readonly baselineDps: number;
+  readonly baselineEhp: number;
+  readonly baselineLife: number;
+  readonly baselineSpirit: number;
+  readonly affixCount: number;
+  readonly ablations: readonly AffixAblationRow[];
+}
+
+export function generateItemAblationVariants(
+  rawText: string,
+  includeImplicits = true,
+): readonly AblationVariantSpec[] {
+  const lines = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  let implicitsIdx = -1;
+  let implicitsCount = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = (lines[i] ?? "").trim();
+    const m = IMPLICITS_RE.exec(trimmed);
+    if (m?.[1] !== undefined) {
+      implicitsIdx = i;
+      implicitsCount = Number.parseInt(m[1], 10);
+      break;
+    }
+  }
+
+  const variants: AblationVariantSpec[] = [];
+  let startIdx = 0;
+  if (implicitsIdx >= 0) {
+    startIdx = implicitsIdx + 1;
+  } else {
+    // Skip name/base header lines before modifiers.
+    for (let i = 0; i < lines.length; i += 1) {
+      if ((lines[i] ?? "").trim().startsWith("Rarity:")) {
+        startIdx = Math.min(lines.length, i + 3);
+        break;
+      }
+    }
+  }
+
+  for (let i = startIdx; i < lines.length; i += 1) {
+    const rawLine = lines[i] ?? "";
+    const trimmed = rawLine.trim();
+    if (trimmed.length === 0 || META_HEADER_RE.test(trimmed)) {
+      continue;
+    }
+    const isImplicit = implicitsIdx >= 0 && i > implicitsIdx && i <= implicitsIdx + implicitsCount;
+    if (isImplicit && !includeImplicits) {
+      continue;
+    }
+
+    const cloned = [...lines];
+    cloned.splice(i, 1);
+    if (isImplicit && implicitsIdx >= 0) {
+      cloned[implicitsIdx] = `Implicits: ${Math.max(0, implicitsCount - 1)}`;
+    }
+    variants.push({
+      lineIndex: i,
+      lineText: trimmed,
+      section: isImplicit ? "implicit" : "explicit",
+      ablatedRaw: cloned.join("\n"),
+    });
+  }
+  return variants;
+}
+
+async function resolveTargetSlotItemRaw(
+  worker: AnalyzerWorker,
+  canonSlot: string,
+  explicitRaw?: string,
+): Promise<{ readonly itemName: string; readonly rawText: string }> {
+  if (explicitRaw !== undefined && explicitRaw.trim().length > 0) {
+    const firstNonHeader = explicitRaw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.length > 0 && !l.startsWith("Rarity:") && !l.startsWith("Item Class:"));
+    return { itemName: firstNonHeader ?? canonSlot, rawText: explicitRaw };
+  }
+
+  const listing = await worker.call("list_items", {});
+  const slots = readRecordArray(listing, "slots");
+  const items = readRecordArray(listing, "items");
+  const slotObj = slots.find(
+    (s) => readStringOr(s, "name").toLowerCase() === canonSlot.toLowerCase(),
+  );
+  const selId =
+    slotObj !== undefined
+      ? readInteger(slotObj, "selItemId", 0) ||
+        readInteger(slotObj, "selectedId", 0) ||
+        readInteger(slotObj, "itemId", 0)
+      : 0;
+  if (selId <= 0) {
+    throw new AppError(
+      "POE2-INVALID-SLOT",
+      "InvalidSlot",
+      `Slot '${canonSlot}' has no equipped item to ablate.`,
+      {
+        exitCode: EXIT_CODES.INVALID_ARGS,
+      },
+    );
+  }
+  const meta = items.find((it) => readInteger(it, "id", 0) === selId);
+  let rawText = meta !== undefined ? readStringOr(meta, "raw") : "";
+  if (rawText.length === 0) {
+    const rawRes = await worker.call("item_raw", { id: selId });
+    rawText = readStringOr(rawRes, "raw");
+  }
+  if (rawText.trim().length === 0) {
+    throw new AppError(
+      "POE2-INVALID-SLOT",
+      "InvalidSlot",
+      `Equipped item #${selId} in '${canonSlot}' returned empty raw text.`,
+      {
+        exitCode: EXIT_CODES.INVALID_ARGS,
+      },
+    );
+  }
+  const itemName =
+    (meta !== undefined ? readStringOr(meta, "name") || readStringOr(meta, "baseName") : "") ||
+    `Item #${selId}`;
+  return { itemName, rawText };
+}
+
+export async function ablateItemAffixes(
+  workerOrTransport: AnalyzerWorker | BridgeTransport,
+  options: AblateItemAffixesOptions,
+): Promise<AblateItemAffixesResult> {
+  const worker = ensureAnalyzerWorker(workerOrTransport);
+  const canonSlot = normalizePoe2EquipmentSlot(options.slot, { command: "item inspect --ablate" });
+  const { itemName, rawText } = await resolveTargetSlotItemRaw(
+    worker,
+    canonSlot,
+    options.rawItemText,
+  );
+  const variants = generateItemAblationVariants(rawText, options.includeImplicits ?? true);
+
+  const baseDigest = await captureDigest(worker);
+  const baselineDps = typeof baseDigest.primaryDps === "number" ? baseDigest.primaryDps : 0;
+  const baselineEhp = typeof baseDigest.totalEhp === "number" ? baseDigest.totalEhp : 0;
+  const baselineLife = typeof baseDigest.life === "number" ? baseDigest.life : 0;
+  const baselineSpirit = typeof baseDigest.spirit === "number" ? baseDigest.spirit : 0;
+
+  if (variants.length === 0) {
+    return attachVersionStamp(
+      {
+        ok: true as const,
+        game: GAME_ID,
+        slot: canonSlot,
+        itemName,
+        evaluationMode: "trade_eval_batch" as const,
+        baselineDps: roundTo(baselineDps, 2),
+        baselineEhp: roundTo(baselineEhp, 2),
+        baselineLife: roundTo(baselineLife, 2),
+        baselineSpirit: roundTo(baselineSpirit, 2),
+        affixCount: 0,
+        ablations: [],
+      },
+      {
+        pob2Version: resolveWorkerPobVersion(worker),
+        treeVersion: readStringOr(baseDigest.buildInfo, "treeVersion") || undefined,
+      },
+    );
+  }
+
+  let evaluationMode: "trade_eval_batch" | "cow_single_batch" = "trade_eval_batch";
+  const rows: Array<Omit<AffixAblationRow, "rank">> = [];
+
+  // Attempt single-batch zero-mutation `trade_eval_items` first when supported.
+  let batchSucceeded = false;
+  if (variants.length <= 50) {
+    try {
+      const batchItems = variants.map((v, i) => ({ id: `ablate_${i}`, itemText: v.ablatedRaw }));
+      const batchRes = await worker.call("trade_eval_items", {
+        slotName: canonSlot,
+        items: batchItems,
+      });
+      const resRows = readRecordArray(batchRes, "results");
+      if (resRows.length === variants.length && resRows.every((r) => r.valid === true)) {
+        for (let i = 0; i < variants.length; i += 1) {
+          const v = variants[i];
+          const r = resRows[i];
+          if (v === undefined || r === undefined) continue;
+          const dpsDeltaWhenRemovedPct = readFiniteNumber(r, "dpsPct", 0);
+          const ehpDeltaWhenRemovedPct = readFiniteNumber(r, "ehpPct", 0);
+          const marginalDpsPct = roundTo(-dpsDeltaWhenRemovedPct, 2);
+          const marginalEhpPct = roundTo(-ehpDeltaWhenRemovedPct, 2);
+          const marginalDps = roundTo((baselineDps * marginalDpsPct) / 100, 2);
+          const marginalEhp = roundTo((baselineEhp * marginalEhpPct) / 100, 2);
+          rows.push({
+            lineIndex: v.lineIndex,
+            section: v.section,
+            affixLine: v.lineText,
+            marginalDps,
+            marginalDpsPct,
+            marginalEhp,
+            marginalEhpPct,
+            marginalLife: 0,
+            marginalSpirit: 0,
+            isLoadBearing: Math.abs(marginalDpsPct) >= 5 || Math.abs(marginalEhpPct) >= 5,
+          });
+        }
+        batchSucceeded = true;
+      }
+    } catch {
+      batchSucceeded = false;
+    }
+  }
+
+  // Fallback: single outer CoW snapshot evaluating all ablated variants in 1 transaction.
+  if (!batchSucceeded) {
+    evaluationMode = "cow_single_batch";
+    const tx = new BuildTransaction(worker, { scope: "ACTIVE_SETS", willCommit: false });
+    await tx.begin(baseDigest);
+    const snap = tx.base ?? (await takeSnapshot(worker, { baselineDigest: baseDigest }));
+    try {
+      for (let i = 0; i < variants.length; i += 1) {
+        const v = variants[i];
+        if (v === undefined) continue;
+        if (i > 0) {
+          await restoreSnapshot(worker, snap, { drop: false, rebuild: false });
+        }
+        await worker.call("add_item", { raw: v.ablatedRaw, slotName: canonSlot });
+        const stRes = await worker.call("get_stats", {});
+        const st = readRecord(stRes, "stats");
+        const afterDps =
+          readFiniteNumber(st, "FullDPS", 0) > 0
+            ? readFiniteNumber(st, "FullDPS", 0)
+            : readFiniteNumber(st, "CombinedDPS", readFiniteNumber(st, "TotalDPS", 0));
+        const afterEhp = readFiniteNumber(st, "TotalEHP", 0);
+        const afterLife = readFiniteNumber(st, "Life", 0);
+        const afterSpirit = readFiniteNumber(st, "Spirit", 0);
+
+        const marginalDps = roundTo(baselineDps - afterDps, 2);
+        const marginalEhp = roundTo(baselineEhp - afterEhp, 2);
+        const marginalLife = roundTo(baselineLife - afterLife, 2);
+        const marginalSpirit = roundTo(baselineSpirit - afterSpirit, 2);
+        const marginalDpsPct = pctDelta(marginalDps, baselineDps, 2);
+        const marginalEhpPct = pctDelta(marginalEhp, baselineEhp, 2);
+
+        rows.push({
+          lineIndex: v.lineIndex,
+          section: v.section,
+          affixLine: v.lineText,
+          marginalDps,
+          marginalDpsPct,
+          marginalEhp,
+          marginalEhpPct,
+          marginalLife,
+          marginalSpirit,
+          isLoadBearing:
+            Math.abs(marginalDpsPct) >= 5 ||
+            Math.abs(marginalEhpPct) >= 5 ||
+            Math.abs(marginalSpirit) >= 15,
+        });
+      }
+    } finally {
+      await tx.rollbackVerified(baseDigest);
+    }
+  }
+
+  rows.sort(
+    (a, b) =>
+      Math.abs(b.marginalDpsPct) +
+      Math.abs(b.marginalEhpPct) -
+      (Math.abs(a.marginalDpsPct) + Math.abs(a.marginalEhpPct)),
+  );
+  const ablations: AffixAblationRow[] = rows.map((row, idx) => ({ ...row, rank: idx + 1 }));
+
+  return attachVersionStamp(
+    {
+      ok: true as const,
+      game: GAME_ID,
+      slot: canonSlot,
+      itemName,
+      evaluationMode,
+      baselineDps: roundTo(baselineDps, 2),
+      baselineEhp: roundTo(baselineEhp, 2),
+      baselineLife: roundTo(baselineLife, 2),
+      baselineSpirit: roundTo(baselineSpirit, 2),
+      affixCount: ablations.length,
+      ablations,
+    },
+    {
+      pob2Version: resolveWorkerPobVersion(worker),
+      treeVersion: readStringOr(baseDigest.buildInfo, "treeVersion") || undefined,
+    },
+  );
+}

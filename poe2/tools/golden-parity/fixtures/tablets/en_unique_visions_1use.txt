@@ -1,0 +1,11 @@
+Item Class: Tablet
+Rarity: Unique
+Visions of Paradise
+Irradiated Tablet
+--------
+Item Level: 82
+--------
+Adds Irradiated to a Map (implicit)
+1 use remaining (implicit)
+--------
+If Map was not previously Irradiated, completing Map adds Irradiation instead

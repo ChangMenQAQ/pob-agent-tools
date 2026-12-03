@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import type http from "node:http";
+import type { BridgeClient, BridgeClientFactory, BridgePool } from "@pob4agents/lua-bridge";
+import type { DaemonRpcAction, DaemonStateFile, RedTextGateSummary } from "@pob4agents/schema";
+import type { CpuWorkerPool, CpuWorkerPoolOptions } from "../workers/cpu_pool.js";
+import type { WorkerInitData } from "../workers/cpu_worker_protocol.js";
+
+export interface DaemonConfig {
+  readonly runtimeDir: string;
+  readonly engineDir?: string | undefined;
+  readonly luaDir?: string | undefined;
+  readonly dataDir?: string | undefined;
+  readonly host?: string | undefined;
+  readonly port?: number | undefined;
+  readonly idleTimeoutSec: number;
+  readonly workerCount: number;
+  readonly disableGlobalIdle?: boolean | undefined;
+  readonly offline?: boolean | undefined;
+  readonly skipUpdateCheck?: boolean | undefined;
+}
+
+export interface DaemonStatus {
+  readonly running: boolean;
+  readonly mode: "stub";
+  readonly runtimeDir?: string | undefined;
+}
+
+export interface SlotSnapshotEntry {
+  readonly code: string;
+  readonly sourceLabel: string | null;
+  readonly buildInfo: Record<string, unknown> | null;
+}
+
+export interface DaemonSlotRecord {
+  readonly slotName: string;
+  committedCode: string | null;
+  sourceLabel: string | null;
+  buildInfo: Record<string, unknown> | null;
+  rev: number;
+  readonly undoStack: SlotSnapshotEntry[];
+  readonly redoStack: SlotSnapshotEntry[];
+  pendingRehydrate?: boolean | undefined;
+  redTextGate?: { readonly rev: number; readonly summary: RedTextGateSummary } | undefined;
+  /** In-memory only (never persisted to slots_recovery.json): rev where red_text_probe failed with no verified gate. */
+  redTextProbeDegradedRev?: number | undefined;
+  ackedGateKey?: string | undefined;
+}
+
+export interface DaemonManagerOptions {
+  readonly runtimeDir: string;
+  readonly engineDir?: string | undefined;
+  readonly assetsDir?: string | undefined;
+  readonly luaDir?: string | undefined;
+  readonly dataDir?: string | undefined;
+  readonly token: string;
+  readonly idleTimeoutSec?: number | undefined;
+  readonly disableGlobalIdle?: boolean | undefined;
+  readonly offline?: boolean | undefined;
+  readonly env?: Readonly<NodeJS.ProcessEnv> | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
+  readonly bridgeClientFactory?: BridgeClientFactory | undefined;
+  readonly cpuWorkerCount?: number | undefined;
+  readonly cpuWorkerInit?: WorkerInitData | undefined;
+  readonly cpuPoolOptions?: CpuWorkerPoolOptions | undefined;
+  readonly warmMainWorker?: boolean | undefined;
+}
+
+export interface DaemonServerOptions {
+  readonly runtimeDir: string;
+  readonly engineDir?: string | undefined;
+  readonly assetsDir?: string | undefined;
+  readonly luaDir?: string | undefined;
+  readonly dataDir?: string | undefined;
+  readonly host?: string | undefined;
+  readonly port?: number | undefined;
+  readonly token?: string | undefined;
+  readonly idleTimeoutSec?: number | undefined;
+  readonly disableGlobalIdle?: boolean | undefined;
+  readonly offline?: boolean | undefined;
+  readonly env?: Readonly<NodeJS.ProcessEnv> | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
+  readonly bridgeClientFactory?: BridgeClientFactory | undefined;
+  readonly cpuWorkerCount?: number | undefined;
+  readonly cpuWorkerInit?: WorkerInitData | undefined;
+  readonly cpuPoolOptions?: CpuWorkerPoolOptions | undefined;
+  readonly warmMainWorker?: boolean | undefined;
+  readonly announceStderr?: ((text: string) => void) | undefined;
+}
+
+export type DaemonRpcHandler = (
+  params: Readonly<Record<string, unknown>>,
+) => Promise<Record<string, unknown>> | Record<string, unknown>;
+
+export interface DaemonRpcHost {
+  readonly runtimeDir: string;
+  readonly engineDir: string;
+  readonly assetsDir: string | undefined;
+  readonly dataDir: string | undefined;
+  readonly offline: boolean;
+  getEnv(): Readonly<NodeJS.ProcessEnv>;
+  getPlatform(): NodeJS.Platform;
+  getBridgePool(): BridgePool | null;
+  hasLoadedSlot(rawSlot?: string | null): boolean;
+  requireLoadedSlot(rawSlot?: string | null): DaemonSlotRecord;
+  getSlotRecord(rawSlot?: string | null): DaemonSlotRecord;
+  ensureSlotRehydrated(rawSlot: string, client: BridgeClient): Promise<void>;
+  persistSlotsRecovery(): void;
+  loadIntoSlot(params: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>>;
+  runBridgeRpc(params: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>>;
+  registerRpcHandler(action: DaemonRpcAction, handler: DaemonRpcHandler): void;
+  getCpuPool(): Promise<CpuWorkerPool>;
+}
+
+export interface RunningDaemonServer {
+  readonly host: string;
+  readonly port: number;
+  readonly token: string;
+  readonly pid: number;
+  readonly stateFile: string;
+  readonly state: DaemonStateFile;
+  readonly httpServer: http.Server;
+  stop(): Promise<void>;
+}
+
+export interface DaemonClientOptions {
+  readonly runtimeDir?: string | undefined;
+  readonly engineDir?: string | undefined;
+  readonly luaDir?: string | undefined;
+  readonly dataDir?: string | undefined;
+  readonly autoStart?: boolean | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly startupTimeoutMs?: number | undefined;
+  readonly env?: Readonly<NodeJS.ProcessEnv> | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
+  readonly execPath?: string | undefined;
+  readonly cliScriptPath?: string | undefined;
+}

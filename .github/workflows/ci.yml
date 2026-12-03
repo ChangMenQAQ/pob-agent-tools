@@ -2,16 +2,16 @@ name: CI
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "p4a2dev"]
     paths:
-      - "pob_cli/**"
+      - "poe1/**"
       - "install.ps1"
       - "install.sh"
       - ".github/workflows/ci.yml"
   pull_request:
-    branches: ["main"]
+    branches: ["main", "p4a2dev"]
     paths:
-      - "pob_cli/**"
+      - "poe1/**"
       - "install.ps1"
       - "install.sh"
       - ".github/workflows/ci.yml"
@@ -49,16 +49,16 @@ jobs:
         with:
           python-version: "3.14"
           activate-environment: true
-          cache-dependency-glob: "pob_cli/uv.lock"
+          cache-dependency-glob: "poe1/cli/uv.lock"
 
       - name: Install package and dev tools from the lockfile
         # Non-editable, so tests and smoke checks run against the installed package data.
-        run: uv sync --project pob_cli --locked --extra dev --no-editable --active
+        run: uv sync --project poe1/cli --locked --extra dev --no-editable --active
 
       - name: Run lint & architecture gate (fast + self-test)
         run: |
-          python3 pob_cli/scripts/check.py --fast
-          python3 pob_cli/scripts/check.py --self-test
+          python3 poe1/cli/scripts/check.py --fast
+          python3 poe1/cli/scripts/check.py --self-test
 
   test-and-package:
     runs-on: windows-latest
@@ -81,17 +81,17 @@ jobs:
         with:
           python-version: "3.14"
           activate-environment: true
-          cache-dependency-glob: "pob_cli/uv.lock"
+          cache-dependency-glob: "poe1/cli/uv.lock"
 
       - name: Install package and dev tools from the lockfile
         # Non-editable, so tests and smoke checks run against the installed package data.
-        run: uv sync --project pob_cli --locked --extra dev --no-editable --active
+        run: uv sync --project poe1/cli --locked --extra dev --no-editable --active
 
       - name: Run unit tests (offline mode)
         env:
           POB_OFFLINE: "1"
         run: |
-          python -m pytest pob_cli/tests -v
+          python -m pytest poe1/cli/tests -v
 
       - name: Check install.ps1's Ed25519 verifier (PowerShell 7 and Windows PowerShell 5.1)
         run: |
@@ -107,12 +107,12 @@ jobs:
 
       - name: Build Python wheel and sdist
         run: |
-          python -m build pob_cli --outdir dist-py
+          python -m build poe1/cli --outdir dist-py
           Get-ChildItem dist-py
 
       - name: Build standalone Windows x64 binary (PyInstaller)
         run: |
-          pyinstaller --noconfirm --clean pob_cli/packaging/pob.spec
+          pyinstaller --noconfirm --clean poe1/cli/packaging/pob.spec
 
       - name: Smoke-test standalone pob.exe (including frozen _daemon spawn)
         run: |
@@ -193,24 +193,24 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           activate-environment: true
-          cache-dependency-glob: "pob_cli/uv.lock"
+          cache-dependency-glob: "poe1/cli/uv.lock"
 
       - name: Install package and dev tools from the lockfile
         # Non-editable, so tests and smoke checks run against the installed package data.
-        run: uv sync --project pob_cli --locked --extra dev --no-editable --active
+        run: uv sync --project poe1/cli --locked --extra dev --no-editable --active
 
       - name: Run unit tests (offline mode)
         env:
           POB_OFFLINE: "1"
         run: |
-          python3 -m pytest pob_cli/tests -q
+          python3 -m pytest poe1/cli/tests -q
 
       # install.sh users compile this runtime themselves, so the build script stays covered here.
       - name: Build native POSIX LuaJIT + lua-utf8 runtime
         if: matrix.tag
         run: |
-          chmod +x pob_cli/packaging/build_posix_runtime.sh
-          ./pob_cli/packaging/build_posix_runtime.sh runtime-dist
+          chmod +x poe1/cli/packaging/build_posix_runtime.sh
+          ./poe1/cli/packaging/build_posix_runtime.sh runtime-dist
           tar -czf "pob-runtime-${{ matrix.tag }}.tar.gz" -C runtime-dist bin
           ls -lh "pob-runtime-${{ matrix.tag }}.tar.gz"
 

@@ -1,5 +1,5 @@
 <!--
-For agents: read AGENTS.md and docs/architecture.md first, fill in every
+For agents: read AGENTS.md and poe1/docs/architecture.md (PoE1) first, fill in every
 section, and keep each one short. Never remove the AI disclosure: name your
 tool and your exact model.
 -->

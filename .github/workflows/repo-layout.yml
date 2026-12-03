@@ -1,0 +1,33 @@
+name: Repo layout
+
+# Keeps poe1/ and poe2/ separate products: root allow-list, required files, no symlinks, no
+# cross-product references in code, config, installers or workflows. Cheap, so it runs on every change.
+on:
+  push:
+    branches: ["main", "p4a2dev"]
+  pull_request:
+    branches: ["main", "p4a2dev"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repo-layout-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  layout:
+    name: Layout gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prove every rule fires
+        run: python3 .github/scripts/check_layout.py --self-test
+
+      - name: Check the tracked tree
+        run: python3 .github/scripts/check_layout.py

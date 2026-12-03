@@ -1,0 +1,401 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { CHANGELOG_BEGIN_MARKER, CHANGELOG_END_MARKER } from "@pob4agents/core";
+import {
+  CHANGELOG_SEEN_FILENAME,
+  consumeStartupChangelogNotice,
+  readSeenVersion,
+  runCli,
+  shouldRunStartupChangelogNotice,
+  writeSeenVersion,
+} from "@pob4agents/pob2-cli";
+import { createCliSuccessEnvelopeSchema } from "@pob4agents/schema";
+import { resolveRuntimeDir, setActiveLang } from "@pob4agents/updater";
+import { z } from "zod";
+
+const FIXTURE_CHANGELOG = `# PoE2 Changelog
+
+## poe2-v0.1.3
+
+### 中文
+静默小补丁 0.1.3。
+
+### English
+Silent patch 0.1.3.
+
+## poe2-v0.1.2
+<!-- announce -->
+
+### 中文
+重大更新 0.1.2：新增构筑对比与碑牌查价。
+
+### English
+Major update 0.1.2: added build comparison and tablet pricing.
+
+## poe2-v0.1.1
+
+### 中文
+静默修复 0.1.1。
+
+### English
+Silent fix 0.1.1.
+
+## poe2-v0.1.0
+<!-- announce -->
+
+### 中文
+初始版本 0.1.0。
+
+### English
+Initial release 0.1.0.
+`;
+
+const ChangelogCliEnvelopeSchema = createCliSuccessEnvelopeSchema({
+  installed: z.string(),
+  since: z.string().nullable(),
+  lang: z.enum(["zh-CN", "zh-TW", "en"]),
+  announcedOnly: z.boolean(),
+  versions: z.array(z.string()),
+  notes: z.array(
+    z.object({
+      version: z.string(),
+      announced: z.boolean(),
+      text: z.string(),
+    }),
+  ),
+  text: z.string(),
+  truncated: z.boolean(),
+  releasesUrl: z.string(),
+});
+
+interface TempSandbox {
+  readonly rootDir: string;
+  readonly runtimeDir: string;
+  readonly assetsDir: string;
+  readonly env: Readonly<NodeJS.ProcessEnv>;
+  cleanup(): void;
+}
+
+function createSandbox(changelogMarkdown?: string): TempSandbox {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-changelog-test-"));
+  const runtimeDir = path.join(rootDir, "runtime");
+  const assetsDir = path.join(rootDir, "assets");
+  const luaDir = path.join(assetsDir, "lua");
+  const dataDir = path.join(assetsDir, "data");
+  fs.mkdirSync(luaDir, { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(path.join(luaDir, "headless_runner.lua"), "-- stub\n", "utf8");
+  fs.writeFileSync(path.join(dataDir, "mechanics_facts.json"), "{}\n", "utf8");
+  fs.writeFileSync(path.join(dataDir, "modsview_weights.json.gz"), "stub", "utf8");
+  if (changelogMarkdown !== undefined) {
+    fs.writeFileSync(path.join(dataDir, "CHANGELOG.md"), changelogMarkdown, "utf8");
+  }
+
+  const env: NodeJS.ProcessEnv = {
+    POB2_RUNTIME_DIR: runtimeDir,
+    POB2_ASSETS_DIR: assetsDir,
+  };
+
+  return {
+    rootDir,
+    runtimeDir,
+    assetsDir,
+    env,
+    cleanup() {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    },
+  };
+}
+
+async function captureCli(
+  argv: readonly string[],
+  env: Readonly<NodeJS.ProcessEnv>,
+  version?: string,
+  homeDir?: string,
+): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }> {
+  let stdout = "";
+  let stderr = "";
+  const code = await runCli(
+    argv,
+    {
+      stdout: (chunk) => {
+        stdout += chunk;
+      },
+      stderr: (chunk) => {
+        stderr += chunk;
+      },
+    },
+    { env, version, ...(homeDir !== undefined ? { homeDir } : {}) },
+  );
+  return { code, stdout, stderr };
+}
+
+describe("@pob4agents/pob2-cli changelog and startup watermark", () => {
+  it("resolves runtime dir from env override and platform defaults", () => {
+    const sandbox = createSandbox();
+    try {
+      const explicitDir = path.join(sandbox.rootDir, "custom-runtime");
+      const fakeLocalAppData = path.join(sandbox.rootDir, "local-app-data");
+      const fakeHome = path.join(sandbox.rootDir, "user-home");
+      const pob2Home = path.join(sandbox.rootDir, "pob2-home");
+      const resolve = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string =>
+        resolveRuntimeDir(undefined, { env, platform, homeDir: fakeHome });
+
+      assert.equal(resolve({ POB2_RUNTIME_DIR: explicitDir }, "linux"), path.resolve(explicitDir));
+      assert.equal(resolve({ POB2_HOME: pob2Home }, "linux"), path.join(pob2Home, ".runtime"));
+      assert.equal(
+        resolve({ LOCALAPPDATA: fakeLocalAppData }, "win32"),
+        path.join(fakeLocalAppData, "pob4agents2"),
+      );
+      assert.equal(resolve({}, "win32"), path.join(fakeHome, ".pob4agents2"));
+      assert.equal(resolve({}, "linux"), path.join(fakeHome, ".local", "share", "pob4agents2"));
+    } finally {
+      sandbox.cleanup();
+    }
+  });
+
+  it("fresh install seeds watermark silently without printing release notes", async () => {
+    const sandbox = createSandbox(FIXTURE_CHANGELOG);
+    try {
+      assert.equal(readSeenVersion(sandbox.runtimeDir), null);
+      const res = await captureCli(["assets"], sandbox.env, "0.1.2");
+      assert.equal(res.code, 0);
+      assert.equal(res.stdout.includes(CHANGELOG_BEGIN_MARKER), false);
+      assert.equal(readSeenVersion(sandbox.runtimeDir), "0.1.2");
+    } finally {
+      sandbox.cleanup();
+    }
+  });
+
+  it("CLI runtime dir honours POB2_HOME like the updater and daemon client", async () => {
+    const sandbox = createSandbox(FIXTURE_CHANGELOG);
+    try {
+      const pob2Home = path.join(sandbox.rootDir, "pob2-home");
+      const env: NodeJS.ProcessEnv = { POB2_HOME: pob2Home, POB2_ASSETS_DIR: sandbox.assetsDir };
+      const res = await captureCli(["assets"], env, "0.1.2", path.join(sandbox.rootDir, "home"));
+      assert.equal(res.code, 0);
+      assert.equal(readSeenVersion(path.join(pob2Home, ".runtime")), "0.1.2");
+    } finally {
+      sandbox.cleanup();
+    }
+  });
+
+  it("same version stays silent on fast path without reading CHANGELOG.md", () => {
+    const sandbox = createSandbox(FIXTURE_CHANGELOG);
+    try {
+      writeSeenVersion(sandbox.runtimeDir, "0.1.2");
+      const brokenAssetsEnv: NodeJS.ProcessEnv = {
+        POB2_RUNTIME_DIR: sandbox.runtimeDir,
+        POB2_ASSETS_DIR: path.join(sandbox.rootDir, "does-not-exist"),
+      };
+      const notice = consumeStartupChangelogNotice({
+        currentVersion: "0.1.2",
+        env: brokenAssetsEnv,
+      });
+      assert.equal(notice, null);
+    } finally {
+      sandbox.cleanup();
+    }
+  });
+
+  it("silent patch upgrade 0.1.0 -> 0.1.1 advances watermark silently", async () => {
+    const sandbox = createSandbox(FIXTURE_CHANGELOG);
+    try {
+      writeSeenVersion(sandbox.runtimeDir, "0.1.0");
+      const res = await captureCli(["assets"], sandbox.env, "0.1.1");
+      assert.equal(res.code, 0);
+      assert.equal(res.stdout.includes(CHANGELOG_BEGIN_MARKER), false);
+      assert.equal(readSeenVersion(sandbox.runtimeDir), "0.1.1");
+    } finally {
+      sandbox.cleanup();
+    }
+  });
+
+  it("announced upgrade 0.1.0 -> 0.1.2 prints once on non-JSON command then stays silent", async () => {
+    const sandbox = createSandbox(FIXTURE_CHANGELOG);
+    try {
+      writeSeenVersion(sandbox.runtimeDir, "0.1.0");
+      const first = await captureCli(["assets"], sandbox.env, "0.1.2");
+      assert.equal(first.code, 0);
+      assert.ok(first.stdout.includes(CHANGELOG_BEGIN_MARKER));
+      assert.ok(first.stdout.includes(CHANGELOG_END_MARKER));
+      assert.ok(first.stdout.includes("重大更新 0.1.2"));
+      assert.equal(readSeenVersion(sandbox.runtimeDir), "0.1.2");
+
+      const second = await captureCli(["assets"], sandbox.env, "0.1.2");
+      assert.equal(second.code, 0);
+      assert.equal(second.stdout.includes(CHANGELOG_BEGIN_MARKER), false);
+    } finally {
+      sandbox.cleanup();
+    }
+  });
+
+  it("prints the notice in the language pob2 lang saved", async () => {
+    const sandbox = createSandbox(FIXTURE_CHANGELOG);
+    try {
+      writeSeenVersion(sandbox.runtimeDir, "0.1.0");
+      setActiveLang("en", sandbox.runtimeDir, sandbox.env);
+      const res = await captureCli(["assets"], sandbox.env, "0.1.2");
+      assert.equal(res.code, 0);
+      assert.ok(res.stdout.includes("Major update 0.1.2"));
+      assert.equal(res.stdout.includes("重大更新 0.1.2"), false);
+    } finally {
+      sandbox.cleanup();
+    }
+  });
+
+  it("skips watermark on --json and excluded commands without advancing it", async () => {
+    const sandbox = createSandbox(FIXTURE_CHANGELOG);
+    try {
+      writeSeenVersion(sandbox.runtimeDir, "0.1.0");
+
+      const jsonRun = await captureCli(["assets", "--json"], sandbox.env, "0.1.2");
+      assert.equal(jsonRun.code, 0);
+      const parsedJson: unknown = JSON.parse(jsonRun.stdout);
+      assert.ok(
+        typeof parsedJson === "object" &&
+          parsedJson !== null &&
+          Reflect.get(parsedJson, "ok") === true,
+      );
+      assert.equal(jsonRun.stdout.includes(CHANGELOG_BEGIN_MARKER), false);
+      assert.equal(readSeenVersion(sandbox.runtimeDir), "0.1.0");
+
+      const clRes = await captureCli(["changelog"], sandbox.env, "0.1.2");
+      assert.equal(clRes.code, 0);
+      assert.equal(readSeenVersion(sandbox.runtimeDir), "0.1.0");
+
+      const outTxt = path.join(sandbox.rootDir, "out.txt");
+      for (const excluded of [
+        ["--help"],
+        ["--version"],
+        ["assets", "--quiet"],
+        ["assets", "--compact"],
+        ["assets", "-o", outTxt],
+        ["assets", "--out", outTxt],
+        ["assets", `--out=${outTxt}`],
+      ]) {
+        const res = await captureCli(excluded, sandbox.env, "0.1.2");
+        assert.equal(res.code, 0);
+        assert.equal(res.stdout.includes(CHANGELOG_BEGIN_MARKER), false);
+        assert.equal(readSeenVersion(sandbox.runtimeDir), "0.1.0");
+      }
+
+      for (const cmd of ["export", "import", "save", "bootstrap", "update", "setup"]) {
+        assert.equal(shouldRunStartupChangelogNotice(cmd, [cmd], 0), false);
+      }
+
+      const nextNonJson = await captureCli(["assets"], sandbox.env, "0.1.2");
+      assert.equal(nextNonJson.code, 0);
+      assert.ok(nextNonJson.stdout.includes(CHANGELOG_BEGIN_MARKER));
+      assert.equal(readSeenVersion(sandbox.runtimeDir), "0.1.2");
+    } finally {
+      sandbox.cleanup();
+    }
+  });
+
+  it("does not advance watermark when bundled CHANGELOG.md is missing on disk", async () => {
+    const sandbox = createSandbox();
+    try {
+      writeSeenVersion(sandbox.runtimeDir, "0.1.0");
+      const first = await captureCli(["assets"], sandbox.env, "0.1.2");
+      assert.equal(first.code, 0);
+      assert.equal(first.stdout.includes(CHANGELOG_BEGIN_MARKER), false);
+      assert.equal(readSeenVersion(sandbox.runtimeDir), "0.1.0");
+
+      fs.writeFileSync(
+        path.join(sandbox.assetsDir, "data", "CHANGELOG.md"),
+        FIXTURE_CHANGELOG,
+        "utf8",
+      );
+      const second = await captureCli(["assets"], sandbox.env, "0.1.2");
+      assert.equal(second.code, 0);
+      assert.ok(second.stdout.includes(CHANGELOG_BEGIN_MARKER));
+      assert.equal(readSeenVersion(sandbox.runtimeDir), "0.1.2");
+    } finally {
+      sandbox.cleanup();
+    }
+  });
+
+  it("suppresses startup notice when POB2_NO_CHANGELOG_NOTICE is truthy", async () => {
+    const sandbox = createSandbox(FIXTURE_CHANGELOG);
+    try {
+      writeSeenVersion(sandbox.runtimeDir, "0.1.0");
+      for (const flag of ["1", "true", "yes", "TRUE"]) {
+        const env: NodeJS.ProcessEnv = {
+          ...sandbox.env,
+          POB2_NO_CHANGELOG_NOTICE: flag,
+        };
+        const res = await captureCli(["assets"], env, "0.1.2");
+        assert.equal(res.code, 0);
+        assert.equal(res.stdout.includes(CHANGELOG_BEGIN_MARKER), false);
+        assert.equal(readSeenVersion(sandbox.runtimeDir), "0.1.0");
+      }
+    } finally {
+      sandbox.cleanup();
+    }
+  });
+
+  it("supports pob2 changelog flags including --since, --announced-only, --mark-seen, and --json", async () => {
+    const sandbox = createSandbox(FIXTURE_CHANGELOG);
+    try {
+      const plain = await captureCli(
+        ["changelog", "--since", "0.1.0", "--announced-only", "--lang", "en"],
+        sandbox.env,
+        "0.1.3",
+      );
+      assert.equal(plain.code, 0);
+      assert.ok(plain.stdout.includes(CHANGELOG_BEGIN_MARKER));
+      assert.ok(plain.stdout.includes("Major update 0.1.2"));
+      assert.equal(plain.stdout.includes("Silent patch 0.1.3"), false);
+      assert.equal(readSeenVersion(sandbox.runtimeDir), null);
+
+      const jsonRes = await captureCli(
+        [
+          "changelog",
+          "--since",
+          "0.1.0",
+          "--announced-only",
+          "--mark-seen",
+          "--lang",
+          "en",
+          "--json",
+        ],
+        sandbox.env,
+        "0.1.3",
+      );
+      assert.equal(jsonRes.code, 0);
+      const envelope = ChangelogCliEnvelopeSchema.parse(JSON.parse(jsonRes.stdout));
+      assert.equal(envelope.ok, true);
+      assert.equal(envelope.game, "poe2");
+      assert.equal(envelope.installed, "0.1.3");
+      assert.equal(envelope.since, "0.1.0");
+      assert.equal(envelope.lang, "en");
+      assert.equal(envelope.announcedOnly, true);
+      assert.deepEqual(envelope.versions, ["0.1.2"]);
+      assert.equal(readSeenVersion(sandbox.runtimeDir), "0.1.3");
+      assert.equal(
+        fs.readFileSync(path.join(sandbox.runtimeDir, CHANGELOG_SEEN_FILENAME), "utf8").trim(),
+        "0.1.3",
+      );
+    } finally {
+      sandbox.cleanup();
+    }
+  });
+
+  it("returns empty release notes gracefully when CHANGELOG.md is absent on disk", async () => {
+    const sandbox = createSandbox();
+    try {
+      const res = await captureCli(["changelog", "--json"], sandbox.env, "0.1.0");
+      assert.equal(res.code, 0);
+      const envelope = ChangelogCliEnvelopeSchema.parse(JSON.parse(res.stdout));
+      assert.deepEqual(envelope.versions, []);
+      assert.equal(envelope.text, "");
+    } finally {
+      sandbox.cleanup();
+    }
+  });
+});

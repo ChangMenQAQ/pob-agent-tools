@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import path from "node:path";
+import type { SecurableMarketPricer, SecurablePriceQuote } from "@pob4agents/analyzer";
+import { AppError, EXIT_CODES, echoArg, ownValue } from "@pob4agents/core";
+import { PriceBook } from "@pob4agents/craft";
+import {
+  assertNoCookieCliArgs,
+  type CxPriceBook,
+  createNetHttpClient,
+  createTrade2AuthProvider,
+  createTrade2Client,
+  getGGGRateLimiter,
+  isOfflineEnv,
+  lockSecurableQuery,
+  priceSingleItem,
+  resolveCxPriceBook,
+  type Trade2AuthProvider,
+  type Trade2Client,
+} from "@pob4agents/importers";
+import {
+  TRADE2_LOCKED_STATUS,
+  type Trade2Currency,
+  type Trade2DegradedReason,
+  type Trade2QueryBody,
+  type Trade2Realm,
+} from "@pob4agents/schema";
+import { loadTrade2MetaBundle } from "../../../assets/data_loader.js";
+import type { CliCommandContext } from "../../types.js";
+
+export interface CliTrade2Session {
+  readonly authProvider: Trade2AuthProvider;
+  readonly client: Trade2Client;
+  readonly offline: boolean;
+}
+
+export function isEffectiveOffline(ctx: CliCommandContext): boolean {
+  return ctx.flags.offline || isOfflineEnv(ctx.env);
+}
+
+function isLoopbackCnTestEnv(env: Readonly<NodeJS.ProcessEnv>): boolean {
+  const raw = env.POB2_CN_TRADE_BASE_URL?.trim();
+  return raw !== undefined && /^http:\/\/127\.0\.0\.1(?::\d+)?(?:\/|$)/i.test(raw);
+}
+
+/**
+ * Shared live CDN CX resolver (`#21/#22/#23`):
+ * 1st GGG official CDN CX -> 2nd `poe.ninja/poe2` -> 3rd `poe2scout` -> 4th `offline_baseline`.
+ * Honors `--offline` / `POB2_OFFLINE`, uses `<runtime>/cache` (or `POB2_CACHE_DIR`), never throws.
+ */
+export async function resolveCliCxPriceBook(
+  ctx: CliCommandContext,
+  league: string,
+): Promise<CxPriceBook> {
+  const offline = isEffectiveOffline(ctx) || isLoopbackCnTestEnv(ctx.env);
+  const envCacheDir = ctx.env.POB2_CACHE_DIR?.trim();
+  const cacheDir =
+    envCacheDir !== undefined && envCacheDir.length > 0
+      ? envCacheDir
+      : path.join(ctx.runtimeDir, "cache");
+  return resolveCxPriceBook({
+    league,
+    offline,
+    env: ctx.env,
+    cacheDir,
+    timeoutMs: 5_000,
+  });
+}
+
+/**
+ * Convert an importers `CxPriceBook` into `@pob4agents/craft`'s anti-poisoning `PriceBook`.
+ */
+export function cxToCraftPriceBook(
+  cxBook: CxPriceBook,
+  excluded?: readonly string[] | undefined,
+): PriceBook {
+  const volumesDiv: Record<string, number> = {};
+  for (const [key, quote] of Object.entries(cxBook.quotesByKey)) {
+    volumesDiv[key] = quote.volumeDiv;
+  }
+  const hasLivePrices = cxBook.sourceSummary !== "offline_baseline";
+  return PriceBook.build(hasLivePrices ? cxBook.pricesByKey : undefined, {
+    volumesDiv,
+    sourceSummary: cxBook.sourceSummary,
+    extraWarnings: cxBook.warnings,
+    ...(excluded !== undefined && excluded.length > 0 ? { excluded } : {}),
+  });
+}
+
+/**
+ * Normalize & redact Trade2 warnings, guaranteeing an explicit one-line reminder whenever a
+ * user-configured session cookie (`POB2_POESESSID` / `POB2_CN_POESESSID`) was rejected by the
+ * server (zero cookie echo; zero expiry warning when no cookie was configured).
+ */
+export function collectRedactedTradeWarnings(
+  session: CliTrade2Session,
+  rawWarnings: readonly string[],
+  options: {
+    readonly authFallback?: boolean | undefined;
+    readonly degradedReason?: Trade2DegradedReason | undefined;
+    readonly note?: string | undefined;
+  } = {},
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (text: string): void => {
+    const safe = session.authProvider.redact(text).trim();
+    if (safe.length > 0 && !seen.has(safe)) {
+      seen.add(safe);
+      out.push(safe);
+    }
+  };
+  for (const w of rawWarnings) {
+    push(w);
+  }
+  const isExpiredSession =
+    options.authFallback === true &&
+    (options.degradedReason === "intl_session_expired" ||
+      options.degradedReason === "cn_session_expired");
+  if (isExpiredSession) {
+    const alreadyNotified = out.some((w) => /POB2_(?:CN_)?POESESSID|POB2_POE_COOKIE/.test(w));
+    if (!alreadyNotified) {
+      if (
+        options.note !== undefined &&
+        /POB2_(?:CN_)?POESESSID|POB2_POE_COOKIE/.test(options.note)
+      ) {
+        push(options.note);
+      } else if (options.degradedReason === "cn_session_expired") {
+        push(
+          "Configured POB2_CN_POESESSID expired or was rejected; downgraded to L0 securable shortlink. Update POB2_CN_POESESSID to restore CN L1 search.",
+        );
+      } else {
+        push(
+          "Configured POB2_POESESSID expired or was rejected; downgraded to Guest L1 / L0 securable mode. Update POB2_POESESSID to restore Auth L1 search.",
+        );
+      }
+    }
+  }
+  return out;
+}
+
+export function mergeDeduplicatedWarnings(
+  ...lists: readonly (readonly string[] | undefined)[]
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const list of lists) {
+    if (list === undefined) continue;
+    for (const entry of list) {
+      const trimmed = entry.trim();
+      if (trimmed.length > 0 && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        out.push(trimmed);
+      }
+    }
+  }
+  return out;
+}
+
+export function parseTrade2RealmFlag(raw: string | undefined): Trade2Realm {
+  const low = (raw ?? "intl").trim().toLowerCase();
+  if (low === "intl" || low === "tw" || low === "cn") {
+    return low;
+  }
+  throw new AppError(
+    "POE2-INVALID-ARGS",
+    "InvalidArgs",
+    `Unsupported --realm '${echoArg(raw ?? "")}' (expected intl|tw|cn).`,
+    { exitCode: EXIT_CODES.INVALID_ARGS },
+  );
+}
+
+export function parseTrade2CurrencyFlag(raw: string | undefined): Trade2Currency {
+  const low = (raw ?? "exalted").trim().toLowerCase();
+  if (low === "exalted" || low === "chaos" || low === "divine") {
+    return low;
+  }
+  throw new AppError(
+    "POE2-INVALID-ARGS",
+    "InvalidArgs",
+    `Unsupported --currency '${echoArg(raw ?? "")}' (expected exalted|chaos|divine).`,
+    { exitCode: EXIT_CODES.INVALID_ARGS },
+  );
+}
+
+/**
+ * Single CLI gateway into `@pob4agents/importers` `auth_guard.ts`.
+ * `apps/cli` NEVER reads `POB2_POESESSID` / `POB2_POE_COOKIE` / `POB2_CN_POESESSID` directly
+ * and only observes `authTier` through `Trade2AuthProvider`.
+ */
+export function createCliTrade2Session(ctx: CliCommandContext): CliTrade2Session {
+  assertNoCookieCliArgs(ctx.rawArgv);
+  const offline = isEffectiveOffline(ctx);
+  const targetEnv: NodeJS.ProcessEnv = ctx.env === process.env ? process.env : { ...ctx.env };
+  const authProvider = createTrade2AuthProvider({
+    env: targetEnv,
+    purgeEnv: true,
+  });
+  const envCacheDir = targetEnv.POB2_CACHE_DIR?.trim();
+  const cacheDir =
+    envCacheDir !== undefined && envCacheDir.length > 0
+      ? envCacheDir
+      : path.join(ctx.runtimeDir, "cache");
+  const httpClient = createNetHttpClient({
+    env: targetEnv,
+    offline,
+    cacheDir,
+  });
+  const client = createTrade2Client({
+    authProvider,
+    httpClient,
+    rateLimiterFactory: (realm) => getGGGRateLimiter(realm, { cacheDir }),
+  });
+  return { authProvider, client, offline };
+}
+
+export function resolveDefaultLeagueForRealm(
+  ctx: CliCommandContext,
+  realm: Trade2Realm,
+  explicitLeague?: string | undefined,
+  metaDir?: string | undefined,
+): string {
+  if (explicitLeague !== undefined && explicitLeague.trim().length > 0) {
+    return explicitLeague.trim();
+  }
+  try {
+    const bundle = loadTrade2MetaBundle(realm, {
+      metaDir: metaDir ?? ctx.options.metaDir,
+      cwd: ctx.cwd,
+      env: ctx.env,
+    });
+    if (bundle.targetMeta.league.trim().length > 0) {
+      return bundle.targetMeta.league.trim();
+    }
+  } catch {
+    // Fallback when offline Trade2 metadata fixtures are unavailable.
+  }
+  return "Standard";
+}
+
+const SLOT_TO_CATEGORY: Readonly<Record<string, string>> = {
+  helmet: "armour.helmet",
+  "body armour": "armour.chest",
+  gloves: "armour.gloves",
+  boots: "armour.boots",
+  amulet: "accessory.amulet",
+  "ring 1": "accessory.ring",
+  "ring 2": "accessory.ring",
+  belt: "accessory.belt",
+  "weapon 1": "weapon",
+  "weapon 2": "armour.shield",
+};
+
+export function buildBasicSecurableQuery(options: {
+  readonly slot?: string | undefined;
+  readonly type?: string | undefined;
+  readonly name?: string | undefined;
+}): Trade2QueryBody {
+  const category =
+    options.slot !== undefined ? ownValue(SLOT_TO_CATEGORY, options.slot.toLowerCase()) : undefined;
+  const queryObj: Record<string, unknown> = {
+    status: { option: TRADE2_LOCKED_STATUS },
+    stats: [],
+  };
+  if (options.name !== undefined && options.name.trim().length > 0) {
+    queryObj.name = options.name.trim();
+  }
+  if (options.type !== undefined && options.type.trim().length > 0) {
+    queryObj.type = options.type.trim();
+  }
+  if (category !== undefined) {
+    queryObj.filters = {
+      type_filters: {
+        filters: { category: { option: category } },
+      },
+    };
+  }
+  return lockSecurableQuery({
+    query: queryObj,
+    sort: { price: "asc" },
+  });
+}
+
+export function parseItemTextToSecurableQuery(rawText: string): Trade2QueryBody {
+  const lines = rawText
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  let rarity = "Rare";
+  let headerLines: string[] = [];
+  for (const ln of lines) {
+    if (ln.startsWith("--------")) {
+      break;
+    }
+    const rarMatch = /^(?:Rarity|稀有度|稀\s*有\s*度)\s*[:：]\s*(.+)$/i.exec(ln);
+    if (rarMatch?.[1] !== undefined) {
+      rarity = rarMatch[1].trim();
+      continue;
+    }
+    if (/^(?:Item Class|物品类别|物品種類)\s*[:：]/i.test(ln)) {
+      continue;
+    }
+    headerLines.push(ln);
+  }
+  headerLines = headerLines.slice(0, 2);
+  const isUnique = /unique|传奇|傳奇/i.test(rarity);
+  const name = isUnique && headerLines.length >= 2 ? headerLines[0] : undefined;
+  const type = headerLines.length >= 2 ? headerLines[1] : headerLines[0];
+  return buildBasicSecurableQuery({ name, type });
+}
+
+function buildItemPricerQuery(
+  baseName: string,
+  ilvl: number,
+  fracturedOnly: boolean,
+): Trade2QueryBody {
+  return lockSecurableQuery({
+    query: {
+      status: { option: TRADE2_LOCKED_STATUS },
+      type: baseName,
+      filters: {
+        misc_filters: {
+          filters: {
+            ilvl: { min: ilvl },
+            ...(fracturedOnly ? { fractured_item: { option: "true" } } : {}),
+          },
+        },
+      },
+      stats: [],
+    },
+    sort: { price: "asc" },
+  });
+}
+
+export interface CliSecurableMarketPricer extends SecurableMarketPricer {
+  getTradeWarnings(): readonly string[];
+}
+
+/**
+ * Adapter wiring `@pob4agents/importers` `priceSingleItem` into `@pob4agents/analyzer`'s
+ * `SecurableMarketPricer` for `#23` Buy-vs-Craft and `#18` `craft for-slot`.
+ */
+export function createCliSecurableMarketPricer(
+  ctx: CliCommandContext,
+  realm: Trade2Realm,
+  league: string,
+  preResolvedPriceBook?: CxPriceBook | undefined,
+): CliSecurableMarketPricer {
+  const session = createCliTrade2Session(ctx);
+  const collectedWarnings: string[] = [];
+  const seenWarnings = new Set<string>();
+  let priceBookPromise: Promise<CxPriceBook> | undefined =
+    preResolvedPriceBook !== undefined ? Promise.resolve(preResolvedPriceBook) : undefined;
+
+  const getPriceBook = (): Promise<CxPriceBook> => {
+    if (priceBookPromise === undefined) {
+      priceBookPromise = resolveCliCxPriceBook(ctx, league);
+    }
+    return priceBookPromise;
+  };
+
+  const runQuote = async (
+    baseName: string,
+    ilvl: number,
+    fracturedOnly: boolean,
+  ): Promise<SecurablePriceQuote> => {
+    const priceBook = await getPriceBook();
+    const res = await priceSingleItem({
+      realm,
+      league,
+      queryBody: buildItemPricerQuery(baseName, ilvl, fracturedOnly),
+      currency: "exalted",
+      offline: session.offline,
+      priceBook,
+      client: session.client,
+    });
+    const safeWarnings = collectRedactedTradeWarnings(session, [], {
+      authFallback: res.authFallback,
+      degradedReason: res.degradedReason,
+      note: res.note,
+    });
+    for (const w of safeWarnings) {
+      if (!seenWarnings.has(w)) {
+        seenWarnings.add(w);
+        collectedWarnings.push(w);
+      }
+    }
+    return {
+      statusOption: TRADE2_LOCKED_STATUS,
+      authTier: res.authTier ?? session.client.getAuthTier(realm),
+      medianEx: res.medianPrice ?? null,
+      lowEx: res.minPrice ?? null,
+      sampleCount: res.sampleCount ?? 0,
+      tradeUrl: res.tradeUrl,
+      ...(res.degradedReason !== undefined ? { degradedReason: res.degradedReason } : {}),
+    };
+  };
+
+  return {
+    quoteFinishedItem: (req) => runQuote(req.baseName, req.ilvl, false),
+    quoteFracturedBase: (req) => runQuote(req.baseName, req.ilvl, true),
+    quoteNormalBase: (req) => runQuote(req.baseName, req.ilvl, false),
+    getTradeWarnings: () => [...collectedWarnings],
+  };
+}

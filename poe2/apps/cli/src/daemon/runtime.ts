@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  AppError,
+  CrossGameError,
+  DAEMON_BOOT_ERROR_FILENAME,
+  DAEMON_LOCK_FILENAME,
+  DAEMON_LOG_FILENAME,
+  DAEMON_STATE_FILENAME,
+  DEFAULT_DAEMON_HOST,
+  DEFAULT_DAEMON_IDLE_SEC,
+  EXIT_CODES,
+  GAME_ID,
+} from "@pob4agents/core";
+import {
+  isPidAlive,
+  isRunningAsSea,
+  resolveRealExecPath,
+  spawnHiddenWinProcess,
+  stripSessionSecretsFromEnv,
+} from "@pob4agents/lua-bridge";
+import { type DaemonStateFile, DaemonStateFileSchema } from "@pob4agents/schema";
+import {
+  atomicWriteJson,
+  ensureWritableDir,
+  readJsonRecord,
+  releaseFileLock,
+  tryAcquireFileLock,
+} from "@pob4agents/updater";
+import { resolvePackagedSsotRoot, resolvePackagedTrade2MetaDir } from "../assets/ssot_assets.js";
+
+export function resolveDaemonStatePath(runtimeDir: string): string {
+  return path.join(path.resolve(runtimeDir), DAEMON_STATE_FILENAME);
+}
+
+export function resolveDaemonLockPath(runtimeDir: string): string {
+  return path.join(path.resolve(runtimeDir), DAEMON_LOCK_FILENAME);
+}
+
+export function resolveDaemonLogPath(runtimeDir: string): string {
+  return path.join(path.resolve(runtimeDir), DAEMON_LOG_FILENAME);
+}
+
+export function resolveDaemonBootErrorPath(runtimeDir: string): string {
+  return path.join(path.resolve(runtimeDir), DAEMON_BOOT_ERROR_FILENAME);
+}
+
+export function resolveDaemonHost(
+  hostOverride?: string | undefined,
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+): string {
+  const raw = (hostOverride ?? env.POB2_DAEMON_HOST ?? DEFAULT_DAEMON_HOST).trim();
+  return raw.length > 0 ? raw : DEFAULT_DAEMON_HOST;
+}
+
+export function resolveDaemonPort(
+  portOverride?: number | undefined,
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+): number {
+  if (portOverride !== undefined) {
+    if (!Number.isInteger(portOverride) || portOverride < 0 || portOverride > 65535) {
+      throw new AppError(
+        "POE2-INVALID-ARGS",
+        "InvalidArgs",
+        `Invalid daemon port '${portOverride}' (expected integer 0..65535).`,
+        { exitCode: EXIT_CODES.INVALID_ARGS },
+      );
+    }
+    return portOverride;
+  }
+  const envPort = env.POB2_DAEMON_PORT?.trim();
+  if (envPort !== undefined && /^\d+$/.test(envPort)) {
+    const parsed = Number.parseInt(envPort, 10);
+    if (parsed >= 0 && parsed <= 65535) {
+      return parsed;
+    }
+  }
+  return 0;
+}
+
+export function resolveDaemonIdleSec(
+  override?: number | undefined,
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+): number {
+  if (override !== undefined && Number.isFinite(override) && override > 0) {
+    return override;
+  }
+  const raw = env.POB2_DAEMON_IDLE_SEC?.trim();
+  if (raw !== undefined && raw.length > 0) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return DEFAULT_DAEMON_IDLE_SEC;
+}
+
+export function guardForeignDaemonState(
+  rawState: Readonly<Record<string, unknown>>,
+  stateFile: string,
+  runtimeDir: string,
+): void {
+  const recordedGame = rawState.game;
+  if (typeof recordedGame === "string" && recordedGame.trim().toLowerCase() === "poe1") {
+    throw new CrossGameError({
+      game: GAME_ID,
+      detectedGame: "poe1",
+      trigger: `${stateFile} (game='${recordedGame}')`,
+      error: `Runtime directory '${runtimeDir}' belongs to a PoE1 daemon, not PoE2.`,
+      remediation: "Point `POB2_RUNTIME_DIR` at a directory of its own for `pob2`.",
+      ruleId: "DAEMON_STATE_GAME_MISMATCH",
+    });
+  }
+}
+
+export function readDaemonState(runtimeDir: string): DaemonStateFile | null {
+  const stateFile = resolveDaemonStatePath(runtimeDir);
+  const raw = readJsonRecord(stateFile);
+  if (raw === null) {
+    return null;
+  }
+  guardForeignDaemonState(raw, stateFile, runtimeDir);
+  const parsed = DaemonStateFileSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+export function writeDaemonState(runtimeDir: string, state: DaemonStateFile): string {
+  const rtDir = ensureWritableDir(runtimeDir, { checkWrite: true });
+  const stateFile = resolveDaemonStatePath(rtDir);
+  const validated = DaemonStateFileSchema.parse(state);
+  atomicWriteJson(stateFile, validated, { mode: 0o600 });
+  return stateFile;
+}
+
+export function removeDaemonStateIfOwned(runtimeDir: string, ownerPid?: number): void {
+  const stateFile = resolveDaemonStatePath(runtimeDir);
+  if (!fs.existsSync(stateFile)) {
+    return;
+  }
+  try {
+    if (ownerPid !== undefined) {
+      const current = readJsonRecord(stateFile);
+      if (current !== null && current.pid !== ownerPid) {
+        return;
+      }
+    }
+    fs.unlinkSync(stateFile);
+  } catch {
+    // Ignore cleanup race when already removed.
+  }
+}
+
+export function readDaemonBootError(runtimeDir: string): Record<string, unknown> | null {
+  return readJsonRecord(resolveDaemonBootErrorPath(runtimeDir));
+}
+
+export function writeDaemonBootError(
+  runtimeDir: string,
+  payload: Readonly<Record<string, unknown>>,
+): void {
+  try {
+    const rtDir = ensureWritableDir(runtimeDir, { checkWrite: false });
+    atomicWriteJson(resolveDaemonBootErrorPath(rtDir), payload, { mode: 0o600 });
+  } catch {
+    // Best-effort boot diagnostics.
+  }
+}
+
+export function clearDaemonBootError(runtimeDir: string): void {
+  const p = resolveDaemonBootErrorPath(runtimeDir);
+  try {
+    if (fs.existsSync(p)) {
+      fs.unlinkSync(p);
+    }
+  } catch {
+    // Ignore missing/locked boot error file.
+  }
+}
+
+const DAEMON_START_LOCK_STALE_SEC = 70;
+
+/** The start lock's release token, or `null` while another CLI is starting the daemon. */
+export function acquireDaemonStartLock(runtimeDir: string): string | null {
+  const rtDir = ensureWritableDir(runtimeDir, { checkWrite: true });
+  try {
+    return tryAcquireFileLock(resolveDaemonLockPath(rtDir), DAEMON_START_LOCK_STALE_SEC);
+  } catch {
+    return null;
+  }
+}
+
+export function releaseDaemonStartLock(runtimeDir: string, token: string): void {
+  releaseFileLock(resolveDaemonLockPath(runtimeDir), token);
+}
+
+export interface DaemonSpawnCommandSpec {
+  readonly exePath: string;
+  readonly args: readonly string[];
+}
+
+function resolveDefaultCliEntryScript(): string | undefined {
+  if (isRunningAsSea()) {
+    return undefined;
+  }
+  try {
+    const candidate = fileURLToPath(new URL("../cli/index.js", import.meta.url));
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  } catch {
+    // Fallback to process.argv[1].
+  }
+  const arg1 = process.argv[1];
+  if (arg1 !== undefined && arg1.length > 0 && fs.existsSync(arg1)) {
+    return path.resolve(arg1);
+  }
+  return undefined;
+}
+
+export function buildDaemonSpawnCommand(options: {
+  readonly runtimeDir: string;
+  readonly engineDir?: string | undefined;
+  readonly luaDir?: string | undefined;
+  readonly dataDir?: string | undefined;
+  readonly port?: number | undefined;
+  readonly execPath?: string | undefined;
+  readonly cliScriptPath?: string | undefined;
+}): DaemonSpawnCommandSpec {
+  const exePath = resolveRealExecPath(options.execPath);
+  const scriptPath = options.cliScriptPath ?? resolveDefaultCliEntryScript();
+  const args: string[] = [];
+  if (scriptPath !== undefined) {
+    args.push(scriptPath);
+  }
+  args.push("_daemon", "--runtime-dir", path.resolve(options.runtimeDir));
+  if (options.engineDir !== undefined && options.engineDir.trim().length > 0) {
+    args.push("--engine-dir", path.resolve(options.engineDir));
+  }
+  if (options.luaDir !== undefined && options.luaDir.trim().length > 0) {
+    args.push("--lua-dir", path.resolve(options.luaDir));
+  }
+  if (options.dataDir !== undefined && options.dataDir.trim().length > 0) {
+    args.push("--data-dir", path.resolve(options.dataDir));
+  }
+  if (options.port !== undefined && options.port > 0) {
+    args.push("--port", String(options.port));
+  }
+  return { exePath, args };
+}
+
+/**
+ * Spawn background hidden daemon:
+ * - Scrubs Trade2 session cookies (`POB2_POESESSID`, `POB2_POE_COOKIE`, `POB2_CN_POESESSID`) before spawn.
+ * - Windows (`win32`): uses `@pob4agents/lua-bridge` `spawnHiddenWinProcess`
+ *   (`CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB`, fallback without breakaway on Win32 error 5, NEVER `DETACHED_PROCESS`).
+ * - POSIX: detached `spawn` redirected to `daemon_poe2.log` + `unref()`.
+ */
+export function spawnHiddenDaemon(options: {
+  readonly runtimeDir: string;
+  readonly engineDir?: string | undefined;
+  readonly luaDir?: string | undefined;
+  readonly dataDir?: string | undefined;
+  readonly port?: number | undefined;
+  readonly env?: Readonly<NodeJS.ProcessEnv> | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
+  readonly execPath?: string | undefined;
+  readonly cliScriptPath?: string | undefined;
+}): number {
+  const rtDir = ensureWritableDir(options.runtimeDir, { checkWrite: true });
+  const platform = options.platform ?? process.platform;
+  const spec = buildDaemonSpawnCommand(options);
+  const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...options.env };
+  const cleanEnv = stripSessionSecretsFromEnv(mergedEnv);
+
+  // Inject packaged assets/ssot paths into background _daemon env when not explicitly overridden
+  // so daemon & worker threads find SSOT lua/data/trade2_meta/fixtures from any working directory.
+  if (!cleanEnv.POB2_ASSETS_DIR?.trim()) {
+    const packagedSsot = resolvePackagedSsotRoot(spec.exePath);
+    if (packagedSsot !== undefined) {
+      cleanEnv.POB2_ASSETS_DIR = packagedSsot;
+    }
+  }
+  if (!cleanEnv.POB2_META_FIXTURE_DIR?.trim()) {
+    const packagedMeta = resolvePackagedTrade2MetaDir({ env: cleanEnv, execPath: spec.exePath });
+    if (packagedMeta !== undefined) {
+      cleanEnv.POB2_META_FIXTURE_DIR = packagedMeta;
+    }
+  }
+
+  if (platform === "win32") {
+    return spawnHiddenWinProcess(spec.exePath, spec.args, {
+      cwd: rtDir,
+      env: cleanEnv,
+    });
+  }
+
+  const logPath = resolveDaemonLogPath(rtDir);
+  const logFd = fs.openSync(logPath, "a", 0o600);
+  try {
+    const child = spawn(spec.exePath, [...spec.args], {
+      cwd: rtDir,
+      env: cleanEnv,
+      detached: true,
+      stdio: ["ignore", logFd, logFd],
+      windowsHide: true,
+    });
+    child.unref();
+    if (child.pid === undefined || child.pid <= 0) {
+      throw new AppError(
+        "POE2-DAEMON-ERROR",
+        "DaemonError",
+        "Failed to spawn background PoB2 daemon process.",
+        { exitCode: EXIT_CODES.ENGINE_UNAVAILABLE },
+      );
+    }
+    return child.pid;
+  } finally {
+    fs.closeSync(logFd);
+  }
+}
+
+export { isPidAlive };

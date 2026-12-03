@@ -1,0 +1,13 @@
+Item Class: Tablet
+Rarity: Unique
+Wraeclast Besieged
+Breach Tablet
+--------
+Item Level: 82
+--------
+Adds an Otherworldy Breach to a Map (implicit)
+10 uses remaining (implicit)
+--------
+Breach Hives in Map have 5 additional waves of Hiveborn Monsters
+Unstable Breaches in Map take 120 additional seconds to collapse after timer is filled
+(-10)% reduced Pack Size in Map

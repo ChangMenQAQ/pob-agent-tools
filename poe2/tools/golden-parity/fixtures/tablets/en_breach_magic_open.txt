@@ -1,0 +1,10 @@
+Item Class: Tablet
+Rarity: Magic
+Effective Breach Tablet
+--------
+Item Level: 82
+--------
+Adds an Otherworldy Breach to a Map (implicit)
+10 uses remaining (implicit)
+--------
+Monsters have 15% increased Effectiveness

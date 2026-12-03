@@ -1,5 +1,5 @@
 name: "Bug report (PoE1 / pob)"
-description: Report a bug in pob4agents (Path of Exile 1 CLI, pob_cli)
+description: Report a bug in pob4agents (Path of Exile 1 CLI, poe1/cli)
 title: "[PoE1] "
 labels: ["bug", "game:poe1"]
 body:

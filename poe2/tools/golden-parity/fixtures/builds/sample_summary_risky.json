@@ -1,0 +1,35 @@
+{
+  "ok": true,
+  "game": "poe2",
+  "build": {
+    "level": 90,
+    "classId": 9,
+    "className": "Mercenary",
+    "ascendClassName": "Witchhunter",
+    "treeVersion": "0_5"
+  },
+  "FireResist": 75,
+  "ColdResist": 75,
+  "LightningResist": 75,
+  "FireOvercap": 5,
+  "ColdOvercap": 8,
+  "LightningOvercap": 10,
+  "ChaosResist": 10,
+  "PhysicalMaximumHitTaken": 8500,
+  "EleMaxHit": 9000,
+  "Life": 2200,
+  "EnergyShield": 1800,
+  "defence": {
+    "FireResist": 75,
+    "ColdResist": 75,
+    "LightningResist": 75,
+    "FireOvercap": 5,
+    "ColdOvercap": 8,
+    "LightningOvercap": 10,
+    "ChaosResist": 10,
+    "PhysicalMaximumHitTaken": 8500,
+    "EleMaxHit": 9000,
+    "Life": 2200,
+    "EnergyShield": 1800
+  }
+}

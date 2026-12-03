@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import fs from "node:fs";
+import path from "node:path";
+import {
+  type ArchViolation,
+  ISOMORPHIC_PACKAGE_DIRS,
+  ISOMORPHIC_PACKAGE_NAMES,
+  isRecord,
+  KOFFI_OWNER_PKG_NAME,
+  KOFFI_OWNER_REL_DIR,
+  PACKAGE_DAG_ALLOWLIST,
+  toPosixPath,
+  type WorkspaceGroup,
+  type WorkspacePackage,
+} from "./types.js";
+
+const WORKSPACE_GROUPS: readonly WorkspaceGroup[] = ["packages", "apps", "tools"] as const;
+const DEP_SECTIONS = [
+  "dependencies",
+  "devDependencies",
+  "peerDependencies",
+  "optionalDependencies",
+] as const;
+
+const INTERNAL_SCOPE = "@pob4agents/";
+const LAYER_PACKAGE_SET: ReadonlySet<string> = new Set(Object.keys(PACKAGE_DAG_ALLOWLIST));
+const FORBIDDEN_CLIPBOARD_PACKAGE_RE =
+  /(?:^|\/)(?:clipboard|clipboardy|copy-paste|node-clipboardy?|pbcopy|xclip|wl-clipboard)(?:$|\/)/i;
+
+export function isClipboardPackageSpecifier(specifier: string): boolean {
+  if (specifier.startsWith(".") || specifier.startsWith(INTERNAL_SCOPE)) {
+    return false;
+  }
+  return FORBIDDEN_CLIPBOARD_PACKAGE_RE.test(specifier);
+}
+
+function extractDepNames(manifest: Record<string, unknown>, section: string): string[] {
+  const block = manifest[section];
+  if (!isRecord(block)) {
+    return [];
+  }
+  return Object.keys(block).sort();
+}
+
+export function findLineForJsonKey(text: string, key: string): number {
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`"${escaped}"\\s*:`);
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line !== undefined && pattern.test(line)) {
+      return i + 1;
+    }
+  }
+  return 1;
+}
+
+export function discoverWorkspaces(repoRoot: string): {
+  workspaces: WorkspacePackage[];
+  violations: ArchViolation[];
+} {
+  const workspaces: WorkspacePackage[] = [];
+  const violations: ArchViolation[] = [];
+
+  for (const group of WORKSPACE_GROUPS) {
+    const groupDir = path.join(repoRoot, group);
+    if (!fs.existsSync(groupDir)) {
+      continue;
+    }
+    const entries = fs.readdirSync(groupDir, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+      const absDir = path.join(groupDir, entry.name);
+      const manifestPath = path.join(absDir, "package.json");
+      if (!fs.existsSync(manifestPath)) {
+        continue;
+      }
+      const manifestRelPath = toPosixPath(path.relative(repoRoot, manifestPath));
+      const relDir = `${group}/${entry.name}`;
+      const manifestText = fs.readFileSync(manifestPath, "utf8");
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(manifestText);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        violations.push({
+          rule: "dag",
+          file: manifestRelPath,
+          line: 1,
+          message: `Invalid JSON in workspace manifest: ${msg}`,
+          fix: "Fix JSON syntax in package.json.",
+        });
+        continue;
+      }
+
+      if (!isRecord(parsed) || typeof parsed.name !== "string" || parsed.name.length === 0) {
+        violations.push({
+          rule: "dag",
+          file: manifestRelPath,
+          line: 1,
+          message: "Workspace package.json must declare a non-empty string 'name'.",
+          fix: "Add a valid '@pob4agents/<name>' package name.",
+        });
+        continue;
+      }
+
+      const depsBySection: Record<string, readonly string[]> = {};
+      for (const section of DEP_SECTIONS) {
+        depsBySection[section] = extractDepNames(parsed, section);
+      }
+
+      workspaces.push({
+        name: parsed.name,
+        group,
+        dirName: entry.name,
+        relDir,
+        absDir,
+        manifestPath,
+        manifestRelPath,
+        manifestText,
+        depsBySection,
+      });
+    }
+  }
+
+  return { workspaces, violations };
+}
+
+export function isIsomorphicWorkspace(ws: WorkspacePackage): boolean {
+  return ISOMORPHIC_PACKAGE_DIRS.has(ws.relDir) || ISOMORPHIC_PACKAGE_NAMES.has(ws.name);
+}
+
+export function isKoffiOwnerWorkspace(ws: WorkspacePackage): boolean {
+  return ws.relDir === KOFFI_OWNER_REL_DIR || ws.name === KOFFI_OWNER_PKG_NAME;
+}
+
+export function extractInternalPackageName(specifier: string): string | null {
+  if (!specifier.startsWith(INTERNAL_SCOPE)) {
+    return null;
+  }
+  const parts = specifier.split("/");
+  if (parts.length < 2 || parts[0] === undefined || parts[1] === undefined) {
+    return null;
+  }
+  return `${parts[0]}/${parts[1]}`;
+}
+
+export function isInternalDependencyAllowed(
+  ws: WorkspacePackage,
+  targetPkg: string,
+  allWorkspacesByName: ReadonlyMap<string, WorkspacePackage>,
+  allowSelfImport = false,
+): { allowed: boolean; reason: string; fix: string } {
+  if (targetPkg === ws.name) {
+    if (allowSelfImport) {
+      return { allowed: true, reason: "", fix: "" };
+    }
+    return {
+      allowed: false,
+      reason: `Workspace '${ws.name}' must not depend on itself.`,
+      fix: "Use relative imports within the same workspace package.",
+    };
+  }
+
+  if (ws.group === "packages") {
+    const allowedList = PACKAGE_DAG_ALLOWLIST[ws.name];
+    if (allowedList === undefined) {
+      return {
+        allowed: false,
+        reason: `Package '${ws.name}' is not in the L0-L2 blueprint allowlist.`,
+        fix: "Register the package in the blueprint DAG or remove the internal dependency.",
+      };
+    }
+    if (!allowedList.includes(targetPkg)) {
+      const expected = allowedList.length > 0 ? allowedList.join(", ") : "(none)";
+      return {
+        allowed: false,
+        reason: `Disallowed DAG edge '${ws.name}' -> '${targetPkg}'. Allowed: [${expected}].`,
+        fix: `Remove dependency on '${targetPkg}' to preserve the L0-L2 DAG.`,
+      };
+    }
+    return { allowed: true, reason: "", fix: "" };
+  }
+
+  if (ws.group === "apps") {
+    const targetWs = allWorkspacesByName.get(targetPkg);
+    if (targetWs !== undefined && targetWs.group === "tools") {
+      return {
+        allowed: false,
+        reason: `App '${ws.name}' must not depend on tools workspace '${targetPkg}'.`,
+        fix: "Move shared runtime logic into packages/* instead of importing tools/*.",
+      };
+    }
+    if (!LAYER_PACKAGE_SET.has(targetPkg)) {
+      return {
+        allowed: false,
+        reason: `App '${ws.name}' may only depend on packages/* (@pob4agents/*), not '${targetPkg}'.`,
+        fix: "Depend only on approved @pob4agents/* library packages.",
+      };
+    }
+    return { allowed: true, reason: "", fix: "" };
+  }
+
+  // tools/* may inspect or invoke packages/* and apps/*, but never create cycles (checked separately).
+  return { allowed: true, reason: "", fix: "" };
+}
+
+function detectWorkspaceCycles(workspaces: readonly WorkspacePackage[]): ArchViolation[] {
+  const byName = new Map<string, WorkspacePackage>();
+  const adjacency = new Map<string, string[]>();
+  for (const ws of workspaces) {
+    byName.set(ws.name, ws);
+  }
+  for (const ws of workspaces) {
+    const edges = new Set<string>();
+    for (const section of DEP_SECTIONS) {
+      const deps = ws.depsBySection[section] ?? [];
+      for (const dep of deps) {
+        if (dep !== ws.name && byName.has(dep)) {
+          edges.add(dep);
+        }
+      }
+    }
+    adjacency.set(ws.name, [...edges].sort());
+  }
+
+  const state = new Map<string, number>(); // 0=unvisited, 1=visiting, 2=done
+  const stack: string[] = [];
+  const reported = new Set<string>();
+  const violations: ArchViolation[] = [];
+
+  function dfs(node: string): void {
+    state.set(node, 1);
+    stack.push(node);
+    const neighbors = adjacency.get(node) ?? [];
+    for (const next of neighbors) {
+      const nextState = state.get(next) ?? 0;
+      if (nextState === 1) {
+        const startIdx = stack.indexOf(next);
+        const cycle = [...stack.slice(startIdx), next];
+        const key = [...cycle].sort().join("->");
+        if (!reported.has(key)) {
+          reported.add(key);
+          const ownerWs = byName.get(node);
+          if (ownerWs !== undefined) {
+            violations.push({
+              rule: "dag",
+              file: ownerWs.manifestRelPath,
+              line: findLineForJsonKey(ownerWs.manifestText, next),
+              message: `Workspace dependency cycle detected: ${cycle.join(" -> ")}`,
+              fix: "Break the circular workspace dependency.",
+            });
+          }
+        }
+      } else if (nextState === 0) {
+        dfs(next);
+      }
+    }
+    stack.pop();
+    state.set(node, 2);
+  }
+
+  for (const ws of workspaces) {
+    if ((state.get(ws.name) ?? 0) === 0) {
+      dfs(ws.name);
+    }
+  }
+  return violations;
+}
+
+export function checkWorkspaceManifests(workspaces: readonly WorkspacePackage[]): ArchViolation[] {
+  const violations: ArchViolation[] = [];
+  const byName = new Map<string, WorkspacePackage>();
+  for (const ws of workspaces) {
+    byName.set(ws.name, ws);
+  }
+
+  for (const ws of workspaces) {
+    for (const section of DEP_SECTIONS) {
+      const deps = ws.depsBySection[section] ?? [];
+      for (const dep of deps) {
+        if (dep === "koffi" && !isKoffiOwnerWorkspace(ws)) {
+          violations.push({
+            rule: "koffi-owner",
+            file: ws.manifestRelPath,
+            line: findLineForJsonKey(ws.manifestText, dep),
+            message: `Only '${KOFFI_OWNER_REL_DIR}' may depend on 'koffi' (found in ${section} of '${ws.name}').`,
+            fix: "Remove 'koffi' from package.json and route native FFI calls through @pob4agents/lua-bridge.",
+          });
+        }
+
+        if (dep === "koffi" && isIsomorphicWorkspace(ws)) {
+          violations.push({
+            rule: "isomorphic",
+            file: ws.manifestRelPath,
+            line: findLineForJsonKey(ws.manifestText, dep),
+            message: `Isomorphic package '${ws.name}' must not depend on 'koffi'.`,
+            fix: "Remove 'koffi' from package.json.",
+          });
+        }
+
+        if (isClipboardPackageSpecifier(dep) && isIsomorphicWorkspace(ws)) {
+          violations.push({
+            rule: "isomorphic",
+            file: ws.manifestRelPath,
+            line: findLineForJsonKey(ws.manifestText, dep),
+            message: `Isomorphic package '${ws.name}' must not depend on clipboard package '${dep}'.`,
+            fix: "Keep OS clipboard access strictly inside apps/cli with zero native .node deps.",
+          });
+        }
+
+        const internalPkg = extractInternalPackageName(dep);
+        if (internalPkg !== null) {
+          const check = isInternalDependencyAllowed(ws, internalPkg, byName);
+          if (!check.allowed) {
+            violations.push({
+              rule: "dag",
+              file: ws.manifestRelPath,
+              line: findLineForJsonKey(ws.manifestText, dep),
+              message: `${check.reason} (declared in ${section})`,
+              fix: check.fix,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  violations.push(...detectWorkspaceCycles(workspaces));
+  return violations;
+}

@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+import fs from "node:fs";
+import {
+  AppError,
+  EXIT_CODES,
+  isRecord,
+  isTruthyEnv,
+  readNumberOr,
+  readStringOr,
+} from "@pob4agents/core";
+import { normalizeSlotName } from "@pob4agents/lua-bridge";
+import type { DaemonRpcParams } from "@pob4agents/schema";
+import { callDaemon } from "../../../daemon/index.js";
+import { parseSubFlags, resolveTargetSlot } from "../../args.js";
+import { resolveCliInput } from "../../clipboard.js";
+import { emitCommandOutput } from "../../output.js";
+import type { CliCommandContext, CliCommandRegistry } from "../../types.js";
+
+function formatCompareMarkdown(res: Readonly<Record<string, unknown>>): string {
+  const main = isRecord(res.main) ? res.main : {};
+  const ref = isRecord(res.ref) ? res.ref : {};
+  const gap = isRecord(res.gap) ? res.gap : {};
+  const dims = Array.isArray(res.dimensions) ? res.dimensions : [];
+  const lines = [
+    `### PoE2 5-Dimension Compare Report (vs \`${readStringOr(res, "reference", "ref")}\`)`,
+    `- Main: ${readStringOr(main, "className", "?")} Lv${readNumberOr(main, "level", 1)} | DPS=${readNumberOr(main, "primaryDps", 0).toFixed(1)} | EHP=${readNumberOr(main, "totalEhp", 0).toFixed(1)}`,
+    `- Ref:  ${readStringOr(ref, "className", "?")} Lv${readNumberOr(ref, "level", 1)} | DPS=${readNumberOr(ref, "primaryDps", 0).toFixed(1)} | EHP=${readNumberOr(ref, "totalEhp", 0).toFixed(1)}`,
+    `- Gap:  dDPS ${readNumberOr(gap, "deltaDpsPct", 0) >= 0 ? "+" : ""}${readNumberOr(gap, "deltaDpsPct", 0).toFixed(1)}% | dEHP ${readNumberOr(gap, "deltaEhpPct", 0) >= 0 ? "+" : ""}${readNumberOr(gap, "deltaEhpPct", 0).toFixed(1)}% | Top bottleneck: \`${readStringOr(res, "topBottleneck", "none")}\``,
+    "",
+    "| Rank | Dimension | dDPS % | dEHP % | Impact |",
+    "|---:|---|---:|---:|---:|",
+  ];
+  for (const row of dims) {
+    if (!isRecord(row)) continue;
+    lines.push(
+      `| ${readNumberOr(row, "rank", 0)} | ${readStringOr(row, "label", readStringOr(row, "dimension", ""))} | ${readNumberOr(row, "deltaDpsPct", 0).toFixed(1)}% | ${readNumberOr(row, "deltaEhpPct", 0).toFixed(1)}% | ${readNumberOr(row, "impactScore", 0).toFixed(1)} |`,
+    );
+  }
+  const treeDiff = isRecord(res.treeDiff) ? res.treeDiff : null;
+  if (treeDiff !== null) {
+    lines.push(
+      `\n- Tree diff: +${readNumberOr(treeDiff, "addedCount", 0)} / -${readNumberOr(treeDiff, "removedCount", 0)} nodes | Gold respec: ${readNumberOr(treeDiff, "goldRespecTotal", 0)}`,
+    );
+  }
+  return lines.join("\n");
+}
+
+function formatDiffMarkdown(res: Readonly<Record<string, unknown>>): string {
+  const before = isRecord(res.before) ? res.before : {};
+  const after = isRecord(res.after) ? res.after : {};
+  const treeDiff = isRecord(res.treeDiff) ? res.treeDiff : {};
+  const lines = [
+    `### PoE2 Build Diff (target=\`${readStringOr(res, "targetSource", "other")}\`)`,
+    `- Primary DPS (${readStringOr(before, "primaryDpsKey", "CombinedDPS")}): ${String(before.primaryDps ?? 0)} -> ${String(after.primaryDps ?? 0)}`,
+    `- TotalEHP: ${String(before.totalEhp ?? 0)} -> ${String(after.totalEhp ?? 0)} | Life: ${String(before.life ?? 0)} -> ${String(after.life ?? 0)} | Spirit: ${String(before.spirit ?? 0)} -> ${String(after.spirit ?? 0)}`,
+    `- Passive Tree: +${readNumberOr(treeDiff, "addedCount", 0)} / -${readNumberOr(treeDiff, "removedCount", 0)} nodes | Gold respec: ${readNumberOr(treeDiff, "goldRespecTotal", 0)}`,
+  ];
+  return lines.join("\n");
+}
+
+function resolveOptionalBuildSourceArg(
+  ctx: CliCommandContext,
+  inline: string | undefined,
+  fileFlag: string | undefined,
+  useClipboard: boolean,
+): string | undefined {
+  if (!useClipboard && fileFlag === undefined && inline === undefined) {
+    return undefined;
+  }
+  const resolved = resolveCliInput({
+    inline,
+    filePath: fileFlag,
+    useClipboard,
+    cwd: ctx.cwd,
+    io: ctx.io,
+    platform: ctx.options.platform,
+    clipboardRunner: ctx.options.clipboardRunner,
+  });
+  const isJsonFile =
+    !resolved.fromClipboard &&
+    resolved.sourceLabel.toLowerCase().endsWith(".json") &&
+    fs.existsSync(resolved.sourceLabel);
+  return isJsonFile ? resolved.sourceLabel : resolved.content;
+}
+
+async function handleCompareCommand(ctx: CliCommandContext): Promise<number> {
+  const parsed = parseSubFlags(
+    ctx.subArgs,
+    {
+      positionals: 2,
+      booleans: ["--clipboard"],
+      strings: ["--target", "--slot", "--ref-target", "--file"],
+    },
+    "compare",
+  );
+
+  let mainSlot = resolveTargetSlot(
+    parsed.strings.get("--target") ?? parsed.strings.get("--slot"),
+    ctx.env,
+  );
+  let refTargetRaw = parsed.strings.get("--ref-target");
+  let refInline = parsed.positionals[0];
+  const extraPos = parsed.positionals[1];
+  const fileFlag = parsed.strings.get("--file");
+  const useClipboard = parsed.booleans.get("--clipboard") === true;
+
+  if (extraPos !== undefined && refInline !== undefined) {
+    mainSlot = normalizeSlotName(refInline);
+    if (
+      extraPos.includes("://") ||
+      extraPos.trim().startsWith("<") ||
+      extraPos.startsWith("@") ||
+      fs.existsSync(extraPos)
+    ) {
+      refInline = extraPos;
+    } else {
+      refInline = undefined;
+      refTargetRaw = extraPos;
+    }
+  }
+
+  const isOffline = ctx.flags.offline || isTruthyEnv(ctx.env.POB2_OFFLINE);
+  const refSource = resolveOptionalBuildSourceArg(ctx, refInline, fileFlag, useClipboard);
+  const rpcParams: DaemonRpcParams<"compare"> = {
+    target: mainSlot,
+    ...(isOffline ? { offline: true } : {}),
+  };
+  if (refSource !== undefined) {
+    rpcParams.ref_source = refSource;
+  } else {
+    const normRef = normalizeSlotName(refTargetRaw ?? (mainSlot === "main" ? "compare" : "main"));
+    if (normRef === mainSlot) {
+      throw new AppError(
+        "POE2-INVALID-ARGS",
+        "InvalidArgs",
+        `Cannot compare build slot '${mainSlot}' against itself.`,
+        { exitCode: EXIT_CODES.INVALID_ARGS },
+      );
+    }
+    rpcParams.ref_target = normRef;
+  }
+
+  const res = await callDaemon("compare", rpcParams, {
+    runtimeDir: ctx.runtimeDir,
+    env: ctx.env,
+    platform: ctx.options.platform,
+    timeoutMs: 120_000,
+  });
+  return emitCommandOutput(ctx, res, formatCompareMarkdown(res));
+}
+
+async function handleDiffCommand(ctx: CliCommandContext): Promise<number> {
+  const parsed = parseSubFlags(
+    ctx.subArgs,
+    { positionals: 1, booleans: ["--clipboard"], strings: ["--target", "--slot", "--file"] },
+    "diff",
+  );
+
+  const target = resolveTargetSlot(
+    parsed.strings.get("--target") ?? parsed.strings.get("--slot"),
+    ctx.env,
+  );
+  const source = resolveOptionalBuildSourceArg(
+    ctx,
+    parsed.positionals[0],
+    parsed.strings.get("--file"),
+    parsed.booleans.get("--clipboard") === true,
+  );
+  if (source === undefined) {
+    throw new AppError(
+      "POE2-INVALID-ARGS",
+      "InvalidArgs",
+      "diff requires <other-source>, --file <path>, or --clipboard.",
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+    );
+  }
+
+  const isOffline = ctx.flags.offline || isTruthyEnv(ctx.env.POB2_OFFLINE);
+  const res = await callDaemon(
+    "diff",
+    { target, source, ...(isOffline ? { offline: true } : {}) },
+    {
+      runtimeDir: ctx.runtimeDir,
+      env: ctx.env,
+      platform: ctx.options.platform,
+      timeoutMs: 120_000,
+    },
+  );
+  return emitCommandOutput(ctx, res, formatDiffMarkdown(res));
+}
+
+export function registerCompareDiffCommands(registry: CliCommandRegistry): void {
+  registry.register({
+    name: "compare",
+    summary: "5-dimension Compare Power Report (Items/Tree/Main Skill/Supports/Config) + treeDiff.",
+    usage: "[<other-source>] [--ref-target <slot>] [--target main|compare] [--clipboard]",
+    handler: handleCompareCommand,
+  });
+
+  registry.register({
+    name: "diff",
+    summary:
+      "Diff the active PoE2 build slot against another build (stats + passive/WS1-WS2/gold respec).",
+    usage: "<other-source> [--target main|compare] [--clipboard]",
+    handler: handleDiffCommand,
+  });
+}

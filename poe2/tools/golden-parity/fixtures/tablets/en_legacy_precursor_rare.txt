@@ -1,0 +1,14 @@
+Item Class: Tablet
+Rarity: Rare
+Dread Crest
+Breach Precursor Tablet
+--------
+Item Level: 82
+--------
+Adds an Otherworldy Breach to a Map (implicit)
+10 uses remaining (implicit)
+--------
+Monsters have 15% increased Effectiveness
+7% increased Pack Size in Map
+Map has 2 additional random Modifiers
+18% increased Quantity of Wombgifts found in Map

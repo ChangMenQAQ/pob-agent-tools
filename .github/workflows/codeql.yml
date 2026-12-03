@@ -3,10 +3,10 @@ name: CodeQL
 on:
   push:
     branches: ["main"]
-    paths-ignore: ["skills/**", "docs/**", "*.md", "bucket/**"]
+    paths-ignore: ["poe1/cli/src/pob_cli/skill/**", "poe1/docs/**", "poe1/examples/**", "poe2/skill/**", "poe2/docs/**", "**/*.md", "bucket/**"]
   pull_request:
     branches: ["main"]
-    paths-ignore: ["skills/**", "docs/**", "*.md", "bucket/**"]
+    paths-ignore: ["poe1/cli/src/pob_cli/skill/**", "poe1/docs/**", "poe1/examples/**", "poe2/skill/**", "poe2/docs/**", "**/*.md", "bucket/**"]
   schedule:
     - cron: "17 4 * * 1"
   workflow_dispatch:
@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: ["python", "actions"]
+        language: ["python", "javascript-typescript", "actions"]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

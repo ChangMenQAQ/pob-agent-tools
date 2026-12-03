@@ -1,5 +1,5 @@
 name: "Bug report (PoE2 / pob2)"
-description: Report a bug in pob24agents (Path of Exile 2 CLI, pob2_cli)
+description: Report a bug in pob4agents2 (Path of Exile 2 CLI, poe2/)
 title: "[PoE2] "
 labels: ["bug", "game:poe2"]
 body:
@@ -8,7 +8,7 @@ body:
     attributes:
       label: pob2 version
       description: Output of `pob2 --version`
-      placeholder: "pob24agents 0.1.0"
+      placeholder: "pob2 0.1.0 (poe2)"
     validations:
       required: true
   - type: dropdown

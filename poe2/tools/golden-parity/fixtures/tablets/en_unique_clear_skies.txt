@@ -1,0 +1,12 @@
+Item Class: Tablet
+Rarity: Unique
+Clear Skies
+Delirium Tablet
+--------
+Item Level: 82
+--------
+Adds a Mirror of Delirium to a Map (implicit)
+10 uses remaining (implicit)
+--------
+Delirium Fog in your Maps never dissipates
+8% reduced Deliriousness

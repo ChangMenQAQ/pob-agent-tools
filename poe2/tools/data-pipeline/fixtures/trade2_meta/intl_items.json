@@ -1,0 +1,162 @@
+{
+  "result": [
+    {
+      "id": "map",
+      "label": "Maps",
+      "entries": [
+        {
+          "type": "Waystone (Tier 1)"
+        },
+        {
+          "type": "Waystone (Tier 10)"
+        },
+        {
+          "type": "Waystone (Tier 11)"
+        },
+        {
+          "type": "Waystone (Tier 12)"
+        },
+        {
+          "type": "Waystone (Tier 13)"
+        },
+        {
+          "type": "Waystone (Tier 14)"
+        },
+        {
+          "type": "Waystone (Tier 15)"
+        },
+        {
+          "type": "Waystone (Tier 16)"
+        },
+        {
+          "type": "Waystone (Tier 2)"
+        },
+        {
+          "type": "Waystone (Tier 3)"
+        },
+        {
+          "type": "Waystone (Tier 4)"
+        },
+        {
+          "type": "Waystone (Tier 5)"
+        },
+        {
+          "type": "Waystone (Tier 6)"
+        },
+        {
+          "type": "Waystone (Tier 7)"
+        },
+        {
+          "type": "Waystone (Tier 8)"
+        },
+        {
+          "type": "Waystone (Tier 9)"
+        },
+        {
+          "type": "Abyss Tablet"
+        },
+        {
+          "type": "Breach Tablet"
+        },
+        {
+          "type": "Delirium Tablet"
+        },
+        {
+          "type": "Expedition Tablet"
+        },
+        {
+          "type": "Irradiated Tablet"
+        },
+        {
+          "type": "Temple Tablet"
+        },
+        {
+          "type": "Overseer Tablet"
+        },
+        {
+          "type": "Ritual Tablet"
+        },
+        {
+          "type": "Delirium Tablet",
+          "text": "Clear Skies Delirium Tablet",
+          "name": "Clear Skies",
+          "flags": {
+            "unique": true
+          }
+        },
+        {
+          "type": "Overseer Tablet",
+          "text": "Cruel Hegemony Overseer Tablet",
+          "name": "Cruel Hegemony",
+          "flags": {
+            "unique": true
+          }
+        },
+        {
+          "type": "Expedition Tablet",
+          "text": "Forgotten By Time Expedition Tablet",
+          "name": "Forgotten By Time",
+          "flags": {
+            "unique": true
+          }
+        },
+        {
+          "type": "Ritual Tablet",
+          "text": "Freedom of Faith Ritual Tablet",
+          "name": "Freedom of Faith",
+          "flags": {
+            "unique": true
+          }
+        },
+        {
+          "type": "Irradiated Tablet",
+          "text": "Mastered Domain Irradiated Tablet",
+          "name": "Mastered Domain",
+          "flags": {
+            "unique": true
+          }
+        },
+        {
+          "type": "Overseer Tablet",
+          "text": "Season of the Hunt Overseer Tablet",
+          "name": "Season of the Hunt",
+          "flags": {
+            "unique": true
+          }
+        },
+        {
+          "type": "Irradiated Tablet",
+          "text": "The Grand Project Irradiated Tablet",
+          "name": "The Grand Project",
+          "flags": {
+            "unique": true
+          }
+        },
+        {
+          "type": "Abyss Tablet",
+          "text": "Unforeseen Consequences Abyss Tablet",
+          "name": "Unforeseen Consequences",
+          "flags": {
+            "unique": true
+          }
+        },
+        {
+          "type": "Irradiated Tablet",
+          "text": "Visions of Paradise Irradiated Tablet",
+          "name": "Visions of Paradise",
+          "flags": {
+            "unique": true
+          }
+        },
+        {
+          "type": "Breach Tablet",
+          "text": "Wraeclast Besieged Breach Tablet",
+          "name": "Wraeclast Besieged",
+          "flags": {
+            "unique": true
+          }
+        }
+      ]
+    }
+  ]
+}

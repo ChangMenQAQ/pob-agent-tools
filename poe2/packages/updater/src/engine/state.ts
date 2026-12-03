@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import fs from "node:fs";
+import path from "node:path";
+import {
+  boundLongTokens,
+  ENGINE_SUBDIR,
+  EXIT_CODES,
+  echoPath,
+  readOptionalString,
+  redactSecrets,
+} from "@pob4agents/core";
+import { isValidEngineDir, resolveDataRoot, resolveGameDir } from "@pob4agents/lua-bridge";
+import {
+  OK_STATES,
+  POBTOOLS_META_FILENAME,
+  resolveRuntimeDir,
+  SEED_DATA_SUBDIRS,
+  SEED_POE2_SUBDIRS,
+  STATE_BOOTSTRAP_MISSING,
+  STATE_DEGRADED_NETWORK,
+  STATE_DEGRADED_ROLLBACK,
+  UPDATE_STATE_FILENAME,
+} from "../constants.js";
+import { UpdateAppError } from "../errors.js";
+import { atomicWriteJson, readJsonRecord } from "../json_io.js";
+import { ensurePosixPermissions } from "./posix_runtime.js";
+
+const VERSION_NUMBER_RE = /<Version\b[^>]*\bnumber\s*=\s*["']([^"']+)["']/i;
+const SLIM_ROOT_RUNTIME_NAMES: ReadonlySet<string> = new Set([
+  "lua51.dll",
+  "zlib1.dll",
+  "lua-utf8.dll",
+  "vcruntime140.dll",
+  "vcruntime140_1.dll",
+  "msvcp140.dll",
+]);
+
+export interface LocalEngineVersions {
+  readonly localPobVersion: string | null;
+  readonly pobToolsVersion: string | null;
+  readonly pobToolsTag: string | null;
+  readonly dataVersion: string | null;
+}
+
+export interface UpdateStateSnapshot {
+  readonly game: "poe2";
+  readonly state: string;
+  readonly localPobVersion: string | null;
+  readonly remotePobVersion: string | null;
+  readonly checkedAt: number;
+  readonly engineDir: string;
+  readonly networkError: string | null;
+  readonly userHint: string | null;
+  readonly rolledBack?: boolean | undefined;
+  readonly source?: string | undefined;
+  readonly offline?: boolean | undefined;
+  readonly updateAvailable?: boolean | undefined;
+  readonly updateSkipped?: string | undefined;
+  readonly pobManifestEtag?: string | null | undefined;
+  readonly pobToolsVersion?: string | null | undefined;
+  readonly pobToolsTag?: string | null | undefined;
+  readonly dataVersion?: string | null | undefined;
+  readonly updatedFilesCount?: number | undefined;
+  readonly deletedFilesCount?: number | undefined;
+  readonly pobFilesChanged?: number | undefined;
+  readonly pobFilesDeleted?: number | undefined;
+  readonly signatureVerified?: boolean | undefined;
+  readonly manifestSignatureVerified?: boolean | undefined;
+  readonly pobToolsSignatureVerified?: boolean | undefined;
+  readonly probe?: Readonly<Record<string, unknown>> | undefined;
+}
+
+export function getUpdateStatePath(
+  runtimeDir?: string | null | undefined,
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+): string {
+  return path.join(resolveRuntimeDir(runtimeDir, { env }), UPDATE_STATE_FILENAME);
+}
+
+export function loadUpdateState(
+  runtimeDir?: string | null | undefined,
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+): Record<string, unknown> {
+  return readJsonRecord(getUpdateStatePath(runtimeDir, env)) ?? {};
+}
+
+export function saveUpdateState(
+  state: UpdateStateSnapshot | Readonly<Record<string, unknown>>,
+  runtimeDir?: string | null | undefined,
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+): string {
+  const filePath = getUpdateStatePath(runtimeDir, env);
+  atomicWriteJson(filePath, { ...state, game: "poe2" });
+  return filePath;
+}
+
+export function detectLocalVersions(
+  engineDir: string | null | undefined,
+  runtimeDir?: string | null | undefined,
+  options: {
+    readonly dataDir?: string | undefined;
+    readonly env?: Readonly<NodeJS.ProcessEnv> | undefined;
+  } = {},
+): LocalEngineVersions {
+  let pobVer: string | null = null;
+  let pobtoolsVer: string | null = null;
+  let pobtoolsTag: string | null = null;
+  let dataVer: string | null = null;
+
+  if (engineDir) {
+    const eng = path.resolve(engineDir);
+    const manifestPath = path.join(resolveGameDir(eng), "manifest.xml");
+    if (fs.existsSync(manifestPath)) {
+      try {
+        const xml = fs.readFileSync(manifestPath, "utf8");
+        const m = VERSION_NUMBER_RE.exec(xml);
+        if (m?.[1]) {
+          pobVer = m[1].trim();
+        }
+      } catch {
+        // Ignore unreadable manifest.
+      }
+    }
+
+    const transPath = path.join(
+      resolveDataRoot(eng, options.dataDir, options.env),
+      "translations_version.json",
+    );
+    const tdata = readJsonRecord(transPath);
+    if (tdata !== null) {
+      const dv = readOptionalString(tdata, "dataVersion");
+      if (dv && dv.trim().length > 0) {
+        dataVer = dv.trim();
+      }
+    }
+
+    const mdata = readJsonRecord(path.join(eng, POBTOOLS_META_FILENAME));
+    if (mdata !== null) {
+      pobtoolsVer = readOptionalString(mdata, "pobToolsVersion") ?? pobtoolsVer;
+      pobtoolsTag = readOptionalString(mdata, "pobToolsTag") ?? pobtoolsTag;
+      dataVer = dataVer ?? readOptionalString(mdata, "dataVersion") ?? null;
+    }
+  }
+
+  const prev = loadUpdateState(runtimeDir, options.env);
+  if (
+    Object.keys(prev).length > 0 &&
+    (!engineDir || readOptionalString(prev, "engineDir") === path.resolve(engineDir))
+  ) {
+    pobVer = pobVer ?? readOptionalString(prev, "localPobVersion") ?? null;
+    pobtoolsVer = pobtoolsVer ?? readOptionalString(prev, "pobToolsVersion") ?? null;
+    pobtoolsTag = pobtoolsTag ?? readOptionalString(prev, "pobToolsTag") ?? null;
+    dataVer = dataVer ?? readOptionalString(prev, "dataVersion") ?? null;
+  }
+
+  return {
+    localPobVersion: pobVer,
+    pobToolsVersion: pobtoolsVer,
+    pobToolsTag: pobtoolsTag,
+    dataVersion: dataVer,
+  };
+}
+
+export function buildUserHint(
+  stateName: string,
+  options: {
+    readonly localPobVersion?: string | null | undefined;
+    readonly networkError?: string | null | undefined;
+    readonly rolledBack?: boolean | undefined;
+  } = {},
+): string | null {
+  if (OK_STATES.has(stateName)) {
+    return null;
+  }
+  const ver = options.localPobVersion || "unknown";
+  const safeErr = options.networkError ? boundLongTokens(redactSecrets(options.networkError)) : "";
+  const errTail = safeErr.length > 0 ? ` (${safeErr})` : "";
+  if (stateName === STATE_DEGRADED_NETWORK) {
+    return (
+      `GitHub update check failed for PoB2 (local ${ver}${errTail}). ` +
+      "Set POB2_GITHUB_MIRROR / POB2_SOURCE=gitcode / POB2_PROXY or pass POB2_ENGINE_DIR to an existing PoE2 engine."
+    );
+  }
+  if (stateName === STATE_BOOTSTRAP_MISSING) {
+    return (
+      `No runnable PoB2 slim engine found${errTail}. ` +
+      "Run `pob2 bootstrap` (with POB2_PROXY, POB2_SOURCE=gitcode, POB2_GITHUB_MIRROR, or --from-dir) or set POB2_ENGINE_DIR."
+    );
+  }
+  if (stateName === STATE_DEGRADED_ROLLBACK) {
+    const tail = options.rolledBack
+      ? `rolled back to ${ver}`
+      : "rollback incomplete; run `pob2 stop`";
+    return `PoB2 engine gate probe failed${errTail}; ${tail}.`;
+  }
+  return `PoB2 updater state=${stateName} (local ${ver}${errTail}).`;
+}
+
+export function getUpdateWarning(state: Readonly<Record<string, unknown>> | null): string | null {
+  if (state === null) {
+    return null;
+  }
+  const st = (readOptionalString(state, "state") ?? "").trim();
+  if (st.length === 0 || OK_STATES.has(st)) {
+    return null;
+  }
+  const hint = readOptionalString(state, "userHint");
+  if (hint && hint.trim().length > 0) {
+    return hint.trim();
+  }
+  return buildUserHint(st, {
+    localPobVersion: readOptionalString(state, "localPobVersion") ?? null,
+    networkError: readOptionalString(state, "networkError") ?? null,
+    rolledBack: state.rolledBack === true,
+  });
+}
+
+export function formatStderrUpdateAlert(
+  state: Readonly<Record<string, unknown>> | null,
+): string | null {
+  const warning = getUpdateWarning(state);
+  if (warning === null || state === null) {
+    return null;
+  }
+  const st = readOptionalString(state, "state") || "unknown";
+  const ver = readOptionalString(state, "localPobVersion") || "unknown";
+  return `[pob2 | ${st} | PoB2 ${ver}] ${warning}`;
+}
+
+function copyDirRecursive(srcDir: string, dstDir: string): void {
+  fs.mkdirSync(dstDir, { recursive: true });
+  const entries = fs.readdirSync(srcDir, { withFileTypes: true });
+  for (const entry of entries) {
+    const srcPath = path.join(srcDir, entry.name);
+    const dstPath = path.join(dstDir, entry.name);
+    if (entry.isDirectory()) {
+      copyDirRecursive(srcPath, dstPath);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, dstPath);
+    }
+  }
+}
+
+/**
+ * Copy ONLY slim PoE2 + Data/{bridge,poe2} + bin/ files from a local read-only seed dir
+ * (used for `--from-dir` offline/airgapped installation; zero `pob-zh.exe`).
+ */
+export function seedFromLocalDir(
+  fromDir: string,
+  targetDir: string,
+  options: {
+    readonly platform?: NodeJS.Platform | undefined;
+    readonly env?: Readonly<NodeJS.ProcessEnv> | undefined;
+    readonly skipValidation?: boolean | undefined;
+  } = {},
+): boolean {
+  const src = path.resolve(fromDir);
+  const dst = path.resolve(targetDir);
+  if (!options.skipValidation && !isValidEngineDir(src, options)) {
+    throw new UpdateAppError(
+      "POE2-UPDATE-ERROR",
+      `Offline PoE2 seed directory is invalid or incomplete: ${echoPath(src)}`,
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+    );
+  }
+
+  const srcGame = resolveGameDir(src);
+  const dstGame = path.join(dst, ENGINE_SUBDIR);
+  fs.mkdirSync(dstGame, { recursive: true });
+  for (const entry of fs.readdirSync(srcGame, { withFileTypes: true })) {
+    if (!entry.isFile()) {
+      continue;
+    }
+    const low = entry.name.toLowerCase();
+    if (low === "pob-zh.exe") {
+      continue;
+    }
+    if (low.endsWith(".lua") || low.endsWith(".xml") || SLIM_ROOT_RUNTIME_NAMES.has(low)) {
+      fs.copyFileSync(path.join(srcGame, entry.name), path.join(dstGame, entry.name));
+    }
+  }
+  for (const sub of SEED_POE2_SUBDIRS) {
+    const srcSub = path.join(srcGame, sub);
+    if (fs.existsSync(srcSub) && fs.statSync(srcSub).isDirectory()) {
+      copyDirRecursive(srcSub, path.join(dstGame, sub));
+    }
+  }
+
+  const srcData = resolveDataRoot(src, undefined, options.env);
+  const dstData = path.join(dst, "Data");
+  fs.mkdirSync(dstData, { recursive: true });
+  for (const sub of SEED_DATA_SUBDIRS) {
+    const srcSub = path.join(srcData, sub);
+    if (fs.existsSync(srcSub) && fs.statSync(srcSub).isDirectory()) {
+      copyDirRecursive(srcSub, path.join(dstData, sub));
+    }
+  }
+  const transFile = path.join(srcData, "translations_version.json");
+  if (fs.existsSync(transFile) && fs.statSync(transFile).isFile()) {
+    fs.copyFileSync(transFile, path.join(dstData, "translations_version.json"));
+  }
+  const srcBin = path.join(src, "bin");
+  if (fs.existsSync(srcBin) && fs.statSync(srcBin).isDirectory()) {
+    copyDirRecursive(srcBin, path.join(dst, "bin"));
+    ensurePosixPermissions(dst, options.platform);
+  }
+  return isValidEngineDir(dst, options);
+}

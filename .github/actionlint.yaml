@@ -1,0 +1,4 @@
+# Runner labels actionlint does not know: GitHub's macOS 27 image (Xcode 27) used by CI and releases.
+self-hosted-runner:
+  labels:
+    - xcode-27

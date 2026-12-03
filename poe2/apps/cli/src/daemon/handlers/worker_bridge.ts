@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import type {
+  ResolvedBuildSource as AnalyzerResolvedBuildSource,
+  AnalyzerWorker,
+  BuildSourceResolver,
+  SlotHistoryAdapter,
+} from "@pob4agents/analyzer";
+import {
+  AppError,
+  EXIT_CODES,
+  ownValue,
+  shareCodeToXml,
+  stripPobColorCodes,
+  validateBuildXml,
+  xmlToShareCode,
+} from "@pob4agents/core";
+import {
+  type ResolvedBuildSource as ImporterResolvedBuildSource,
+  importLocalPob2Build,
+  resolvePoe2BuildSource,
+} from "@pob4agents/importers";
+import { type BridgeClient, pushUndoEntry } from "@pob4agents/lua-bridge";
+import type { BuildInfo } from "@pob4agents/schema";
+import type { DaemonSlotRecord, SlotSnapshotEntry } from "../types.js";
+
+const BUILD_TAG_RE = /<\s*Build\b([^>]*)>/i;
+const ATTR_LEVEL_RE = /\blevel\s*=\s*["'](\d+)["']/i;
+const ATTR_CLASS_ID_RE = /\bclassId\s*=\s*["'](\d+)["']/i;
+const ATTR_CLASS_NAME_RE = /\bclassName\s*=\s*["']([^"']*)["']/i;
+const ATTR_ASC_NAME_RE = /\bascendClassName\s*=\s*["']([^"']*)["']/i;
+const ATTR_TREE_VER_RE = /\btreeVersion\s*=\s*["']([^"']+)["']/i;
+const NOTES_TAG_RE = /<\s*Notes\s*>([\s\S]*?)<\s*\/\s*Notes\s*>/i;
+
+const CLASS_NAME_TO_ID: Readonly<Record<string, number>> = {
+  scion: 0,
+  ranger: 1,
+  huntress: 2,
+  warrior: 3,
+  mercenary: 9,
+  monk: 5,
+  sorceress: 6,
+  witch: 7,
+  druid: 8,
+};
+
+export function parseBuildInfoFromXml(xml: string): BuildInfo {
+  const buildAttrs = BUILD_TAG_RE.exec(xml)?.[1] ?? "";
+  const rawLevel = ATTR_LEVEL_RE.exec(buildAttrs)?.[1];
+  const parsedLevel = rawLevel !== undefined ? Number.parseInt(rawLevel, 10) : 1;
+  const level = Math.max(1, Math.min(100, Number.isFinite(parsedLevel) ? parsedLevel : 1));
+  const className = ATTR_CLASS_NAME_RE.exec(buildAttrs)?.[1]?.trim() || "Unknown";
+  const rawClassId = ATTR_CLASS_ID_RE.exec(buildAttrs)?.[1];
+  const mappedId = ownValue(CLASS_NAME_TO_ID, className.toLowerCase()) ?? 0;
+  const parsedClassId = rawClassId !== undefined ? Number.parseInt(rawClassId, 10) : mappedId;
+  const classId = Math.max(0, Number.isFinite(parsedClassId) ? parsedClassId : mappedId);
+  const ascendClassName = ATTR_ASC_NAME_RE.exec(buildAttrs)?.[1]?.trim() ?? "";
+  const treeVersion = ATTR_TREE_VER_RE.exec(xml)?.[1]?.trim() || "0_5";
+  return {
+    level,
+    classId,
+    className,
+    ascendClassName,
+    treeVersion,
+  };
+}
+
+export function extractNotesFromXmlFallback(xml: string): {
+  readonly text: string;
+  readonly preview: string;
+  readonly lineCount: number;
+  readonly rawLength: number;
+  readonly hasNotes: boolean;
+} {
+  const rawText = NOTES_TAG_RE.exec(xml)?.[1] ?? "";
+  const clean = stripPobColorCodes(rawText).trim();
+  const lines = clean
+    .split(/\r?\n/)
+    .map((ln) => ln.trim())
+    .filter((ln) => ln.length > 0);
+  return {
+    text: clean,
+    preview: lines.slice(0, 12).join("\n"),
+    lineCount: lines.length,
+    rawLength: rawText.length,
+    hasNotes: clean.length > 0,
+  };
+}
+
+/**
+ * Run a trial that must leave the slot's revision as it found it. Call it
+ * inside the slot lock, so a load queued behind the trial is never rolled
+ * back to an older revision.
+ */
+export async function runKeepingRev<T>(rec: DaemonSlotRecord, fn: () => Promise<T>): Promise<T> {
+  const revBefore = rec.rev;
+  try {
+    return await fn();
+  } finally {
+    rec.rev = revBefore;
+  }
+}
+
+/** The slot's current build as a history entry, or `code` with the slot's label and info. */
+export function slotHistoryEntry(
+  rec: DaemonSlotRecord,
+  code: string | null = rec.committedCode,
+): SlotSnapshotEntry | null {
+  if (code === null) {
+    return null;
+  }
+  return {
+    code,
+    sourceLabel: rec.sourceLabel,
+    buildInfo: rec.buildInfo !== null ? { ...rec.buildInfo } : null,
+  };
+}
+
+export function createSlotHistoryBridge(
+  rec: DaemonSlotRecord,
+  onMutated?: () => void,
+): SlotHistoryAdapter {
+  return {
+    slotName: rec.slotName,
+    recordCommit(beforeCode, afterCode) {
+      const replaced = slotHistoryEntry(rec, beforeCode ?? rec.committedCode);
+      const changed = (replaced?.code ?? null) !== afterCode;
+      if (changed) {
+        if (replaced !== null) {
+          pushUndoEntry(rec, replaced);
+        } else {
+          rec.redoStack.length = 0;
+        }
+        rec.rev += 1;
+      }
+      rec.committedCode = afterCode ?? rec.committedCode;
+      if (changed) {
+        onMutated?.();
+      }
+    },
+    getDepths() {
+      return {
+        undoDepth: rec.undoStack.length,
+        redoDepth: rec.redoStack.length,
+      };
+    },
+    getRevision() {
+      return rec.rev;
+    },
+  };
+}
+
+export function wrapBridgeClientAsAnalyzerWorker(
+  client: BridgeClient,
+  rec: DaemonSlotRecord,
+  engineDir: string,
+  onMutated?: () => void,
+): AnalyzerWorker {
+  const slotHistory = createSlotHistoryBridge(rec, onMutated);
+  return {
+    slotName: client.slotName,
+    get lastGoodCode() {
+      return client.lastGoodCode;
+    },
+    set lastGoodCode(val: string | null) {
+      client.lastGoodCode = val;
+    },
+    get hasLoadedBuild() {
+      return client.hasLoadedBuild;
+    },
+    set hasLoadedBuild(val: boolean) {
+      client.hasLoadedBuild = val;
+    },
+    get pobVersion() {
+      return client.getPobVersion();
+    },
+    engineDir,
+    slotHistory,
+    isAlive() {
+      return client.isAlive();
+    },
+    getGeneration() {
+      return client.getGeneration();
+    },
+    getRequestCount() {
+      return client.getRequestCount();
+    },
+    getCaps() {
+      return client.getCaps();
+    },
+    call(method, params, timeoutMs) {
+      return client.call(method, params, timeoutMs);
+    },
+    callBatch(calls, timeoutMs) {
+      return client.callBatch(calls, timeoutMs);
+    },
+    getEngineDiagnostics() {
+      return client.call("get_engine_diagnostics", {});
+    },
+  };
+}
+
+export interface FullBuildResolutionOptions {
+  readonly engineDir?: string | undefined;
+  readonly buildsDirs?: readonly string[] | undefined;
+  readonly env?: Readonly<NodeJS.ProcessEnv> | undefined;
+  readonly proxy?: string | undefined;
+  readonly offline?: boolean | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
+  readonly timeoutMs?: number | undefined;
+}
+
+/**
+ * Resolve any PoE2 build source (share code, `<PathOfBuilding2>` XML, local XML/JSON file,
+ * `pobb.in`/`poe2db`/`poe.ninja`/`maxroll`/`mobalytics`, CN WeGame link, or `#32` local `Builds/*.xml`).
+ */
+export async function resolveFullPoe2BuildSource(
+  rawSource: string,
+  options: FullBuildResolutionOptions = {},
+): Promise<ImporterResolvedBuildSource> {
+  const trimmed = rawSource.trim();
+  if (trimmed.length === 0) {
+    throw new AppError(
+      "POE2-INVALID-ARGS",
+      "InvalidArgs",
+      "Provide a PoE2 build share code, XML, file path, URL, WeGame link, or local Builds name.",
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+    );
+  }
+
+  // Handle @file shorthand cleanly if passed directly via RPC.
+  const effectiveSource =
+    trimmed.startsWith("@") && trimmed.length > 1 ? trimmed.slice(1).trim() : trimmed;
+
+  try {
+    return await resolvePoe2BuildSource(effectiveSource, {
+      engineDir: options.engineDir,
+      env: options.env,
+      proxy: options.proxy,
+      offline: options.offline,
+      timeoutMs: options.timeoutMs,
+    });
+  } catch (err) {
+    // Re-throw security, cross-game, offline, zip-bomb, or explicit URL/HTML errors immediately.
+    if (
+      err instanceof AppError &&
+      (err.code === "POE2-CROSS-GAME-BLOCK" ||
+        err.code === "POE2-OFFLINE-BLOCKED" ||
+        err.code === "POE2-ZIP-BOMB" ||
+        err.category === "CrossGameBlock" ||
+        err.category === "SecurityBlock")
+    ) {
+      throw err;
+    }
+    const isUrlLike = /^https?:\/\/|^pob2?:\/\//i.test(effectiveSource);
+    const isXmlLike = effectiveSource.startsWith("<");
+    if (
+      !isUrlLike &&
+      !isXmlLike &&
+      effectiveSource.length <= 260 &&
+      !effectiveSource.includes("\n")
+    ) {
+      try {
+        const local = importLocalPob2Build(effectiveSource, {
+          buildsDirs: options.buildsDirs,
+          env: options.env,
+          platform: options.platform,
+        });
+        return {
+          xml: local.xml,
+          code: local.code,
+          sourceKind: "local_builds_xml",
+          sourceLabel: local.entry.relativePath || local.entry.name,
+          warnings: [],
+          stats: {},
+          summary: {
+            name: local.entry.name,
+            filePath: local.entry.filePath,
+            className: local.entry.className,
+            ascendClassName: local.entry.ascendClassName,
+            level: local.entry.level,
+            treeVersion: local.entry.treeVersion,
+          },
+        };
+      } catch (localErr) {
+        if (localErr instanceof AppError && localErr.code === "POE2-CROSS-GAME-BLOCK") {
+          throw localErr;
+        }
+        // Fall through to original resolver error.
+      }
+    }
+    throw err;
+  }
+}
+
+export function createDaemonBuildSourceResolver(
+  options: FullBuildResolutionOptions = {},
+): BuildSourceResolver {
+  return {
+    async resolve(source: string): Promise<AnalyzerResolvedBuildSource> {
+      const resolved = await resolveFullPoe2BuildSource(source, options);
+      return {
+        xml: resolved.xml,
+        code: resolved.code,
+        sourceLabel: resolved.sourceLabel,
+        sourceKind: resolved.sourceKind,
+      };
+    },
+  };
+}
+
+export function ensureCodeAndXml(codeOrXml: string): {
+  readonly code: string;
+  readonly xml: string;
+} {
+  const trimmed = codeOrXml.trim();
+  if (trimmed.startsWith("<")) {
+    validateBuildXml(trimmed, { expectedGame: "poe2", sourceHint: "slot_export" });
+    return { xml: trimmed, code: xmlToShareCode(trimmed) };
+  }
+  const xml = shareCodeToXml(trimmed);
+  validateBuildXml(xml, { expectedGame: "poe2", sourceHint: "slot_export" });
+  return { xml, code: trimmed };
+}

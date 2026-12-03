@@ -8,6 +8,7 @@ exports/
 # Runtime state, logs, caches, advisor scratch
 .runtime/
 .hc/
+.pi/
 .pit/
 .lore.json
 
@@ -27,3 +28,13 @@ release-assets/
 
 # Internal working notes (not published)
 docs/internal/
+poe1/docs/internal/
+
+# TypeScript / Node / pnpm build & dependency artifacts
+node_modules/
+.pnpm-store/
+*.tsbuildinfo
+*/dist/
+poe2/apps/*/dist/
+poe2/packages/*/dist/
+poe2/tools/*/dist/

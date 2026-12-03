@@ -1,0 +1,143 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: GPL-3.0-only
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { compareSnapshots, computeSnapshotFingerprint } from "./trade2/fingerprint.js";
+import { TRADE2_REALMS } from "./types.js";
+
+interface DriftCliArgs {
+  readonly baselineDir: string;
+  readonly candidateDir: string | null;
+  readonly json: boolean;
+  readonly expectDrift: boolean;
+  readonly failOnDrift: boolean;
+  readonly help: boolean;
+}
+
+function defaultFixturesDir(): string {
+  let cursor = path.dirname(fileURLToPath(import.meta.url));
+  for (let i = 0; i < 4; i += 1) {
+    const candidate = path.join(cursor, "fixtures", "trade2_meta");
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      break;
+    }
+    cursor = parent;
+  }
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../fixtures/trade2_meta");
+}
+
+function parseArgs(argv: readonly string[]): DriftCliArgs {
+  let baselineDir = defaultFixturesDir();
+  let candidateDir: string | null = null;
+  let json = false;
+  let expectDrift = false;
+  let failOnDrift = false;
+  let help = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--help" || arg === "-h") {
+      help = true;
+    } else if (arg === "--json") {
+      json = true;
+    } else if (arg === "--expect-drift") {
+      expectDrift = true;
+    } else if (arg === "--fail-on-drift") {
+      failOnDrift = true;
+    } else if (arg === "--baseline") {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("-")) {
+        throw new Error("Missing directory path after --baseline");
+      }
+      baselineDir = path.resolve(next);
+      i += 1;
+    } else if (arg === "--candidate") {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("-")) {
+        throw new Error("Missing directory path after --candidate");
+      }
+      candidateDir = path.resolve(next);
+      i += 1;
+    } else if (arg !== undefined) {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
+
+  return { baselineDir, candidateDir, json, expectDrift, failOnDrift, help };
+}
+
+export function runDriftCli(argv: readonly string[]): number {
+  let args: DriftCliArgs;
+  try {
+    args = parseArgs(argv);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`check-drift argument error: ${msg}`);
+    return 1;
+  }
+
+  if (args.help) {
+    console.log(
+      [
+        "Usage: check-drift [--baseline <dir>] [--candidate <dir>] [--json] [--fail-on-drift] [--expect-drift]",
+        "",
+        "Offline Trade2 metadata structural fingerprint & schema-drift detector.",
+        "Without --candidate, prints the baseline fingerprint and verifies 0 broken semantic intents.",
+        "With --candidate, compares baseline vs candidate across intl/tw/cn realms.",
+      ].join("\n"),
+    );
+    return 0;
+  }
+
+  if (args.candidateDir === null) {
+    const fp = computeSnapshotFingerprint(args.baselineDir);
+    if (args.json) {
+      console.log(JSON.stringify(fp, null, 2));
+    } else {
+      console.log(`TRADE2 SNAPSHOT FINGERPRINT: ${fp.overallSha256}`);
+      for (const realm of TRADE2_REALMS) {
+        const r = fp.realms[realm];
+        console.log(
+          `  ${realm}: sha=${r.sha256.slice(0, 12)} leagues=${r.leaguesCount} bases=${r.tabletBases.length} stats=${r.totalStats}`,
+        );
+      }
+      console.log(`  brokenIntents: ${fp.brokenIntents.length}`);
+    }
+    return fp.brokenIntents.length === 0 ? 0 : 1;
+  }
+
+  const report = compareSnapshots(args.baselineDir, args.candidateDir);
+  if (args.json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log(
+      `TRADE2 DRIFT CHECK: drifted=${report.drifted} newlyBrokenIntents=${report.newlyBrokenIntents.length}`,
+    );
+    for (const realm of TRADE2_REALMS) {
+      const diff = report.realms[realm];
+      console.log(
+        `  ${realm}: changed=${diff.changed} removedBases=${diff.removedTabletBases.length} removedStats=${diff.removedStatIds.length}`,
+      );
+    }
+  }
+
+  if (args.expectDrift && !report.drifted) {
+    return 1;
+  }
+  if (args.failOnDrift && report.drifted) {
+    return 1;
+  }
+  return 0;
+}
+
+const isMainEntry =
+  process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMainEntry) {
+  process.exitCode = runDriftCli(process.argv.slice(2));
+}

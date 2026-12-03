@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import type { CraftPlan, ItemInspectionReport, SweetspotReport } from "@pob4agents/craft";
+
+export function serializeInspectionReport(rep: ItemInspectionReport): Record<string, unknown> {
+  return {
+    patch: rep.patch,
+    realmHint: rep.realmHint,
+    itemCategory: rep.itemCategory,
+    rarity: rep.rarity,
+    itemName: rep.itemName,
+    baseType: rep.baseType,
+    baseSlug: rep.baseSlug,
+    ilvl: rep.ilvl,
+    quality: rep.quality,
+    catalystTag: rep.catalystTag,
+    usesRemaining: rep.usesRemaining,
+    corrupted: rep.corrupted,
+    sanctified: rep.sanctified,
+    maxPrefixes: rep.maxPrefixes,
+    maxSuffixes: rep.maxSuffixes,
+    openPrefixes: rep.openPrefixes,
+    openSuffixes: rep.openSuffixes,
+    prefixes: rep.prefixes,
+    suffixes: rep.suffixes,
+    implicits: rep.implicits,
+    craftedModCount: rep.craftedModCount,
+    craftedSlot: {
+      count: rep.craftedModCount,
+      max: 1,
+      occupied: rep.craftedModCount >= 1,
+    },
+    desecratedModCount: rep.desecratedModCount,
+    fracturedCraftedLocked: rep.fracturedCraftedLocked,
+    isLegal055: rep.isLegal055,
+    legalityIssues: rep.legalityIssues,
+    warnings: rep.warnings,
+    structuredWarnings: rep.structuredWarnings,
+    staleBaseWarning: rep.staleBaseWarning,
+    boundaryDisclosure: rep.boundaryDisclosure,
+    whittlingPreview: rep.whittlingPreview,
+  };
+}
+
+export function formatInspectMarkdown(rep: ItemInspectionReport): string {
+  const lines: string[] = [
+    `### PoE2 ${rep.patch} Item Inspection — ${rep.itemName} (${rep.baseType}, \`${rep.baseSlug}\`, ilvl ${rep.ilvl})`,
+    `- Rarity: ${rep.rarity} | Open slots: ${rep.openPrefixes}P / ${rep.openSuffixes}S | Legal(0.5.5+): ${rep.isLegal055}`,
+    `- Crafted: ${rep.craftedModCount}/1 | Desecrated: ${rep.desecratedModCount}/1 | Fractured-Crafted lock: ${rep.fracturedCraftedLocked}`,
+  ];
+  if (rep.prefixes.length > 0) {
+    lines.push("- Prefixes:");
+    for (const p of rep.prefixes) {
+      lines.push(`  - [T${p.displayTier} ${p.sourcePool}] ${p.rawText}`);
+    }
+  }
+  if (rep.suffixes.length > 0) {
+    lines.push("- Suffixes:");
+    for (const s of rep.suffixes) {
+      lines.push(`  - [T${s.displayTier} ${s.sourcePool}] ${s.rawText}`);
+    }
+  }
+  for (const issue of rep.legalityIssues) {
+    lines.push(`- [Legality] ${issue}`);
+  }
+  for (const w of rep.warnings) {
+    lines.push(`- [Warning] ${w}`);
+  }
+  return lines.join("\n");
+}
+
+export function formatCraftPlanMarkdown(
+  plan: CraftPlan,
+  title: string,
+  extraWarnings: readonly string[] = [],
+): string {
+  const divPart = plan.expectedCostDiv !== null ? ` (~${plan.expectedCostDiv.toFixed(2)} Div)` : "";
+  const lines: string[] = [
+    `### ${title} [PoE2 ${plan.patch}] — ${plan.baseType} (\`${plan.baseSlug}\`, ilvl ${plan.ilvl})`,
+    `- Targets: ${plan.targets.join(", ")}`,
+    `- Recommendation: \`${plan.recommendation}\` | Confidence: \`${plan.weightConfidence}\``,
+    `- Expected cost: **${plan.expectedCostEx.toFixed(1)} Ex**${divPart} | P50=${plan.p50CostEx.toFixed(1)} / P80=${plan.p80CostEx.toFixed(1)} / P95=${plan.p95CostEx.toFixed(1)} Ex | Restart=${(plan.restartRate * 100).toFixed(1)}% (MDP ${plan.mdpStatesSolved} states / ${plan.mdpIterations} iters)`,
+  ];
+  for (const step of plan.policySteps) {
+    const omens = step.omens.length > 0 ? ` + ${step.omens.join(" + ")}` : "";
+    lines.push(
+      `  ${step.stepIndex}. [${step.stage}] ${step.action}${omens} (${step.stepCostEx.toFixed(2)} Ex, ${(step.hitProbability * 100).toFixed(2)}%) — ${step.goal}`,
+    );
+  }
+  const seen = new Set<string>();
+  for (const w of [...plan.warnings, ...extraWarnings]) {
+    if (w.length > 0 && !seen.has(w)) {
+      seen.add(w);
+      lines.push(`- [Note] ${w}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+export function formatSweetspotMarkdown(report: SweetspotReport): string {
+  const lines: string[] = [
+    `### PoE2 ${report.patch} ilvl Sweetspot — ${report.baseType} (\`${report.baseSlug}\`, lever=${report.lever})`,
+    `- Optimal ilvl window: **${report.optimalMinIlvl}..${report.optimalMaxIlvl}** (minLegal=${report.minLegalIlvl}, baseline=${report.baselineIlvl})`,
+    `- Hit probability: ${(report.optimalCombinedHitProb * 100).toFixed(3)}% vs baseline ${(report.baselineCombinedHitProb * 100).toFixed(3)}% (gain ${report.relativeGainPct >= 0 ? "+" : ""}${report.relativeGainPct.toFixed(2)}%, saved weight ${report.weightSavedVsBaseline})`,
+    `- Reforge 3-to-1: ${report.reforgeNote}`,
+  ];
+  for (const w of report.warnings) {
+    lines.push(`- [Warning] ${w}`);
+  }
+  return lines.join("\n");
+}

@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import { AppError, EXIT_CODES, readOptionalNumber } from "@pob4agents/core";
+import {
+  TRADE2_LOCKED_STATUS,
+  TRADE2_REALM_HOSTS,
+  type Trade2Currency,
+  type Trade2QueryBody,
+  Trade2QueryBodySchema,
+  type Trade2Realm,
+  type Trade2StatFilter,
+  type Trade2StatGroup,
+} from "@pob4agents/schema";
+import { deepCloneJson, isRecord } from "../shared/guards.js";
+import { gzipDecodeBase64Url, gzipEncodeBase64UrlNoPad } from "../shared/gzip_pure.js";
+
+export { TRADE2_REALM_HOSTS };
+
+export const TRADE2_GAME_REALM = "poe2" as const;
+
+const MAX_SHORTLINK_QUERY_URL_CHARS = 1900;
+const TARGET_TRIMMED_URL_CHARS = 1800;
+
+/**
+ * Permanently reject any attempt to override Trade2 status away from `securable` (Instant Buyout).
+ */
+export function assertSecurableStatusOnly(statusOption: string | undefined): void {
+  if (statusOption !== undefined && statusOption !== TRADE2_LOCKED_STATUS) {
+    throw new AppError(
+      "POE2-SCHEMA-INVARIANT",
+      "SchemaValidationError",
+      `In-person Trade2 status '${statusOption}' is permanently forbidden; only Instant Buyout ('securable') is allowed.`,
+      { exitCode: EXIT_CODES.INVALID_ARGS, details: { statusOption } },
+    );
+  }
+}
+
+/**
+ * Deep-clone `body`, hard-lock `query.status = { option: "securable" }`, and validate via Zod v4.
+ */
+export function lockSecurableQuery(body: unknown): Trade2QueryBody {
+  const cloned = deepCloneJson(body);
+  if (!isRecord(cloned)) {
+    throw new AppError(
+      "POE2-SCHEMA-TYPE",
+      "SchemaValidationError",
+      "Trade2 query body must be a JSON object.",
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+    );
+  }
+  const queryObj: Record<string, unknown> = isRecord(cloned.query) ? { ...cloned.query } : {};
+  queryObj.status = { option: TRADE2_LOCKED_STATUS };
+  cloned.query = queryObj;
+
+  const parsed = Trade2QueryBodySchema.safeParse(cloned);
+  if (!parsed.success) {
+    throw new AppError(
+      "POE2-SCHEMA-INVARIANT",
+      "SchemaValidationError",
+      `Invalid Trade2 query body: ${parsed.error.issues.map((i) => i.message).join("; ")}`,
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+    );
+  }
+  return parsed.data;
+}
+
+export interface ApplyTradeFiltersOptions {
+  readonly budget?: number | undefined;
+  readonly currency?: Trade2Currency | undefined;
+  readonly maxLevel?: number | undefined;
+  readonly collapse?: boolean | undefined;
+}
+
+/**
+ * Return a `securable`-locked copy of `body` with optional `--budget`, `--currency`,
+ * `--max-level`, and server-side account `collapse`.
+ */
+export function applyTradeFilters(
+  body: Trade2QueryBody,
+  options: ApplyTradeFiltersOptions = {},
+): Trade2QueryBody {
+  const locked = lockSecurableQuery(body);
+  const filters: Record<string, unknown> = isRecord(locked.query.filters)
+    ? { ...locked.query.filters }
+    : {};
+
+  const tradeFilters: Record<string, unknown> = isRecord(filters.trade_filters)
+    ? { ...filters.trade_filters }
+    : {};
+  const tradeInner: Record<string, unknown> = isRecord(tradeFilters.filters)
+    ? { ...tradeFilters.filters }
+    : {};
+
+  if (options.budget !== undefined && options.budget > 0) {
+    tradeInner.price = {
+      option: options.currency ?? "exalted",
+      max: options.budget,
+    };
+  } else if (options.currency !== undefined) {
+    const existingPrice = isRecord(tradeInner.price) ? { ...tradeInner.price } : {};
+    tradeInner.price = { ...existingPrice, option: options.currency };
+  }
+  if (options.collapse === true) {
+    tradeInner.collapse = { option: "true" };
+  }
+  if (Object.keys(tradeInner).length > 0) {
+    tradeFilters.filters = tradeInner;
+    filters.trade_filters = tradeFilters;
+  }
+
+  if (
+    options.maxLevel !== undefined &&
+    Number.isInteger(options.maxLevel) &&
+    options.maxLevel > 0
+  ) {
+    const reqFilters: Record<string, unknown> = isRecord(filters.req_filters)
+      ? { ...filters.req_filters }
+      : {};
+    const reqInner: Record<string, unknown> = isRecord(reqFilters.filters)
+      ? { ...reqFilters.filters }
+      : {};
+    reqInner.lvl = { max: options.maxLevel };
+    reqFilters.filters = reqInner;
+    filters.req_filters = reqFilters;
+  }
+
+  return lockSecurableQuery({
+    ...locked,
+    query: {
+      ...locked.query,
+      ...(Object.keys(filters).length > 0 ? { filters } : {}),
+    },
+  });
+}
+
+export type ShortlinkFormat = "auto" | "gzip_path" | "query_json";
+
+export interface BuiltTrade2Shortlink {
+  readonly url: string;
+  readonly format: "gzip_path" | "query_json";
+  readonly queryPayload: Trade2QueryBody;
+  readonly trimmedTailWeights: number;
+}
+
+function hasWeightSort(body: Trade2QueryBody): boolean {
+  if (body.sort !== undefined) {
+    for (const key of Object.keys(body.sort)) {
+      if (key.startsWith("statgroup.")) {
+        return true;
+      }
+    }
+  }
+  return (body.query.stats ?? []).some((g) => g.type === "weight");
+}
+
+function buildQueryJsonUrl(realm: Trade2Realm, league: string, body: Trade2QueryBody): string {
+  const host = TRADE2_REALM_HOSTS[realm];
+  const leagueSeg = encodeURIComponent(league);
+  const compact = JSON.stringify(body);
+  return `${host}/trade2/search/${TRADE2_GAME_REALM}/${leagueSeg}?q=${encodeURIComponent(compact)}`;
+}
+
+function buildGzipPathUrl(realm: Trade2Realm, league: string, body: Trade2QueryBody): string {
+  const host = TRADE2_REALM_HOSTS[realm];
+  const leagueSeg = encodeURIComponent(league);
+  const encoded = gzipEncodeBase64UrlNoPad(JSON.stringify(body.query));
+  return `${host}/trade2/search/${TRADE2_GAME_REALM}/${leagueSeg}/${encoded}`;
+}
+
+function trimLowestWeightFilter(body: Trade2QueryBody): Trade2QueryBody | null {
+  const stats = body.query.stats ?? [];
+  const weightIdx = stats.findIndex((g) => g.type === "weight" && g.filters.length > 1);
+  if (weightIdx < 0) {
+    return null;
+  }
+  const targetGroup = stats[weightIdx];
+  if (targetGroup === undefined) {
+    return null;
+  }
+  // Remove the lowest-weight filter (last after descending weight sort, or min weight).
+  let minIdx = targetGroup.filters.length - 1;
+  let minW = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < targetGroup.filters.length; i += 1) {
+    const f = targetGroup.filters[i];
+    const w = f?.value?.weight ?? 0;
+    if (w < minW) {
+      minW = w;
+      minIdx = i;
+    }
+  }
+  const nextFilters: Trade2StatFilter[] = targetGroup.filters.filter((_, i) => i !== minIdx);
+  const nextGroups: Trade2StatGroup[] = stats.map((g, i) =>
+    i === weightIdx ? { ...g, filters: nextFilters } : g,
+  );
+  return lockSecurableQuery({
+    ...body,
+    query: { ...body.query, stats: nextGroups },
+  });
+}
+
+/**
+ * Build a tri-realm (`intl`/`tw`/`cn`) Instant Buyout (`securable`) Trade2 browser shortlink.
+ * - Format A (`gzip_path`): ultra-short gzip+base64url path for fixed/unique/tablet/relic links.
+ * - Format B (`query_json`): `?q=<json>` preserving `"sort":{"statgroup.0":"desc"}` for Weighted Sum
+ *   with automatic tail-weight trimming when URL length exceeds 1,900 chars (trims to `<= 1,800`).
+ */
+export function buildTrade2Shortlink(
+  realm: Trade2Realm,
+  league: string,
+  body: Trade2QueryBody,
+  options: { readonly format?: ShortlinkFormat | undefined } = {},
+): BuiltTrade2Shortlink {
+  let locked = lockSecurableQuery(body);
+  const requested = options.format ?? "auto";
+  const chosenFormat: "gzip_path" | "query_json" =
+    requested === "auto" ? (hasWeightSort(locked) ? "query_json" : "gzip_path") : requested;
+
+  if (chosenFormat === "gzip_path") {
+    return {
+      url: buildGzipPathUrl(realm, league, locked),
+      format: "gzip_path",
+      queryPayload: locked,
+      trimmedTailWeights: 0,
+    };
+  }
+
+  let trimmedCount = 0;
+  let url = buildQueryJsonUrl(realm, league, locked);
+  if (url.length > MAX_SHORTLINK_QUERY_URL_CHARS) {
+    while (url.length > TARGET_TRIMMED_URL_CHARS) {
+      const next = trimLowestWeightFilter(locked);
+      if (next === null) {
+        break;
+      }
+      locked = next;
+      trimmedCount += 1;
+      url = buildQueryJsonUrl(realm, league, locked);
+    }
+  }
+  return {
+    url,
+    format: "query_json",
+    queryPayload: locked,
+    trimmedTailWeights: trimmedCount,
+  };
+}
+
+/**
+ * Decode either Format A (`gzip_path`) or Format B (`?q=`) Trade2 shortlink back into a validated query.
+ */
+export function decodeTrade2Shortlink(url: string): Trade2QueryBody {
+  const qIdx = url.indexOf("?q=");
+  if (qIdx >= 0) {
+    const rawQ = url.slice(qIdx + 3).split("&")[0] ?? "";
+    const parsed: unknown = JSON.parse(decodeURIComponent(rawQ));
+    return Trade2QueryBodySchema.parse(parsed);
+  }
+  const clean = url.split("?")[0] ?? url;
+  const seg = clean.split("/").pop() ?? "";
+  const queryJson = gzipDecodeBase64Url(seg);
+  const parsedQuery: unknown = JSON.parse(queryJson);
+  return Trade2QueryBodySchema.parse({ query: parsedQuery });
+}
+
+export function buildTrade2WebResultUrl(
+  realm: Trade2Realm,
+  league: string,
+  queryId: string,
+): string {
+  const host = TRADE2_REALM_HOSTS[realm];
+  return `${host}/trade2/search/${TRADE2_GAME_REALM}/${encodeURIComponent(league)}/${encodeURIComponent(queryId)}`;
+}
+
+export function extractWeightedBodyFromPobQuery(
+  rawPobQuery: unknown,
+  options: {
+    readonly maxFilters?: number | undefined;
+    readonly minWeight?: number | undefined;
+  } = {},
+): Trade2QueryBody {
+  if (!isRecord(rawPobQuery) || !isRecord(rawPobQuery.query)) {
+    throw new AppError(
+      "POE2-INVALID-ARGS",
+      "InvalidArgs",
+      "PoB2 query payload missing 'query' object.",
+      {
+        exitCode: EXIT_CODES.INVALID_ARGS,
+      },
+    );
+  }
+  const rawStats = Array.isArray(rawPobQuery.query.stats) ? rawPobQuery.query.stats : [];
+  const nonEmptyGroups = rawStats.filter(
+    (g) => isRecord(g) && Array.isArray(g.filters) && g.filters.length > 0,
+  );
+  const firstGroup = nonEmptyGroups[0];
+  if (!isRecord(firstGroup) || firstGroup.type !== "weight") {
+    const found = isRecord(firstGroup) ? String(firstGroup.type ?? "unknown") : "no stat group";
+    throw new AppError(
+      "POE2-INVALID-ARGS",
+      "InvalidArgs",
+      `PoB2 query has no weighted stat group first (found: ${found}).`,
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+    );
+  }
+  const maxFilters = Math.max(1, options.maxFilters ?? 20);
+  const trimmedFilters = Array.isArray(firstGroup.filters)
+    ? firstGroup.filters.slice(0, maxFilters)
+    : [];
+  const nextFirst: Record<string, unknown> = {
+    ...firstGroup,
+    filters: trimmedFilters,
+    value:
+      options.minWeight !== undefined && Number.isFinite(options.minWeight)
+        ? { min: options.minWeight }
+        : {},
+  };
+  const nextGroups = [nextFirst, ...nonEmptyGroups.slice(1)];
+  const queryCopy: Record<string, unknown> = {
+    ...rawPobQuery.query,
+    status: { option: TRADE2_LOCKED_STATUS },
+    stats: nextGroups,
+  };
+  const cleanBody: Record<string, unknown> = {
+    query: queryCopy,
+    sort: { "statgroup.0": "desc" },
+  };
+  const minW = readOptionalNumber(nextFirst, "min");
+  void minW;
+  return lockSecurableQuery(cleanBody);
+}

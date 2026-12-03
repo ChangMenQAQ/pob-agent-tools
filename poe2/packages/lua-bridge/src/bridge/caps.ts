@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import { readOptionalBoolean, readOptionalString } from "@pob4agents/core";
+
+/**
+ * The capabilities the engine's `version` RPC advertises that TypeScript acts on. A flag that is
+ * absent, or not a boolean, means the feature is off.
+ */
+export interface EngineCaps {
+  /** `cow_snapshot` / `cow_restore` exist, so what-if runs restore instead of reimporting. */
+  readonly cowSnapshot?: boolean;
+  /** `direct_calc` exists for the skill-flag digest. */
+  readonly directCalc?: boolean;
+  /** `clear_derived_cache` exists for snapshot rollback. */
+  readonly clearDerivedCache?: boolean;
+  /** `get_tree_topology` exists for runtime passive tree topology discovery. */
+  readonly treeTopology?: boolean;
+  /** The deep-audit probe handlers are loaded. */
+  readonly deepAuditProbe?: boolean;
+  /** `set_locale` can switch the engine's language. */
+  readonly localeSwitch?: boolean;
+  readonly pobVersion?: string;
+}
+
+const CAP_FLAGS = [
+  "cowSnapshot",
+  "directCalc",
+  "clearDerivedCache",
+  "treeTopology",
+  "deepAuditProbe",
+  "localeSwitch",
+] as const;
+
+/** The known capabilities in a `version` reply's `caps` table; the rest are dropped. */
+export function parseEngineCaps(raw: Readonly<Record<string, unknown>>): EngineCaps {
+  const caps: { -readonly [K in keyof EngineCaps]: EngineCaps[K] } = {};
+  for (const flag of CAP_FLAGS) {
+    const value = readOptionalBoolean(raw, flag);
+    if (value !== undefined) caps[flag] = value;
+  }
+  const pobVersion = readOptionalString(raw, "pobVersion");
+  if (pobVersion !== undefined) caps.pobVersion = pobVersion;
+  return caps;
+}

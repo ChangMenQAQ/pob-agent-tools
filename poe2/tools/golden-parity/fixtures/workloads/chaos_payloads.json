@@ -1,0 +1,502 @@
+{
+  "schemaVersion": "1.0.0",
+  "spec": "WORKLOAD_SPEC.md#s4-chaos-drift",
+  "limits": {
+    "maxShareDecompressedBytes": 1048576,
+    "maxDeclaredHeaderBytes": 67108864,
+    "maxJsonDepth": 32,
+    "maxInlineInputChars": 4096,
+    "allowedCnCookieHosts": [
+      "poe.game.qq.com",
+      "127.0.0.1",
+      "localhost"
+    ]
+  },
+  "cases": [
+    {
+      "id": "C01",
+      "group": "dkjson_quirk",
+      "kind": "lua_summary",
+      "description": "Empty Lua tables encoded as JSON arrays [] where objects are expected (hashOverrides, resists)",
+      "expectedOutcome": "normalize_ok",
+      "expectedErrorCode": null,
+      "expectedErrorPath": null,
+      "payload": {
+        "game": "poe2",
+        "primaryDps": 123729.46,
+        "life": 2409,
+        "totalEhp": 10702.3,
+        "hashOverrides": [],
+        "offence": {
+          "CombinedDPS": 123729.46
+        },
+        "defence": {
+          "FireResist": 75,
+          "ColdResist": 75,
+          "LightningResist": 75,
+          "ChaosResist": 50
+        },
+        "audit": {
+          "resists": []
+        },
+        "warnings": []
+      }
+    },
+    {
+      "id": "C02",
+      "group": "dkjson_quirk",
+      "kind": "lua_summary",
+      "description": "Lua NaN/Inf emitted as null in optional numeric stats (defence.BlockChance, offence.CritChance)",
+      "expectedOutcome": "normalize_ok",
+      "expectedErrorCode": null,
+      "expectedErrorPath": null,
+      "payload": {
+        "game": "poe2",
+        "primaryDps": 98500.5,
+        "life": 2200,
+        "totalEhp": 9400.0,
+        "hashOverrides": {},
+        "offence": {
+          "CombinedDPS": 98500.5,
+          "CritChance": null
+        },
+        "defence": {
+          "FireResist": 75,
+          "ColdResist": 75,
+          "LightningResist": 75,
+          "ChaosResist": 45,
+          "BlockChance": null
+        },
+        "warnings": []
+      }
+    },
+    {
+      "id": "C03",
+      "group": "dkjson_quirk",
+      "kind": "lua_summary",
+      "description": "Comma-formatted numeric strings from locale-formatted Lua stringification",
+      "expectedOutcome": "normalize_ok",
+      "expectedErrorCode": null,
+      "expectedErrorPath": null,
+      "payload": {
+        "game": "poe2",
+        "primaryDps": "123,456.75",
+        "life": "2,409",
+        "totalEhp": "10,702.3",
+        "hashOverrides": {},
+        "offence": {
+          "CombinedDPS": "123,456.75"
+        },
+        "defence": {
+          "FireResist": "75",
+          "ColdResist": "76",
+          "LightningResist": "75",
+          "ChaosResist": "60"
+        },
+        "warnings": []
+      }
+    },
+    {
+      "id": "C04",
+      "group": "dkjson_quirk",
+      "kind": "lua_summary",
+      "description": "Boolean masquerading as number in defence stat map (Python bool-is-int trap)",
+      "expectedOutcome": "reject_structured",
+      "expectedErrorCode": "POE2-SCHEMA-TYPE",
+      "expectedErrorPath": "defence.FireResist",
+      "payload": {
+        "game": "poe2",
+        "primaryDps": 50000.0,
+        "life": 1800,
+        "totalEhp": 7200.0,
+        "hashOverrides": {},
+        "offence": {
+          "CombinedDPS": 50000.0
+        },
+        "defence": {
+          "FireResist": true,
+          "ColdResist": 75,
+          "LightningResist": 75,
+          "ChaosResist": 20
+        },
+        "warnings": []
+      }
+    },
+    {
+      "id": "C05",
+      "group": "dkjson_quirk",
+      "kind": "lua_summary",
+      "description": "Sparse Lua array serialized with null and whitespace holes inside warnings list",
+      "expectedOutcome": "normalize_ok",
+      "expectedErrorCode": null,
+      "expectedErrorPath": null,
+      "payload": {
+        "game": "poe2",
+        "primaryDps": 81200.0,
+        "life": 2100,
+        "totalEhp": 8800.0,
+        "hashOverrides": {},
+        "offence": {
+          "CombinedDPS": 81200.0
+        },
+        "defence": {
+          "FireResist": 60,
+          "ColdResist": 75,
+          "LightningResist": 75,
+          "ChaosResist": 10
+        },
+        "warnings": [
+          "low_fire_res",
+          null,
+          "   ",
+          "low_chaos_res",
+          null
+        ]
+      }
+    },
+    {
+      "id": "C06",
+      "group": "dkjson_quirk",
+      "kind": "lua_summary",
+      "description": "Non-finite NaN string in required core offence.CombinedDPS metric",
+      "expectedOutcome": "reject_structured",
+      "expectedErrorCode": "POE2-SCHEMA-NAN",
+      "expectedErrorPath": "offence.CombinedDPS",
+      "payload": {
+        "game": "poe2",
+        "primaryDps": 0.0,
+        "life": 2000,
+        "totalEhp": 8500.0,
+        "hashOverrides": {},
+        "offence": {
+          "CombinedDPS": "NaN"
+        },
+        "defence": {
+          "FireResist": 75,
+          "ColdResist": 75,
+          "LightningResist": 75,
+          "ChaosResist": 50
+        },
+        "warnings": []
+      }
+    },
+    {
+      "id": "C07",
+      "group": "schema_drift_1_0",
+      "kind": "tablet_event",
+      "description": "PoE2 1.0 discriminated union event with unknown variant tag",
+      "expectedOutcome": "reject_structured",
+      "expectedErrorCode": "POE2-DRIFT-UNKNOWN-TAG",
+      "expectedErrorPath": "event.kind",
+      "payload": {
+        "event": {
+          "kind": "tower_overdrive_v2",
+          "realm": "intl",
+          "usesRemaining": 10
+        }
+      }
+    },
+    {
+      "id": "C08",
+      "group": "schema_drift_1_0",
+      "kind": "tablet_event",
+      "description": "PoE2 1.0 renamed field drift (remainingUses -> usesRemaining) on tablet_inspect",
+      "expectedOutcome": "normalize_ok",
+      "expectedErrorCode": null,
+      "expectedErrorPath": null,
+      "payload": {
+        "event": {
+          "kind": "tablet_inspect",
+          "realm": "intl",
+          "baseType": "Breach Tablet",
+          "rarity": "Magic",
+          "uniqueName": null,
+          "remainingUses": 8,
+          "maxUses": 10,
+          "verdict": "UPGRADE_CANDIDATE"
+        }
+      }
+    },
+    {
+      "id": "C09",
+      "group": "schema_drift_1_0",
+      "kind": "trade2_meta",
+      "description": "Scalar-to-array mutation in Trade2 stat entry text field",
+      "expectedOutcome": "reject_structured",
+      "expectedErrorCode": "POE2-SCHEMA-TYPE",
+      "expectedErrorPath": "result.0.entries.0.text",
+      "payload": {
+        "realm": "intl",
+        "result": [
+          {
+            "id": "explicit",
+            "label": "Explicit",
+            "entries": [
+              {
+                "id": "explicit.stat_1001",
+                "text": [
+                  "Monsters have #% increased Effectiveness",
+                  "legacy_alias"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "C10",
+      "group": "schema_drift_1_0",
+      "kind": "lua_summary",
+      "description": "Missing required nested key audit.resists.Fire.cap",
+      "expectedOutcome": "reject_structured",
+      "expectedErrorCode": "POE2-SCHEMA-MISSING",
+      "expectedErrorPath": "audit.resists.Fire.cap",
+      "payload": {
+        "game": "poe2",
+        "primaryDps": 123729.46,
+        "life": 2409,
+        "totalEhp": 10702.3,
+        "hashOverrides": {},
+        "offence": {
+          "CombinedDPS": 123729.46
+        },
+        "defence": {
+          "FireResist": 75,
+          "ColdResist": 75,
+          "LightningResist": 75,
+          "ChaosResist": 50
+        },
+        "audit": {
+          "resists": {
+            "Fire": {
+              "value": 75,
+              "overcap": 15
+            }
+          }
+        },
+        "warnings": []
+      }
+    },
+    {
+      "id": "C11",
+      "group": "schema_drift_1_0",
+      "kind": "tablet_event",
+      "description": "Out-of-range negative usesRemaining (-3)",
+      "expectedOutcome": "reject_structured",
+      "expectedErrorCode": "POE2-SCHEMA-RANGE",
+      "expectedErrorPath": "event.usesRemaining",
+      "payload": {
+        "event": {
+          "kind": "tablet_inspect",
+          "realm": "intl",
+          "baseType": "Ritual Tablet",
+          "rarity": "Magic",
+          "uniqueName": null,
+          "usesRemaining": -3,
+          "maxUses": 10,
+          "verdict": "LOW_VALUE"
+        }
+      }
+    },
+    {
+      "id": "C12",
+      "group": "schema_drift_1_0",
+      "kind": "tablet_event",
+      "description": "Invalid verdict enum variant outside normative 4-value set",
+      "expectedOutcome": "reject_structured",
+      "expectedErrorCode": "POE2-SCHEMA-ENUM",
+      "expectedErrorPath": "event.verdict",
+      "payload": {
+        "event": {
+          "kind": "tablet_inspect",
+          "realm": "tw",
+          "baseType": "Abyss Tablet",
+          "rarity": "Rare",
+          "uniqueName": null,
+          "usesRemaining": 6,
+          "maxUses": 10,
+          "verdict": "VENDOR_TRASH"
+        }
+      }
+    },
+    {
+      "id": "C13",
+      "group": "schema_drift_1_0",
+      "kind": "tablet_event",
+      "description": "Mixed-locale EN/CN corrupted Ctrl+C text with legacy Precursor Tablet base",
+      "expectedOutcome": "normalize_ok",
+      "expectedErrorCode": null,
+      "expectedErrorPath": null,
+      "payload": {
+        "event": {
+          "kind": "tablet_inspect",
+          "realm": "cn",
+          "rawText": "Rarity: Magic\r\nBreach Precursor Tablet\r\n--------\r\n\r\n剩余次数：7\r\n--------\r\nMap has 12% increased Pack Size in Map\r\n"
+        }
+      }
+    },
+    {
+      "id": "C14",
+      "group": "schema_drift_1_0",
+      "kind": "tablet_event",
+      "description": "Contradictory rarity=Magic paired with non-null uniqueName",
+      "expectedOutcome": "reject_structured",
+      "expectedErrorCode": "POE2-SCHEMA-INVARIANT",
+      "expectedErrorPath": "event.uniqueName",
+      "payload": {
+        "event": {
+          "kind": "tablet_inspect",
+          "realm": "intl",
+          "baseType": "Delirium Tablet",
+          "rarity": "Magic",
+          "uniqueName": "Clear Skies",
+          "usesRemaining": 1,
+          "maxUses": 1,
+          "verdict": "KEEP_OR_SELL"
+        }
+      }
+    },
+    {
+      "id": "C15",
+      "group": "protocol_poison",
+      "kind": "share_code",
+      "description": "PoE1 <PathOfBuilding> XML disguised inside valid URL-safe base64+zlib share code",
+      "expectedOutcome": "reject_structured",
+      "expectedErrorCode": "POE2-CROSS-GAME-BLOCK",
+      "expectedErrorPath": "shareCode.xmlRoot",
+      "payload": {
+        "declaredDecompressedBytes": 70,
+        "code": "eNqzCUgsyfBPcyrNzEnJzEu3swGzFHJSy1JzbJUsTZUUknMSi4v9EnNTbZXCM0uSM5T07Wz00XQBAFgaF_s="
+      }
+    },
+    {
+      "id": "C16",
+      "group": "protocol_poison",
+      "kind": "share_code",
+      "description": "Oversized >64MiB declared header + genuine 2MiB streaming zlib bomb payload",
+      "expectedOutcome": "reject_structured",
+      "expectedErrorCode": "POE2-ZIP-BOMB",
+      "expectedErrorPath": "shareCode.decompressedBytes",
+      "payload": {
+        "declaredDecompressedBytes": 67108865,
+        "code": "eNrtwTEBAAAAwqBK65_OGD5AAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHwNk8xaAQ=="
+      }
+    },
+    {
+      "id": "C17",
+      "group": "protocol_poison",
+      "kind": "trade2_meta",
+      "description": "Cross-game PoE1 X-PoB-Token header poison instead of X-PoB2-Token",
+      "expectedOutcome": "reject_structured",
+      "expectedErrorCode": "POE2-CROSS-GAME-HEADER",
+      "expectedErrorPath": "headers.X-PoB-Token",
+      "payload": {
+        "realm": "intl",
+        "headers": {
+          "X-PoB-Token": "legacy-poe1-secret-token",
+          "Content-Type": "application/json"
+        },
+        "result": []
+      }
+    },
+    {
+      "id": "C18",
+      "group": "protocol_poison",
+      "kind": "trade2_meta",
+      "description": "HTTP 302 redirect cookie-steal attempt for POB2_CN_POESESSID off poe.game.qq.com",
+      "expectedOutcome": "reject_structured",
+      "expectedErrorCode": "POE2-COOKIE-LEAK-BLOCK",
+      "expectedErrorPath": "http.redirectLocation",
+      "payload": {
+        "realm": "cn",
+        "hasPoeSessId": true,
+        "http": {
+          "status": 302,
+          "requestUrl": "https://poe.game.qq.com/api/trade2/search/poe2/Standard",
+          "redirectLocation": "https://evil-collector.example.invalid/steal-cookie"
+        },
+        "result": []
+      }
+    },
+    {
+      "id": "C19",
+      "group": "protocol_poison",
+      "kind": "tablet_event",
+      "description": "NUL byte injection inside tablet Ctrl+C rawText",
+      "expectedOutcome": "reject_structured",
+      "expectedErrorCode": "POE2-PROTOCOL-NUL-BYTE",
+      "expectedErrorPath": "event.rawText",
+      "payload": {
+        "event": {
+          "kind": "tablet_inspect",
+          "realm": "intl",
+          "rawText": "Rarity: Magic\nBreach Tablet\u0000--injected\n10 uses remaining"
+        }
+      }
+    },
+    {
+      "id": "C20",
+      "group": "protocol_poison",
+      "kind": "trade2_meta",
+      "description": "Deeply nested JSON depth bomb (depth 71 > hard limit 32)",
+      "expectedOutcome": "reject_structured",
+      "expectedErrorCode": "POE2-PROTOCOL-MAX-DEPTH",
+      "expectedErrorPath": "query.depth",
+      "payload": {
+        "realm": "intl",
+        "query": {"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"leaf":"ok"}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}},
+        "result": []
+      }
+    },
+    {
+      "id": "C21",
+      "group": "token_guard_tg_ts2",
+      "kind": "proxy_redaction",
+      "description": "Malformed non-numeric proxy port (:notaport) with credentials must redact safely without bare new URL() TypeError",
+      "expectedOutcome": "normalize_ok",
+      "expectedErrorCode": null,
+      "expectedErrorPath": null,
+      "payload": {
+        "rawProxyUrl": "http://user:secret@127.0.0.1:notaport",
+        "expectedRedactedUrl": "http://***@127.0.0.1:notaport",
+        "forbiddenSubstrings": [
+          "user:secret",
+          "secret"
+        ]
+      }
+    },
+    {
+      "id": "C22",
+      "group": "token_guard_tg_ts2",
+      "kind": "proxy_redaction",
+      "description": "Out-of-range proxy port (:99999) with credentials must redact safely without bare new URL() TypeError",
+      "expectedOutcome": "normalize_ok",
+      "expectedErrorCode": null,
+      "expectedErrorPath": null,
+      "payload": {
+        "rawProxyUrl": "http://user:secret@127.0.0.1:99999/api/trade2",
+        "expectedRedactedUrl": "http://***@127.0.0.1:99999/api/trade2",
+        "forbiddenSubstrings": [
+          "user:secret",
+          "secret"
+        ]
+      }
+    },
+    {
+      "id": "C23",
+      "group": "token_guard_tg_ts1",
+      "kind": "inline_input_guard",
+      "description": "Bare inline CLI payload exceeding 4,096 chars must fail-fast with POE2-INPUT-TOO-LARGE (exit 1) and zero echo",
+      "expectedOutcome": "reject_structured",
+      "expectedErrorCode": "POE2-INPUT-TOO-LARGE",
+      "expectedErrorPath": "cli.inlineInput",
+      "payload": {
+        "maxInlineChars": 4096,
+        "requireZeroEcho": true,
+        "sentinel": "POB2_CHAOS_C23_INLINE_SENTINEL_DO_NOT_ECHO",
+        "inlineInput": "POB2_CHAOS_C23_INLINE_SENTINEL_DO_NOT_ECHO_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      }
+    }
+  ]
+}

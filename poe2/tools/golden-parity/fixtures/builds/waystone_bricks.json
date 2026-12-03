@@ -1,0 +1,276 @@
+{
+  "version": "poe2-0.5.5",
+  "bricks": [
+    {
+      "key": "no_regen",
+      "statId": "explicit.stat_854225133",
+      "intl": "Players cannot Regenerate Life, Mana or Energy Shield",
+      "tw": "玩家無法回復生命、魔力或能量護盾",
+      "cn": "玩家无法再生生命、魔力或能量护盾"
+    },
+    {
+      "key": "less_recovery",
+      "statId": "explicit.stat_4181072906",
+      "intl": "Players have #% less Recovery Rate of Life and Energy Shield",
+      "tw": "玩家擁有#%更少生命和能量護盾恢復率",
+      "cn": "玩家的生命和能量护盾总回复速度总降 #%"
+    },
+    {
+      "key": "minus_max_res",
+      "statId": "explicit.stat_3376488707",
+      "intl": "-#% maximum Player Resistances",
+      "tw": "玩家-#%最大抗性",
+      "cn": "玩家的抗性上限 -#%"
+    },
+    {
+      "key": "ele_pen",
+      "statId": "explicit.stat_1898978455",
+      "intl": "Monster Damage Penetrates #% Elemental Resistances",
+      "tw": "怪物傷害穿透#%元素抗性",
+      "cn": "怪物伤害穿透 #% 元素抗性"
+    },
+    {
+      "key": "crit_multi",
+      "statId": "explicit.stat_57326096",
+      "intl": "Monsters have #% Critical Damage Bonus",
+      "tw": "#%怪物暴擊傷害加成",
+      "cn": "#% 怪物暴击伤害加成"
+    },
+    {
+      "key": "temporal_chains",
+      "statId": "explicit.stat_2326202293",
+      "intl": "Players are Cursed with Temporal Chains",
+      "tw": "玩家被時空鎖鏈詛咒",
+      "cn": "玩家受到时空锁链诅咒"
+    },
+    {
+      "key": "ele_weakness",
+      "statId": "explicit.stat_558910024",
+      "intl": "Players are Cursed with Elemental Weakness",
+      "tw": "玩家被元素要害詛咒",
+      "cn": "玩家受到元素要害诅咒"
+    },
+    {
+      "key": "extra_chaos",
+      "statId": "explicit.stat_2200661314",
+      "intl": "Monsters deal #% of Damage as Extra Chaos",
+      "tw": "怪物造成等同於傷害#%的額外混沌傷害",
+      "cn": "怪物造成相当于伤害 #% 的额外混沌伤害"
+    },
+    {
+      "key": "monster_speed",
+      "statId": "explicit.stat_3909654181",
+      "intl": "Monsters have #% increased Attack, Cast and Movement Speed",
+      "tw": "怪物增加#%攻擊、施放、移動速度",
+      "cn": "怪物的攻击，施法，移动速度提高 #%"
+    },
+    {
+      "key": "burning_ground",
+      "statId": "explicit.stat_133340941",
+      "intl": "Area has patches of Ignited Ground",
+      "tw": "區域中有多個點燃地面",
+      "cn": "区域内有点燃地面"
+    },
+    {
+      "key": "shocked_ground",
+      "statId": "explicit.stat_3477720557",
+      "intl": "Area has patches of Shocked Ground",
+      "tw": "區域會有多塊感電地面",
+      "cn": "区域内有感电地面"
+    },
+    {
+      "key": "chilled_ground",
+      "statId": "explicit.stat_349586058",
+      "intl": "Area has patches of Chilled Ground",
+      "tw": "區域會有多塊冰緩地面",
+      "cn": "区域内有冰缓地面"
+    },
+    {
+      "key": "ailment_threshold",
+      "statId": "explicit.stat_1994551050",
+      "intl": "Monsters have #% increased Ailment Threshold",
+      "tw": "增加#%怪物異常狀態門檻",
+      "cn": "怪物的异常状态阈值提高 #%"
+    },
+    {
+      "key": "less_armour",
+      "statId": "explicit.stat_1803659985",
+      "intl": "Players have #% less Armour",
+      "tw": "玩家擁有#%更少護甲",
+      "cn": "玩家的护甲总降 #%"
+    },
+    {
+      "key": "less_evasion",
+      "statId": "explicit.stat_1803659985",
+      "intl": "Players have #% less Evasion",
+      "tw": "玩家擁有#%更少閃避",
+      "cn": "玩家的闪避总降 #%"
+    },
+    {
+      "key": "random_mods",
+      "statId": "explicit.stat_588512487",
+      "intl": "Map has # additional random Modifier",
+      "tw": "地圖有#個額外隨機詞綴",
+      "cn": "地图拥有 # 个额外的随机词缀"
+    },
+    {
+      "key": "stun_buildup",
+      "statId": "explicit.stat_115425161",
+      "intl": "Monsters have #% increased Stun Buildup",
+      "tw": "增加#%怪物的暈眩累積",
+      "cn": "怪物的晕眩积蓄提高 #%"
+    },
+    {
+      "key": "abyss_invulnerable",
+      "intl": "Abyssal Monsters periodically gain Invulnerability",
+      "tw": "深淵怪物週期性無敵",
+      "cn": "深渊怪物周期性无敌"
+    },
+    {
+      "key": "monster_crit",
+      "statId": "explicit.stat_2753083623",
+      "intl": "Monsters have #% increased Critical Hit Chance",
+      "tw": "增加#%怪物的暴擊率",
+      "cn": "怪物暴击率提高 #%"
+    },
+    {
+      "key": "armor_break",
+      "statId": "explicit.stat_1879340377",
+      "intl": "Monsters Break Armour equal to #% of Physical Damage dealt",
+      "tw": "怪物破壞的護甲值等同於造成的#%物理傷害",
+      "cn": "怪物粉碎护甲，相当于造成物理伤害的 #%"
+    },
+    {
+      "key": "cooldown_recovery",
+      "statId": "explicit.stat_941368244",
+      "intl": "Players have #% less Cooldown Recovery Rate",
+      "tw": "玩家擁有#%更少冷卻時間恢復率",
+      "cn": "玩家的冷却回复率总降 #%"
+    },
+    {
+      "key": "enfeeble",
+      "statId": "explicit.stat_4103440490",
+      "intl": "Players are Cursed with Enfeeble",
+      "tw": "玩家被衰弱詛咒",
+      "cn": "玩家受到衰弱诅咒"
+    },
+    {
+      "key": "vulnerability",
+      "intl": "Players are Cursed with Vulnerability",
+      "tw": "玩家被脆弱詛咒",
+      "cn": "玩家受到脆弱诅咒"
+    }
+  ],
+  "decoys": [
+    {
+      "intl": "Monsters deal #% of Damage as Extra Fire",
+      "tw": "怪物造成等同於傷害#%的額外火焰傷害",
+      "cn": "怪物造成相当于伤害 #% 的额外火焰伤害"
+    },
+    {
+      "intl": "Monsters deal #% of Damage as Extra Cold",
+      "tw": "怪物造成等同於傷害#%的額外冰冷傷害",
+      "cn": "怪物造成相当于伤害 #% 的额外冰霜伤害"
+    },
+    {
+      "intl": "Monsters deal #% of Damage as Extra Lightning",
+      "tw": "怪物造成等同於傷害#%的額外閃電傷害",
+      "cn": "怪物造成相当于伤害 #% 的额外闪电伤害"
+    },
+    {
+      "intl": "Monsters gain #% of maximum Life as Extra maximum Energy Shield",
+      "tw": "怪物獲得等同於最大生命#%的額外最大能量護盾",
+      "cn": "怪物将生命上限的 #% 转化为额外能量护盾上限"
+    },
+    {
+      "intl": "Monsters have #% increased Stun Threshold",
+      "tw": "增加#%怪物暈眩門檻",
+      "cn": "怪物的晕眩阈值提高 #%"
+    },
+    {
+      "intl": "Monsters have #% increased Accuracy Rating",
+      "tw": "增加#%怪物命中值",
+      "cn": "怪物的命中值提高 #%"
+    },
+    {
+      "intl": "Monsters have #% increased Area of Effect",
+      "tw": "增加#%怪物範圍效果",
+      "cn": "怪物的效果区域扩大 #%"
+    },
+    {
+      "intl": "Monsters fire # additional Projectiles",
+      "tw": "怪物額外發射#個投射物",
+      "cn": "怪物额外发射 # 个投射物"
+    },
+    {
+      "intl": "Monsters have +#% Elemental Resistances",
+      "tw": "怪物擁有+#%元素抗性",
+      "cn": "怪物获得 +#% 元素抗性"
+    },
+    {
+      "intl": "Monsters have #% more Life",
+      "tw": "怪物擁有#%更多生命",
+      "cn": "怪物的生命总增 #%"
+    },
+    {
+      "intl": "Monsters deal #% increased Damage",
+      "tw": "怪物造成#%增加傷害",
+      "cn": "怪物造成的伤害提高 #%"
+    },
+    {
+      "intl": "Monsters take #% reduced Extra Damage from Critical Hits",
+      "tw": "怪物遭暴擊時，減少#%承受的額外傷害",
+      "cn": "怪物受到的暴击伤害降低 #%"
+    },
+    {
+      "intl": "Monsters are Armoured",
+      "tw": "怪物身披護甲",
+      "cn": "怪物拥有高额护甲"
+    },
+    {
+      "intl": "Monsters are Evasive",
+      "tw": "怪物極為閃避",
+      "cn": "怪物拥有高额闪避"
+    },
+    {
+      "intl": "Monsters Poison on Hit",
+      "tw": "怪物擊中時造成中毒",
+      "cn": "怪物击中时造成中毒"
+    },
+    {
+      "intl": "Monsters cause Bleeding on Hit",
+      "tw": "怪物擊中時造成流血",
+      "cn": "怪物击中时造成流血"
+    },
+    {
+      "intl": "Monsters have #% increased Freeze Buildup",
+      "tw": "怪物增加#%冰凍累積",
+      "cn": "怪物的冻结积蓄提高 #%"
+    },
+    {
+      "intl": "Area contains #% increased number of Rare Monsters",
+      "tw": "區域增加#%稀有怪物數量",
+      "cn": "区域内稀有怪物数量提高 #%"
+    },
+    {
+      "intl": "Area contains #% increased Magic Monsters",
+      "tw": "區域增加#%魔法怪物",
+      "cn": "区域内魔法怪物数量提高 #%"
+    },
+    {
+      "intl": "#% increased Pack Size in Map",
+      "tw": "增加#%地圖內的怪物群大小",
+      "cn": "地图内怪物群规模提高 #%"
+    },
+    {
+      "intl": "#% increased Rarity of Items found in Map",
+      "tw": "增加#%地圖內找到的物品稀有度",
+      "cn": "地图内获取物品的稀有度提高 #%"
+    },
+    {
+      "intl": "#% increased Quantity of Waystones found in Map",
+      "tw": "增加#%地圖內找到的換界石數量",
+      "cn": "地图内找到的引路石数量提高 #%"
+    }
+  ]
+}

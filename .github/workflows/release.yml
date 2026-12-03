@@ -17,8 +17,8 @@ on:
     branches: ["main"]
     paths:
       - ".github/workflows/release.yml"
-      - "pob_cli/packaging/**"
-      - "pob_cli/pyproject.toml"
+      - "poe1/cli/packaging/**"
+      - "poe1/cli/pyproject.toml"
       - "install.ps1"
       - "install.sh"
 
@@ -63,7 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           version_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
-          read_version() { git show "$1:pob_cli/src/pob_cli/__init__.py" | sed -nE 's/^__version__ = "([^"]+)"$/\1/p'; }
+          read_version() { git show "$1:poe1/cli/src/pob_cli/__init__.py" | sed -nE 's/^__version__ = "([^"]+)"$/\1/p'; }
           sha="$(git rev-parse HEAD)"
           version="$(read_version "$sha")"
           if [ "$REF_TYPE" = tag ]; then
@@ -111,27 +111,38 @@ jobs:
           import sys
 
           METADATA_EXACT = {
-              "CHANGELOG.md",
-              "pob_cli/src/pob_cli/data/CHANGELOG.md",
+              "poe1/CHANGELOG.md",
+              "poe1/cli/src/pob_cli/data/CHANGELOG.md",
               "README.md",
               "README_EN.md",
+              "poe1/README.md",
+              "poe1/README_EN.md",
               "SECURITY.md",
               "CONTRIBUTING.md",
-              "THIRD_PARTY_NOTICES.md",
+              "AGENTS.md",
+              "CLAUDE.md",
+              "poe1/AGENTS.md",
+              "poe1/CLAUDE.md",
+              "poe1/cli/LICENSE",
+              "poe1/cli/NOTICES.md",
+              ".github/scripts/check_layout.py",
+              ".github/workflows/repo-layout.yml",
               ".github/workflows/ci-poe2.yml",
               ".github/workflows/engine-poe2-pr.yml",
               ".github/workflows/engine-poe2-release.yml",
               ".github/workflows/release-poe2.yml",
               ".github/workflows/mirror-gitcode.yml",
+              ".github/workflows/ci-ts.yml",
           }
           METADATA_PREFIXES = (
-              "docs/",
-              "skills/",
+              "poe1/docs/",
+              "poe1/cli/src/pob_cli/skill/",
+              "poe1/examples/",
               "bucket/",
-              "pob2_cli/",
+              "poe2/",
               "install-poe2.",
           )
-          INIT_PATH = "pob_cli/src/pob_cli/__init__.py"
+          INIT_PATH = "poe1/cli/src/pob_cli/__init__.py"
           VERSION_LINE_RE = re.compile(r'^[+-]__version__ = "[^"]+"$')
           FULL_ENGINE_WORKFLOWS = {
               ".github/workflows/engine.yml",
@@ -280,16 +291,16 @@ jobs:
           enable-cache: false
 
       - name: Install build tools from the lockfile
-        run: uv sync --project pob_cli --locked --extra dev --no-editable --active
+        run: uv sync --project poe1/cli --locked --extra dev --no-editable --active
 
       - name: Build wheel and sdist
-        run: python -m build pob_cli --outdir dist-python
+        run: python -m build poe1/cli --outdir dist-python
 
       - name: Build the pob-cli alias (PyPI only)
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          python pob_cli/packaging/release_tools.py shim --out "$RUNNER_TEMP/pob-cli-shim" --version "$VERSION"
+          python poe1/cli/packaging/release_tools.py shim --out "$RUNNER_TEMP/pob-cli-shim" --version "$VERSION"
           python -m build "$RUNNER_TEMP/pob-cli-shim" --outdir dist-shim
 
       - name: Check both install and run pob
@@ -341,10 +352,10 @@ jobs:
 
       - name: Install package and build tools from the lockfile
         # Non-editable, so smoke checks run against the installed package data.
-        run: uv sync --project pob_cli --locked --extra dev --no-editable --active
+        run: uv sync --project poe1/cli --locked --extra dev --no-editable --active
 
       - name: Build standalone pob.exe (PyInstaller onedir)
-        run: pyinstaller --noconfirm --clean pob_cli/packaging/pob.spec
+        run: pyinstaller --noconfirm --clean poe1/cli/packaging/pob.spec
 
       - name: Smoke-test standalone pob.exe (including frozen _daemon spawn)
         env:
@@ -384,7 +395,7 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          python pob_cli/packaging/release_tools.py pack-windows --dist dist/pob --out dist-windows --version $env:VERSION
+          python poe1/cli/packaging/release_tools.py pack-windows --dist dist/pob --out dist-windows --version $env:VERSION
           if ($LASTEXITCODE -ne 0) { throw "release_tools.py pack-windows failed" }
 
       - name: Upload Windows assets
@@ -444,27 +455,27 @@ jobs:
           enable-cache: false
 
       - name: Install package and build tools from the lockfile
-        run: uv sync --project pob_cli --locked --extra dev --no-editable --active
+        run: uv sync --project poe1/cli --locked --extra dev --no-editable --active
 
       - name: Build the LuaJIT + lua-utf8 runtime from pinned sources
-        run: bash pob_cli/packaging/build_posix_runtime.sh runtime-dist
+        run: bash poe1/cli/packaging/build_posix_runtime.sh runtime-dist
 
       - name: Build standalone pob with the runtime inside (PyInstaller onedir)
         env:
           POB_BUNDLE_RUNTIME: runtime-dist
-        run: pyinstaller --noconfirm --clean pob_cli/packaging/pob.spec
+        run: pyinstaller --noconfirm --clean poe1/cli/packaging/pob.spec
 
       - name: Smoke-test standalone pob
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-        run: bash pob_cli/packaging/smoke_frozen.sh dist/pob/pob "$VERSION"
+        run: bash poe1/cli/packaging/smoke_frozen.sh dist/pob/pob "$VERSION"
 
       - name: Package the build, its alias and the runtime
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           PLATFORM: ${{ matrix.platform }}
         run: |
-          python pob_cli/packaging/release_tools.py pack-posix --dist dist/pob --runtime runtime-dist \
+          python poe1/cli/packaging/release_tools.py pack-posix --dist dist/pob --runtime runtime-dist \
             --out dist-posix --version "$VERSION" --platform "$PLATFORM"
 
       - name: Upload ${{ matrix.platform }} assets
@@ -499,7 +510,7 @@ jobs:
           merge-multiple: true
 
       - name: Write SHA256SUMS.txt
-        run: python pob_cli/packaging/release_tools.py sums --dir release-assets
+        run: python poe1/cli/packaging/release_tools.py sums --dir release-assets
 
       - name: Dry run - sign with a throwaway key and verify the file set
         if: needs.prepare.outputs.dry_run == 'true'
@@ -507,7 +518,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          tools=pob_cli/packaging/release_tools.py
+          tools=poe1/cli/packaging/release_tools.py
           key="$RUNNER_TEMP/throwaway-signing-key.pem"
           trap 'rm -f "$key"' EXIT
           python "$tools" keygen --out "$key" > /dev/null
@@ -552,7 +563,7 @@ jobs:
           SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          tools=pob_cli/packaging/release_tools.py
+          tools=poe1/cli/packaging/release_tools.py
           if [ -z "$SIGNING_KEY" ]; then
             echo "::error::The RELEASE_SIGNING_KEY secret is not set in the release environment; releases must be signed."
             exit 1
@@ -591,6 +602,7 @@ jobs:
       - name: Checkout release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0  # the change list reads git log back to the previous tag
           fetch-tags: true
           persist-credentials: false
 
@@ -615,7 +627,15 @@ jobs:
         # checks again: a release that is already published is never touched.
         run: |
           set -euo pipefail
-          python pob_cli/packaging/release_tools.py notes --version "$VERSION" > "$RUNNER_TEMP/notes.md"
+          # The previous release of this product bounds the change list; GitHub's generated notes
+          # would mix in the other game's pull requests.
+          # versionsort.suffix sorts v1.0.0-rc.1 below v1.0.0, and a stable release skips pre-releases
+          # (a digit run followed by "-") so its notes cover everything since the previous stable one.
+          # The first tag of the product has no previous one.
+          prev_tag="$(git -c versionsort.suffix=- tag -l 'v[0-9]*' --sort=-v:refname \
+            | { if [ "$PRERELEASE" = true ]; then cat; else grep -Ev '\.[0-9]+-' || true; fi; } \
+            | awk -v cur="$TAG" 'found { print; exit } $0 == cur { found = 1 }' || true)"
+          python poe1/cli/packaging/release_tools.py notes --version "$VERSION" --since "$prev_tag" --until "$TAG" > "$RUNNER_TEMP/notes.md"
           state="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo none)"
           if [ "$state" = false ]; then
             echo "::error::$TAG is already published; releases are never replaced."
@@ -624,17 +644,12 @@ jobs:
             gh release view "$TAG" --json assets --jq '.assets[].name' | while read -r name; do
               [ -f "release-assets/$name" ] || gh release delete-asset "$TAG" "$name" --yes
             done
+            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
           else
             pre=()
             if [ "$PRERELEASE" = true ]; then pre=(--prerelease); fi
-            notes_start=()
-            prev_tag="$(git tag -l 'v[0-9]*' --sort=-v:refname | awk -v cur="$TAG" 'found { print; exit } $0 == cur { found = 1 }' || true)"
-            if [ -z "$prev_tag" ]; then
-              prev_tag="$(git tag -l 'v[0-9]*' --sort=-v:refname | grep -vxF "$TAG" | head -n 1 || true)"
-            fi
-            if [ -n "$prev_tag" ]; then notes_start=(--notes-start-tag "$prev_tag"); fi
-            gh release create "$TAG" --draft --verify-tag "${pre[@]}" "${notes_start[@]}" \
-              --title "pob4agents $TAG" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
+            gh release create "$TAG" --draft --verify-tag "${pre[@]}" \
+              --title "pob4agents $TAG" --notes-file "$RUNNER_TEMP/notes.md"
           fi
           gh release upload "$TAG" release-assets/* --clobber
 
@@ -642,7 +657,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release download "$TAG" --dir "$RUNNER_TEMP/uploaded"
-          python pob_cli/packaging/release_tools.py verify --dir "$RUNNER_TEMP/uploaded" --version "$VERSION"
+          python poe1/cli/packaging/release_tools.py verify --dir "$RUNNER_TEMP/uploaded" --version "$VERSION"
 
       - name: Publish
         # Prereleases never become "latest", so /releases/latest/download keeps serving the stable build.
@@ -757,7 +772,7 @@ jobs:
           zip="pob4agents-$VERSION-windows-x64.zip"
           sha="$(awk -v f="$zip" '$2 == f || $2 == "*" f { print $1 }' "$RUNNER_TEMP/SHA256SUMS.txt")"
           [ -n "$sha" ] || { echo "::error::$zip is missing from SHA256SUMS.txt"; exit 1; }
-          python3 pob_cli/packaging/release_tools.py update-scoop --manifest bucket/pob.json --version "$VERSION" --sha256 "$sha"
+          python3 poe1/cli/packaging/release_tools.py update-scoop --manifest bucket/pob.json --version "$VERSION" --sha256 "$sha"
           if git diff --quiet -- bucket/pob.json; then
             echo "bucket/pob.json already points at $TAG."
             exit 0

@@ -1,0 +1,472 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import {
+  AppError,
+  EXIT_CODES,
+  echoArg,
+  GAME_ID,
+  isRecord,
+  isUnknownArray,
+  normalizePoe2EquipmentSlot,
+  readNumberOr,
+  readStringOr,
+} from "@pob4agents/core";
+import { inspectBasePool, inspectItemText } from "@pob4agents/craft";
+import { lockSecurableQuery, priceSingleItem, queryGameData } from "@pob4agents/importers";
+import { inspectTablet, parseRealm } from "@pob4agents/solvers";
+import { loadCraftEngine, loadTrade2MetaBundle } from "../../../assets/data_loader.js";
+import { resolveEffectiveAssetsDir } from "../../../assets/ssot_assets.js";
+import { callDaemon, readDaemonState } from "../../../daemon/index.js";
+import { parseIntFlag, parseSubFlags, resolveTargetSlot } from "../../args.js";
+import { resolveCliInput } from "../../clipboard.js";
+import { emitCommandOutput } from "../../output.js";
+import type { CliCommandContext, CliCommandRegistry } from "../../types.js";
+import {
+  collectRedactedTradeWarnings,
+  createCliTrade2Session,
+  parseTrade2RealmFlag,
+  resolveCliCxPriceBook,
+} from "../trade/helpers.js";
+import { formatInspectMarkdown, serializeInspectionReport } from "./format.js";
+
+const TABLET_CLASS_OR_BASE_RE =
+  /^(?:Item Class\s*:\s*.*Tablet|物品类别\s*[:：]\s*.*石板|物品種類\s*[:：]\s*.*碑牌|.*\b(?:Precursor\s+)?Tablet\s*$|.*(?:裂隙|驱灵仪式|惊悸迷雾|先祖秘藏|深渊|首领|神庙|辐照|照耀|祭祀|譫妄|探險|裂痕|頭目|神殿)(?:先驱)?(?:石板|碑牌)\s*$)/im;
+
+export function looksLikeTabletItemText(rawText: string): boolean {
+  const head = rawText.split(/\r?\n/).slice(0, 8).join("\n");
+  return TABLET_CLASS_OR_BASE_RE.test(head);
+}
+
+async function delegateToTabletInspect(
+  ctx: CliCommandContext,
+  rawText: string,
+  parsed: ReturnType<typeof parseSubFlags>,
+): Promise<number> {
+  const explicitRealmRaw = parsed.strings.get("--realm");
+  const realmRes = parseRealm(explicitRealmRaw ?? "intl");
+  if (!realmRes.ok) {
+    throw realmRes.error;
+  }
+  const metaBundle = loadTrade2MetaBundle(realmRes.value, {
+    metaDir: parsed.strings.get("--meta-dir") ?? ctx.options.metaDir,
+    cwd: ctx.cwd,
+    env: ctx.env,
+  });
+
+  const inspected = inspectTablet({
+    text: rawText,
+    targetMeta: metaBundle.targetMeta,
+    realm: explicitRealmRaw !== undefined ? realmRes.value : undefined,
+  });
+
+  const payload: Record<string, unknown> = {
+    delegatedTo: "tablet inspect",
+    realm: inspected.realm,
+    baseType: inspected.baseType,
+    canonicalBase: inspected.canonicalBase,
+    rarity: inspected.rarity,
+    uniqueName: inspected.uniqueName,
+    usesRemaining: inspected.usesRemaining,
+    maxUses: inspected.maxUses,
+    corrupted: inspected.corrupted,
+    cannotUseStandardVaalOrb: inspected.cannotUseStandardVaalOrb,
+    prefixCount: inspected.prefixCount,
+    suffixCount: inspected.suffixCount,
+    openSlots: inspected.openSlots,
+    mods: inspected.mods,
+    synergyTags: inspected.synergyTags,
+    verdict: inspected.verdict,
+    weightDisclosure: inspected.weightDisclosure,
+    queryPayload: inspected.queryPayload,
+    tradeUrl: inspected.tradeUrl,
+    ...(inspected.reverseRollAudit !== null
+      ? { reverseRollAudit: inspected.reverseRollAudit }
+      : {}),
+  };
+
+  let priceWarnings: string[] = [];
+  if (parsed.booleans.get("--price") === true) {
+    const session = createCliTrade2Session(ctx);
+    const priceBook = await resolveCliCxPriceBook(ctx, metaBundle.targetMeta.league);
+    const priced = await priceSingleItem({
+      realm: inspected.realm,
+      league: metaBundle.targetMeta.league,
+      queryBody: lockSecurableQuery(inspected.queryPayload),
+      currency: "exalted",
+      offline: session.offline,
+      priceBook,
+      client: session.client,
+    });
+    priceWarnings = collectRedactedTradeWarnings(session, [], {
+      authFallback: priced.authFallback,
+      degradedReason: priced.degradedReason,
+      note: priced.note,
+    });
+    payload.price = {
+      ...priced,
+      ...(priced.note !== undefined ? { note: session.authProvider.redact(priced.note) } : {}),
+    };
+    if (priceWarnings.length > 0) {
+      payload.warnings = priceWarnings;
+    }
+  }
+
+  const md = [
+    `### PoE2 Item Inspect -> Delegated to Tablet Inspector (${inspected.canonicalBase})`,
+    `- Verdict: \`${inspected.verdict}\` | Uses: ${inspected.usesRemaining}/${inspected.maxUses} | Trade2 (securable): ${inspected.tradeUrl}`,
+    `- ${inspected.weightDisclosure}`,
+    ...priceWarnings.map((w) => `- [warning] ${w}`),
+  ].join("\n");
+  return emitCommandOutput(ctx, payload, md);
+}
+
+function formatAblationMarkdown(res: Readonly<Record<string, unknown>>): string {
+  const rows: readonly unknown[] = isUnknownArray(res.ablations) ? res.ablations : [];
+  const lines = [
+    `### PoE2 Affix Ablation (#37) — [${readStringOr(res, "slot")}] ${readStringOr(res, "itemName")}`,
+    `- Mode: \`${readStringOr(res, "evaluationMode")}\` | Baseline DPS=${readNumberOr(res, "baselineDps", 0).toFixed(1)} | EHP=${readNumberOr(res, "baselineEhp", 0).toFixed(1)} | Affixes=${rows.length}`,
+  ];
+  for (const row of rows.slice(0, 12)) {
+    if (!isRecord(row)) continue;
+    const lb = row.isLoadBearing === true ? " [LOAD-BEARING]" : "";
+    lines.push(
+      `- #${readNumberOr(row, "rank", 0)} (${readStringOr(row, "section")}) ${readStringOr(row, "affixLine")} -> dDPS ${readNumberOr(row, "marginalDpsPct", 0).toFixed(2)}% | dEHP ${readNumberOr(row, "marginalEhpPct", 0).toFixed(2)}%${lb}`,
+    );
+  }
+  return lines.join("\n");
+}
+
+async function handleItemInspect(ctx: CliCommandContext, args: readonly string[]): Promise<number> {
+  const parsed = parseSubFlags(
+    args,
+    {
+      positionals: 1,
+      booleans: ["--clipboard", "--ablate", "--no-implicits", "--price"],
+      strings: [
+        "--slot",
+        "--text",
+        "--file",
+        "--base",
+        "--ilvl",
+        "--target",
+        "--realm",
+        "--meta-dir",
+      ],
+    },
+    "item inspect",
+  );
+
+  const slotArg = parsed.positionals[0];
+  const slotOpt = parsed.strings.get("--slot");
+  const rawSlot = slotOpt ?? slotArg;
+  const textOpt = parsed.strings.get("--text");
+  const fileOpt = parsed.strings.get("--file");
+  const useClipboard = parsed.booleans.get("--clipboard") === true;
+  const baseOverride = parsed.strings.get("--base");
+  const ilvlOverride = parseIntFlag(parsed.strings.get("--ilvl"), "--ilvl", { min: 1, max: 100 });
+  const target = resolveTargetSlot(parsed.strings.get("--target"), ctx.env);
+  const doAblate = parsed.booleans.get("--ablate") === true;
+
+  if (doAblate) {
+    if (rawSlot === undefined || rawSlot.trim().length === 0) {
+      throw new AppError(
+        "POE2-INVALID-ARGS",
+        "InvalidArgs",
+        "`item inspect --ablate` requires --slot <SLOT> (or positional SLOT).",
+        { exitCode: EXIT_CODES.INVALID_ARGS },
+      );
+    }
+    const canonSlot = normalizePoe2EquipmentSlot(rawSlot, { command: "item inspect --ablate" });
+    let rawItemText: string | undefined;
+    if (textOpt !== undefined || fileOpt !== undefined || useClipboard) {
+      rawItemText = resolveCliInput({
+        inline: textOpt,
+        filePath: fileOpt,
+        useClipboard,
+        cwd: ctx.cwd,
+        io: ctx.io,
+        platform: ctx.options.platform,
+        clipboardRunner: ctx.options.clipboardRunner,
+      }).content;
+    }
+    const ablateRes = await callDaemon(
+      "item_ablate",
+      {
+        target,
+        slot: canonSlot,
+        ...(rawItemText !== undefined ? { raw_item_text: rawItemText } : {}),
+        include_implicits: parsed.booleans.get("--no-implicits") !== true,
+      },
+      {
+        runtimeDir: ctx.runtimeDir,
+        env: ctx.env,
+        platform: ctx.options.platform,
+        timeoutMs: 90_000,
+      },
+    );
+    return emitCommandOutput(ctx, ablateRes, formatAblationMarkdown(ablateRes));
+  }
+
+  let rawText: string;
+  let canonSlot: string | undefined;
+  let fallbackBase: string | undefined;
+
+  if (textOpt !== undefined || fileOpt !== undefined || useClipboard) {
+    rawText = resolveCliInput({
+      inline: textOpt,
+      filePath: fileOpt,
+      useClipboard,
+      cwd: ctx.cwd,
+      io: ctx.io,
+      platform: ctx.options.platform,
+      clipboardRunner: ctx.options.clipboardRunner,
+    }).content;
+
+    if (looksLikeTabletItemText(rawText)) {
+      return delegateToTabletInspect(ctx, rawText, parsed);
+    }
+  } else if (rawSlot !== undefined && rawSlot.trim().length > 0) {
+    canonSlot = normalizePoe2EquipmentSlot(rawSlot, { command: "item inspect" });
+    const loaded = await callDaemon(
+      "items",
+      { target, slot: canonSlot, include_raw: true },
+      { runtimeDir: ctx.runtimeDir, env: ctx.env, platform: ctx.options.platform },
+    );
+    const itemsList: readonly unknown[] = isUnknownArray(loaded.items) ? loaded.items : [];
+    const firstMeta = isRecord(itemsList[0]) ? itemsList[0] : {};
+    const rawVal = readStringOr(loaded, "raw") || readStringOr(firstMeta, "raw");
+    if (rawVal.trim().length === 0) {
+      throw new AppError(
+        "POE2-INVALID-SLOT",
+        "InvalidSlot",
+        `Slot '${canonSlot}' is empty in build slot '${target}'.`,
+        { exitCode: EXIT_CODES.INVALID_ARGS },
+      );
+    }
+    rawText = rawVal;
+    fallbackBase = readStringOr(firstMeta, "baseName") || undefined;
+  } else if (baseOverride !== undefined) {
+    const engine = loadCraftEngine({
+      assetsDir: ctx.options.assetsDir,
+      cwd: ctx.cwd,
+      env: ctx.env,
+    });
+    const baseReport = inspectBasePool(baseOverride, engine, {
+      ...(ilvlOverride !== undefined ? { ilvl: ilvlOverride } : {}),
+    });
+    const md = `### PoE2 ${baseReport.patch} Base Pool — ${baseReport.baseType} (\`${baseReport.baseSlug}\`, ilvl ${baseReport.ilvl})`;
+    return emitCommandOutput(ctx, { ...baseReport }, md);
+  } else {
+    throw new AppError(
+      "POE2-INVALID-ARGS",
+      "InvalidArgs",
+      "item inspect requires --slot <SLOT>, --text <txt>, --file <path>, --clipboard, or --base <Base>.",
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+    );
+  }
+
+  const engine = loadCraftEngine({
+    assetsDir: ctx.options.assetsDir,
+    cwd: ctx.cwd,
+    env: ctx.env,
+  });
+  let rep: ReturnType<typeof inspectItemText>;
+  try {
+    rep = inspectItemText(rawText, engine, {
+      ...(baseOverride !== undefined ? { baseOverride } : {}),
+      ...(ilvlOverride !== undefined ? { ilvlOverride } : {}),
+    });
+  } catch (err) {
+    if (baseOverride === undefined && fallbackBase !== undefined) {
+      rep = inspectItemText(rawText, engine, {
+        baseOverride: fallbackBase,
+        ...(ilvlOverride !== undefined ? { ilvlOverride } : {}),
+      });
+    } else {
+      throw err;
+    }
+  }
+
+  const payload: Record<string, unknown> = {
+    ...serializeInspectionReport(rep),
+    ...(canonSlot !== undefined ? { slot: canonSlot, targetSlot: target } : {}),
+  };
+  return emitCommandOutput(ctx, payload, formatInspectMarkdown(rep));
+}
+
+async function handleItemDb(ctx: CliCommandContext, args: readonly string[]): Promise<number> {
+  const parsed = parseSubFlags(
+    args,
+    {
+      positionals: Number.POSITIVE_INFINITY,
+      booleans: ["--no-sanctified", "--offline-catalog"],
+      strings: [
+        "--slot",
+        "--search",
+        "--sort",
+        "--stat",
+        "--limit",
+        "--top",
+        "--realm",
+        "--target",
+      ],
+    },
+    "item db",
+  );
+  const rawSlot = parsed.strings.get("--slot");
+  const searchQuery = parsed.strings.get("--search") ?? parsed.positionals.join(" ").trim();
+  const limit =
+    parseIntFlag(parsed.strings.get("--limit") ?? parsed.strings.get("--top"), "--limit", {
+      min: 1,
+      max: 100,
+      fallback: 15,
+    }) ?? 15;
+  const realm = parseTrade2RealmFlag(parsed.strings.get("--realm"));
+  const forceOffline = parsed.booleans.get("--offline-catalog") === true || ctx.flags.offline;
+
+  const canTryLive =
+    rawSlot !== undefined &&
+    rawSlot.trim().length > 0 &&
+    searchQuery.length === 0 &&
+    !forceOffline &&
+    readDaemonState(ctx.runtimeDir) !== null;
+
+  if (canTryLive && rawSlot !== undefined) {
+    const canonSlot = normalizePoe2EquipmentSlot(rawSlot, { command: "item db" });
+    const target = resolveTargetSlot(parsed.strings.get("--target"), ctx.env);
+    const sortStat = parsed.strings.get("--sort") ?? parsed.strings.get("--stat");
+    const res = await callDaemon(
+      "uniques",
+      {
+        target,
+        slot: canonSlot,
+        ...(sortStat !== undefined ? { stat: sortStat } : {}),
+        top: limit,
+        eval_sanctified: parsed.booleans.get("--no-sanctified") !== true,
+      },
+      {
+        runtimeDir: ctx.runtimeDir,
+        env: ctx.env,
+        platform: ctx.options.platform,
+        timeoutMs: 90_000,
+      },
+    );
+    const results: readonly unknown[] = isUnknownArray(res.results) ? res.results : [];
+    const lines = [
+      `### PoE2 Live Unique Ranking — ${canonSlot} (stat=${readStringOr(res, "stat", "CombinedDPS")}, top ${results.length})`,
+    ];
+    for (const row of results.slice(0, 15)) {
+      if (!isRecord(row)) continue;
+      lines.push(
+        `- ${readStringOr(row, "name", "?")} (${readStringOr(row, "baseName", "")}) | dStat=${readNumberOr(row, "deltaStatPct", 0).toFixed(2)}%`,
+      );
+    }
+    return emitCommandOutput(ctx, res, lines.join("\n"));
+  }
+
+  if (
+    rawSlot !== undefined &&
+    rawSlot.trim().length > 0 &&
+    !forceOffline &&
+    searchQuery.length === 0
+  ) {
+    // Explicit live slot ranking requested with no running daemon -> auto-start daemon or error cleanly.
+    const canonSlot = normalizePoe2EquipmentSlot(rawSlot, { command: "item db" });
+    const target = resolveTargetSlot(parsed.strings.get("--target"), ctx.env);
+    const sortStat = parsed.strings.get("--sort") ?? parsed.strings.get("--stat");
+    const res = await callDaemon(
+      "uniques",
+      {
+        target,
+        slot: canonSlot,
+        ...(sortStat !== undefined ? { stat: sortStat } : {}),
+        top: limit,
+        eval_sanctified: parsed.booleans.get("--no-sanctified") !== true,
+      },
+      {
+        runtimeDir: ctx.runtimeDir,
+        env: ctx.env,
+        platform: ctx.options.platform,
+        timeoutMs: 90_000,
+      },
+    );
+    return emitCommandOutput(
+      ctx,
+      res,
+      `### PoE2 Live Unique Ranking — ${canonSlot} (${isUnknownArray(res.results) ? res.results.length : 0} results)`,
+    );
+  }
+
+  const effectiveQuery = searchQuery.length > 0 ? searchQuery : (rawSlot ?? "");
+  const effectiveAssetsDir = resolveEffectiveAssetsDir({
+    assetsDir: ctx.options.assetsDir,
+    cwd: ctx.cwd,
+    env: ctx.env,
+  });
+  const catalogRes = queryGameData("unique", effectiveQuery, {
+    assetsDir: effectiveAssetsDir,
+    realm,
+    limit,
+  });
+  const payload = {
+    ok: true,
+    game: GAME_ID,
+    mode: "offline_catalog",
+    realm,
+    query: effectiveQuery,
+    ...(rawSlot !== undefined ? { slot: rawSlot } : {}),
+    count: catalogRes.count,
+    results: catalogRes.items,
+    warnings: catalogRes.warnings,
+  };
+  const lines = [
+    `### PoE2 Unique Catalog Search (query=\`${echoArg(effectiveQuery) || "*"}\`, realm=${realm}, matches=${catalogRes.count})`,
+  ];
+  for (const item of catalogRes.items.slice(0, 15)) {
+    lines.push(`- ${readStringOr(item, "name", "?")} (${readStringOr(item, "baseType", "")})`);
+  }
+  return emitCommandOutput(ctx, payload, lines.join("\n"));
+}
+
+async function handleItemGroup(ctx: CliCommandContext): Promise<number> {
+  const sub = ctx.subArgs[0];
+  const rest = ctx.subArgs.slice(1);
+  switch (sub) {
+    case "inspect":
+      return handleItemInspect(ctx, rest);
+    case "db":
+      return handleItemDb(ctx, rest);
+    default:
+      throw new AppError(
+        "POE2-INVALID-ARGS",
+        "InvalidArgs",
+        sub === undefined
+          ? "Missing item subcommand. Expected one of: inspect, db."
+          : `Unknown item subcommand '${echoArg(sub)}'. Expected one of: inspect, db.`,
+        { exitCode: EXIT_CODES.INVALID_ARGS },
+      );
+  }
+}
+
+export function registerItemCommands(registry: CliCommandRegistry): void {
+  registry.register({
+    name: "item",
+    summary:
+      "Inspect PoE2 items (--slot/--text/--file/--clipboard, #37 --ablate, auto tablet delegation) & unique ranking/catalog (item db).",
+    usage: "<inspect|db> [options]",
+    subcommands: [
+      {
+        name: "inspect",
+        usage:
+          "[SLOT] [--slot <S> | --text <T> | --file <F> | --clipboard] [--ablate] [--price] [--target main]",
+        summary:
+          "Inspect item affixes/legality, run #37 marginal affix ablation, or auto-delegate Map Device Tablets.",
+      },
+      {
+        name: "db",
+        usage: "[--slot <S>] [--search <query>] [--sort <stat>] [--limit 15] [--offline-catalog]",
+        summary: "Rank PoE2 uniques against loaded build slot or search offline unique catalog.",
+      },
+    ],
+    handler: handleItemGroup,
+  });
+}

@@ -1,0 +1,170 @@
+{
+  "version": "1.0",
+  "cases": [
+    {
+      "id": "en_breach_magic_open",
+      "file": "en_breach_magic_open.txt",
+      "realm": "intl",
+      "expected": {
+        "canonicalBase": "Breach Tablet",
+        "rarity": "Magic",
+        "uniqueName": null,
+        "usesRemaining": 10,
+        "maxUses": 10,
+        "corrupted": false,
+        "prefixCount": 1,
+        "suffixCount": 0,
+        "openPrefix": 0,
+        "openSuffix": 1,
+        "verdict": "UPGRADE_CANDIDATE",
+        "requireWeightDisclosure": true
+      }
+    },
+    {
+      "id": "en_legacy_precursor_rare",
+      "file": "en_legacy_precursor_rare.txt",
+      "realm": "intl",
+      "expected": {
+        "baseType": "Breach Precursor Tablet",
+        "canonicalBase": "Breach Tablet",
+        "rarity": "Rare",
+        "uniqueName": null,
+        "usesRemaining": 10,
+        "maxUses": 10,
+        "corrupted": false,
+        "prefixCount": 2,
+        "suffixCount": 2,
+        "openPrefix": 0,
+        "openSuffix": 0,
+        "verdict": "KEEP_OR_SELL",
+        "synergyContains": "effectiveness_plus_random_mods"
+      }
+    },
+    {
+      "id": "tw_ritual_fodder",
+      "file": "tw_ritual_fodder.txt",
+      "realm": "tw",
+      "expected": {
+        "canonicalBase": "Ritual Tablet",
+        "rarity": "Magic",
+        "uniqueName": null,
+        "usesRemaining": 3,
+        "maxUses": 10,
+        "corrupted": false,
+        "prefixCount": 1,
+        "suffixCount": 1,
+        "verdict": "LOW_VALUE"
+      }
+    },
+    {
+      "id": "cn_abyss_drain",
+      "file": "cn_abyss_drain.txt",
+      "realm": "cn",
+      "expected": {
+        "canonicalBase": "Abyss Tablet",
+        "rarity": "Magic",
+        "uniqueName": null,
+        "usesRemaining": 10,
+        "maxUses": 10,
+        "corrupted": false,
+        "prefixCount": 1,
+        "suffixCount": 1,
+        "verdict": "RUN_TO_DRAIN"
+      }
+    },
+    {
+      "id": "en_unique_wraeclast_besieged",
+      "file": "en_unique_wraeclast_besieged.txt",
+      "realm": "intl",
+      "expected": {
+        "canonicalBase": "Breach Tablet",
+        "rarity": "Unique",
+        "uniqueName": "Wraeclast Besieged",
+        "usesRemaining": 10,
+        "maxUses": 10,
+        "corrupted": false,
+        "verdict": "KEEP_OR_SELL",
+        "reverseRollApplies": true,
+        "reverseRollValue": -10,
+        "reverseRollAssessment": "TOP_ROLL_GOOD"
+      }
+    },
+    {
+      "id": "en_unique_clear_skies",
+      "file": "en_unique_clear_skies.txt",
+      "realm": "intl",
+      "expected": {
+        "canonicalBase": "Delirium Tablet",
+        "rarity": "Unique",
+        "uniqueName": "Clear Skies",
+        "usesRemaining": 10,
+        "maxUses": 10,
+        "corrupted": false,
+        "verdict": "KEEP_OR_SELL",
+        "reverseRollApplies": true,
+        "reverseRollValue": 8,
+        "reverseRollAssessment": "SAFER_TOP_ROLL"
+      }
+    },
+    {
+      "id": "en_unique_freedom_of_faith",
+      "file": "en_unique_freedom_of_faith.txt",
+      "realm": "intl",
+      "expected": {
+        "canonicalBase": "Ritual Tablet",
+        "rarity": "Unique",
+        "uniqueName": "Freedom of Faith",
+        "usesRemaining": 10,
+        "maxUses": 10,
+        "corrupted": false,
+        "verdict": "KEEP_OR_SELL",
+        "reverseRollApplies": true,
+        "reverseRollValue": 10,
+        "reverseRollAssessment": "TOP_ROLL_BETTER"
+      }
+    },
+    {
+      "id": "en_unique_visions_1use",
+      "file": "en_unique_visions_1use.txt",
+      "realm": "intl",
+      "expected": {
+        "canonicalBase": "Irradiated Tablet",
+        "rarity": "Unique",
+        "uniqueName": "Visions of Paradise",
+        "usesRemaining": 1,
+        "maxUses": 1,
+        "corrupted": false,
+        "verdict": "KEEP_OR_SELL"
+      }
+    },
+    {
+      "id": "en_unique_unforeseen_1use",
+      "file": "en_unique_unforeseen_1use.txt",
+      "realm": "intl",
+      "expected": {
+        "canonicalBase": "Abyss Tablet",
+        "rarity": "Unique",
+        "uniqueName": "Unforeseen Consequences",
+        "usesRemaining": 1,
+        "maxUses": 1,
+        "corrupted": false,
+        "verdict": "KEEP_OR_SELL",
+        "synergyContains": "high_risk_abyss_amplifier"
+      }
+    },
+    {
+      "id": "en_corrupted_tablet",
+      "file": "en_corrupted_tablet.txt",
+      "realm": "intl",
+      "expected": {
+        "canonicalBase": "Breach Tablet",
+        "rarity": "Magic",
+        "uniqueName": null,
+        "usesRemaining": 4,
+        "maxUses": 10,
+        "corrupted": true,
+        "verdict": "RUN_TO_DRAIN"
+      }
+    }
+  ]
+}
