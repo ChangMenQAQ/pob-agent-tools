@@ -33,7 +33,7 @@ description: PoE2 (流放之路2/降临) headless PoB2 (`pob2`): diagnose, what-
 - **WeGame 与 Trade2**：国服 WeGame 导入如实转述 `warnings`（断连节点、主技能校准、非萨满 Bonded 符文、API 缺项），禁称无损导入。`trade`/`tablet` 硬锁 `securable` 一口价，禁密语与 `--status`；Cookie 仅走 `POB2_POESESSID`/`POB2_CN_POESESSID`。
 
 ## 3. 核心命令与 `0.4 -> 0.5` 迁移速查（`--target` 构筑槽，`--slot` 装备槽）
-- **`0.4 -> 0.5` 迁移**：`uniques -> item db`｜`rank-instill -> instill rank`｜`what-if <equip|tree|skill|config|apply>`（不再顶层传 `--tree-node`/`--slot`）｜`craft --want`（非 `--target`）。
+- **`0.4 -> 0.5` 迁移**：`uniques -> item db`｜`rank-instill -> instill rank`｜`what-if <equip|tree|skill|config|apply>`（顶层不再传 `--slot`）｜`craft --want`（非 `--target`）。
 ```powershell
 pob2 load <src> [--target main|ref] | pob2 import <src> [--load] [--xml-out f] # --clipboard/@file/-/URL/WeGame
 pob2 diagnose [--overcap 20] [--chaos-floor 0] [--node-power] [--section S] [--fields F]
@@ -54,3 +54,4 @@ pob2 bootstrap [--proxy URL] [--mirror URL] | pob2 status [--no-start] | pob2 la
 - I/O、CoW `what-if` 完整参数、`restoreFallback`、WeGame `warnings`、求解器与沙箱/GitCode 安装：`references/audit-and-whatif.md`
 - `pob2 item`/`craft` 完整参数、`0.2.1+` 词级地板、`0.5.5+` 合法性与 `stale-base`：`references/craft-and-items.md`
 - `pob2 trade`（`--ehp-weight`、`securable`、`POB2_*` 认证）与 `pob2 tablet`/圣物：`references/trade-and-tablets.md`
+- 验证/消融/记忆：`references/knowledge-and-verify.md`
