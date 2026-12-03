@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-only
+﻿// SPDX-License-Identifier: GPL-3.0-only
 import { orchestrateBuyVsCraft } from "@pob4agents/analyzer";
 import { AppError, EXIT_CODES, echoArg } from "@pob4agents/core";
 import {
@@ -26,6 +26,7 @@ import {
   resolveCliCxPriceBook,
   resolveDefaultLeagueForRealm,
 } from "../trade/helpers.js";
+import { autoTargetForPlan } from "./auto_target.js";
 import {
   formatCraftPlanMarkdown,
   formatInspectMarkdown,
@@ -37,6 +38,7 @@ import {
   runCraftForSlotCommand,
   runCraftSweetspotCommand,
 } from "./m2_m3.js";
+import { handleCraftOmens, runCraftBasePriceCommand } from "./omens_price.js";
 import { runCraftNextV2Command, runCraftPlanV2Command } from "./ssp_v2_cmd.js";
 
 function handleCraftInspect(ctx: CliCommandContext, args: readonly string[]): number {
@@ -79,7 +81,7 @@ function handleCraftInspect(ctx: CliCommandContext, args: readonly string[]): nu
       ...(omensFlag !== undefined ? { omens: omensFlag } : {}),
     });
     const md = [
-      `### PoE2 ${baseReport.patch} Base Pool — ${baseReport.baseType} (\`${baseReport.baseSlug}\`, ilvl ${baseReport.ilvl})`,
+      `### PoE2 ${baseReport.patch} Base Pool 闂?${baseReport.baseType} (\`${baseReport.baseSlug}\`, ilvl ${baseReport.ilvl})`,
       `- Category: ${baseReport.itemCategory} | Slots: ${baseReport.maxPrefixes}P/${baseReport.maxSuffixes}S | Measured weights: ${baseReport.hasMeasuredWeights}`,
       `- Families: ${baseReport.outcomesReport.familyCount} | Total weight: ${baseReport.outcomesReport.totalPoolWeight}`,
     ].join("\n");
@@ -291,7 +293,7 @@ async function handleCraftPlan(ctx: CliCommandContext, args: readonly string[]):
   const parsed = parseSubFlags(
     args,
     {
-      booleans: ["--compare-market"],
+      booleans: ["--compare-market", "--auto-target"],
       strings: [
         "--base",
         "--ilvl",
@@ -302,13 +304,16 @@ async function handleCraftPlan(ctx: CliCommandContext, args: readonly string[]):
         "--seed",
         "--realm",
         "--league",
+        "--slot",
+        "--target",
       ],
       multiples: ["--want", "--exclude"],
     },
     "craft plan",
   );
   const baseName = parsed.strings.get("--base");
-  const wants = parsed.multiples.get("--want") ?? [];
+  let wants = parsed.multiples.get("--want") ?? [];
+  const autoTarget = parsed.booleans.get("--auto-target") === true;
   if (baseName === undefined || baseName.trim().length === 0) {
     throw new AppError(
       "POE2-INVALID-ARGS",
@@ -319,11 +324,11 @@ async function handleCraftPlan(ctx: CliCommandContext, args: readonly string[]):
       },
     );
   }
-  if (wants.length === 0) {
+  if (wants.length === 0 && !autoTarget) {
     throw new AppError(
       "POE2-INVALID-ARGS",
       "InvalidArgs",
-      "craft plan requires at least one --want <mod>.",
+      "craft plan requires at least one --want <mod>, or --auto-target with --slot <S>.",
       {
         exitCode: EXIT_CODES.INVALID_ARGS,
       },
@@ -347,7 +352,6 @@ async function handleCraftPlan(ctx: CliCommandContext, args: readonly string[]):
   const seed = parseIntFlag(parsed.strings.get("--seed"), "--seed", { fallback: 42 }) ?? 42;
   const excluded = parsed.multiples.get("--exclude") ?? [];
   const compareMarket = parsed.booleans.get("--compare-market") === true;
-
   const engine = loadCraftEngine({
     assetsDir: ctx.options.assetsDir,
     cwd: ctx.cwd,
@@ -360,6 +364,18 @@ async function handleCraftPlan(ctx: CliCommandContext, args: readonly string[]):
   const pb = cxToCraftPriceBook(cxBook, excluded);
   const stale = staleBaseFields(engine, baseName);
   const staleNotes = stale.staleBaseWarning === undefined ? [] : [stale.staleBaseWarning.message];
+  const autoTargetPlan = await autoTargetForPlan(ctx, engine, {
+    enabled: autoTarget,
+    slot: parsed.strings.get("--slot"),
+    baseName,
+    ilvl,
+    league: parsed.strings.get("--league"),
+    target: parsed.strings.get("--target"),
+  });
+  const autoTargetWarnings = autoTargetPlan.warnings;
+  if (autoTargetPlan.wants.length > 0) {
+    wants = [...autoTargetPlan.wants];
+  }
 
   if (compareMarket) {
     const pricer = createCliSecurableMarketPricer(ctx, realm, league, cxBook);
@@ -376,7 +392,11 @@ async function handleCraftPlan(ctx: CliCommandContext, args: readonly string[]):
       seed,
     });
     const tradeWarnings = mergeDeduplicatedWarnings(bvc.warnings, pricer.getTradeWarnings());
-    const mergedWarnings = mergeDeduplicatedWarnings(bvc.normalPlan.warnings, tradeWarnings);
+    const mergedWarnings = mergeDeduplicatedWarnings(
+      bvc.normalPlan.warnings,
+      tradeWarnings,
+      autoTargetWarnings,
+    );
     return emitCommandOutput(
       ctx,
       {
@@ -392,6 +412,7 @@ async function handleCraftPlan(ctx: CliCommandContext, args: readonly string[]):
       },
       formatCraftPlanMarkdown(bvc.normalPlan, "PoE2 Crafting MDP Plan (Buy-vs-Craft)", [
         ...staleNotes,
+        ...autoTargetWarnings,
         ...tradeWarnings,
       ]),
     );
@@ -553,13 +574,17 @@ async function handleCraftGroup(ctx: CliCommandContext): Promise<number> {
       return runCraftBuyVsCraftCommand(ctx, rest);
     case "for-slot":
       return runCraftForSlotCommand(ctx, rest);
+    case "omens":
+      return handleCraftOmens(ctx, rest);
+    case "base-price":
+      return runCraftBasePriceCommand(ctx, rest);
     default:
       throw new AppError(
         "POE2-INVALID-ARGS",
         "InvalidArgs",
         sub === undefined
-          ? "Missing craft subcommand. Expected one of: inspect, odds, plan, plan-v2, next, next-v2, sweetspot, buy-vs-craft, for-slot."
-          : `Unknown craft subcommand '${echoArg(sub)}'. Expected one of: inspect, odds, plan, plan-v2, next, next-v2, sweetspot, buy-vs-craft, for-slot.`,
+          ? "Missing craft subcommand. Expected one of: inspect, odds, plan, plan-v2, next, next-v2, sweetspot, buy-vs-craft, for-slot, omens, base-price."
+          : `Unknown craft subcommand '${echoArg(sub)}'. Expected one of: inspect, odds, plan, plan-v2, next, next-v2, sweetspot, buy-vs-craft, for-slot, omens, base-price.`,
         { exitCode: EXIT_CODES.INVALID_ARGS },
       );
   }
@@ -570,7 +595,7 @@ export function registerCraftCommands(registry: CliCommandRegistry): void {
     name: "craft",
     summary:
       "PoE2 0.5.5+ crafting inspector, odds, MDP planner, Buy-vs-Craft (#23), ilvl sweetspot, and craft for-slot M3 (#18).",
-    usage: "<inspect|odds|plan|plan-v2|next|next-v2|sweetspot|buy-vs-craft|for-slot> [options]",
+    usage: "<inspect|odds|plan|plan-v2|next|next-v2|sweetspot|buy-vs-craft|for-slot|omens|base-price> [options]",
     subcommands: [
       {
         name: "inspect",
@@ -626,6 +651,17 @@ export function registerCraftCommands(registry: CliCommandRegistry): void {
         usage:
           "--slot <S> --budget <ex> (--base <B> --want <mod>... | --candidates <json|@file>) [--target main]",
         summary: "Rank candidate crafting bundles for an equipment slot under budget (#18 M3).",
+      },
+      {
+        name: "omens",
+        usage: "[--modelled-only]",
+        summary: "List every crafting omen with modelled/unsupported status, reason and price.",
+      },
+      {
+        name: "base-price",
+        usage: "--base <Base> [--realm intl|tw|cn] --league <L>",
+        summary:
+          "Live securable price of a normal base; a status instead of a guess when unreadable.",
       },
     ],
     handler: handleCraftGroup,

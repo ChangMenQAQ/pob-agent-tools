@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-only
+﻿// SPDX-License-Identifier: GPL-3.0-only
 import {
   type AnalyzerWorker,
   ablateItemAffixes,
@@ -31,6 +31,7 @@ import {
 } from "@pob4agents/core";
 import { normalizeSlotName } from "@pob4agents/lua-bridge";
 import type { DaemonRpcHost } from "../types.js";
+import { registerAblateHandler } from "./ablate.js";
 import { requireBridgePool } from "./engine.js";
 import {
   appendRedTextGateWarningIfNeeded,
@@ -258,6 +259,7 @@ function registerMutationAndItemRpcHandlers(host: DaemonRpcHost): void {
     );
   });
 
+  registerAblateHandler(host, (rawTarget, run) => runAnalyzerOnSlot(host, rawTarget, run));
   const uniquesHandler = async (
     params: Readonly<Record<string, unknown>>,
   ): Promise<Record<string, unknown>> => {
