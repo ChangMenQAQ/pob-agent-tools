@@ -1,6 +1,6 @@
-﻿// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: GPL-3.0-only
 /**
- * `pob2 ablate` 鈥?rank what the build loses without each contribution.
+ * `pob2 ablate` —rank what the build loses without each contribution.
  *
  * The daemon does the measuring (each candidate runs through the CoW `what-if`
  * transaction); this module owns the flag surface and the human report. The
@@ -122,7 +122,7 @@ function formatAblateMarkdown(res: Readonly<Record<string, unknown>>): string {
 
   const pairs = Array.isArray(res.pairs) ? res.pairs : [];
   if (pairs.length > 0) {
-    lines.push("", "Pair interactions (negative = the two hurt more together than apart):");
+    lines.push("", "Pair interactions (positive = the two hurt more together than apart):");
     for (const entry of pairs) {
       if (!isRecord(entry)) {
         continue;

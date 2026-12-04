@@ -8,7 +8,7 @@
 
 ```powershell
 pob2 verify tree --node 33631 --deallocate --expect down
-pob2 verify item --slot Gloves --file "@gloves.txt" --expect up
+pob2 verify item --slot Gloves --file "gloves.txt" --expect up
 pob2 verify gem --group 1 --gem-index 1 --gem-level 21 --expect up
 pob2 verify config --config-key usePowerCharges --config-value false --expect flat
 ```

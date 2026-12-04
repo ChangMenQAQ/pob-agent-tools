@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: GPL-3.0-only
 import { orchestrateBuyVsCraft } from "@pob4agents/analyzer";
 import { AppError, EXIT_CODES, echoArg } from "@pob4agents/core";
 import {
@@ -7,10 +7,7 @@ import {
   computeNextStepOutcomes,
   createCraftingState,
   defaultRarityForLever,
-  inspectBasePool,
   inspectItemText,
-  type ModPoolEngine,
-  type StaleBaseWarning,
 } from "@pob4agents/craft";
 import { TRADE2_LOCKED_STATUS } from "@pob4agents/schema";
 import { loadCraftEngine } from "../../../assets/data_loader.js";
@@ -32,6 +29,7 @@ import {
   formatInspectMarkdown,
   serializeInspectionReport,
 } from "./format.js";
+import { handleCraftInspect, staleBaseFields, withStaleBaseNote } from "./inspect_cmd.js";
 import {
   rejectLegacyCraftTarget,
   runCraftBuyVsCraftCommand,
@@ -40,90 +38,6 @@ import {
 } from "./m2_m3.js";
 import { handleCraftOmens, runCraftBasePriceCommand } from "./omens_price.js";
 import { runCraftNextV2Command, runCraftPlanV2Command } from "./ssp_v2_cmd.js";
-
-function handleCraftInspect(ctx: CliCommandContext, args: readonly string[]): number {
-  const parsed = parseSubFlags(
-    args,
-    {
-      positionals: 1,
-      booleans: ["--clipboard"],
-      strings: ["--text", "--file", "--base", "--ilvl", "--lever"],
-      multiples: ["--omen"],
-    },
-    "craft inspect",
-  );
-  const engine = loadCraftEngine({
-    assetsDir: ctx.options.assetsDir,
-    cwd: ctx.cwd,
-    env: ctx.env,
-  });
-
-  const baseOverride = parsed.strings.get("--base");
-  const ilvlOverride = parseIntFlag(parsed.strings.get("--ilvl"), "--ilvl", { min: 1, max: 100 });
-  const textArg = parsed.strings.get("--text") ?? parsed.positionals[0];
-  const fileArg = parsed.strings.get("--file");
-  const useClipboard = parsed.booleans.get("--clipboard") === true;
-
-  if (textArg === undefined && fileArg === undefined && !useClipboard) {
-    if (baseOverride === undefined) {
-      throw new AppError(
-        "POE2-INVALID-ARGS",
-        "InvalidArgs",
-        "craft inspect requires --text, --file, --clipboard, or --base <BaseName>.",
-        { exitCode: EXIT_CODES.INVALID_ARGS },
-      );
-    }
-    const leverFlag = parsed.strings.get("--lever");
-    const omensFlag = parsed.multiples.get("--omen");
-    const baseReport = inspectBasePool(baseOverride, engine, {
-      ...(ilvlOverride !== undefined ? { ilvl: ilvlOverride } : {}),
-      ...(leverFlag !== undefined ? { leverName: leverFlag } : {}),
-      ...(omensFlag !== undefined ? { omens: omensFlag } : {}),
-    });
-    const md = [
-      `### PoE2 ${baseReport.patch} Base Pool 闂?${baseReport.baseType} (\`${baseReport.baseSlug}\`, ilvl ${baseReport.ilvl})`,
-      `- Category: ${baseReport.itemCategory} | Slots: ${baseReport.maxPrefixes}P/${baseReport.maxSuffixes}S | Measured weights: ${baseReport.hasMeasuredWeights}`,
-      `- Families: ${baseReport.outcomesReport.familyCount} | Total weight: ${baseReport.outcomesReport.totalPoolWeight}`,
-    ].join("\n");
-    return emitCommandOutput(ctx, { ...baseReport }, md);
-  }
-
-  const resolved = resolveCliInput({
-    inline: textArg,
-    filePath: fileArg,
-    useClipboard,
-    cwd: ctx.cwd,
-    io: ctx.io,
-    platform: ctx.options.platform,
-    clipboardRunner: ctx.options.clipboardRunner,
-  });
-
-  const rep = inspectItemText(resolved.content, engine, {
-    ...(baseOverride !== undefined ? { baseOverride } : {}),
-    ...(ilvlOverride !== undefined ? { ilvlOverride } : {}),
-  });
-  return emitCommandOutput(ctx, serializeInspectionReport(rep), formatInspectMarkdown(rep));
-}
-
-/**
- * `#34-B3`: a `--base` with a removed PoE2 0.1 prefix (`Expert`, `Advanced`) still maps to the
- * current base, and the output says so the same way `craft inspect` does.
- */
-function staleBaseFields(
-  engine: ModPoolEngine,
-  baseName: string,
-): { readonly staleBaseWarning?: StaleBaseWarning } {
-  const warning = engine.resolveBaseDetailed(baseName).staleBaseWarning;
-  return warning === null ? {} : { staleBaseWarning: warning };
-}
-
-/** `md` with the stale-base message on its own line, when there is one. */
-function withStaleBaseNote(
-  md: string,
-  stale: { readonly staleBaseWarning?: StaleBaseWarning },
-): string {
-  return stale.staleBaseWarning === undefined ? md : `${md}\n${stale.staleBaseWarning.message}`;
-}
 
 async function handleCraftOdds(ctx: CliCommandContext, args: readonly string[]): Promise<number> {
   rejectLegacyCraftTarget(args);
@@ -289,7 +203,11 @@ async function handleCraftOdds(ctx: CliCommandContext, args: readonly string[]):
 }
 
 async function handleCraftPlan(ctx: CliCommandContext, args: readonly string[]): Promise<number> {
-  rejectLegacyCraftTarget(args);
+  // `--target` stays reserved for the build slot, but `--auto-target` is the one
+  // mode that reads it, so the legacy mod-target refusal applies only without it.
+  if (!args.includes("--auto-target")) {
+    rejectLegacyCraftTarget(args);
+  }
   const parsed = parseSubFlags(
     args,
     {
@@ -429,10 +347,11 @@ async function handleCraftPlan(ctx: CliCommandContext, args: readonly string[]):
     seed,
   });
 
+  const mergedWarnings = mergeDeduplicatedWarnings(plan.warnings, autoTargetWarnings);
   return emitCommandOutput(
     ctx,
-    { ...plan, cxSource: cxBook.sourceSummary, ...stale },
-    formatCraftPlanMarkdown(plan, "PoE2 Crafting MDP Plan", staleNotes),
+    { ...plan, warnings: mergedWarnings, cxSource: cxBook.sourceSummary, ...stale },
+    formatCraftPlanMarkdown(plan, "PoE2 Crafting MDP Plan", [...staleNotes, ...mergedWarnings]),
   );
 }
 

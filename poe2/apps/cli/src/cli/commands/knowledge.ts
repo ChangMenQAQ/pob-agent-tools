@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /**
- * `pob2 knowledge` 鈥?inspect and extend the locally learned PoE2 knowledge.
+ * `pob2 knowledge` —inspect and extend the locally learned PoE2 knowledge.
  *
  * Two sources are reported separately and never merged:
  *   - the bundled fact cards (`mechanics_facts.json`), read-only and shipped;
@@ -164,7 +164,7 @@ function handleAudit(ctx: CliCommandContext, rest: readonly string[]): number {
   }
   for (const id of memory.stale) {
     const entry = entries.find((item) => item.id === id);
-    findings.push(`memory ${id}: stale 鈥?${entry ? memoryStaleness(entry, context) : "unknown"}`);
+    findings.push(`memory ${id}: stale —${entry ? memoryStaleness(entry, context) : "unknown"}`);
   }
   for (const id of memory.unbacked) {
     findings.push(`memory ${id}: claims verified without engine evidence`);
@@ -184,8 +184,21 @@ function handleAudit(ctx: CliCommandContext, rest: readonly string[]): number {
     ...findings,
     strictFailure ? "Strict mode: failing because findings exist." : "Strict mode: off or clean.",
   ];
-  const emitted = emitCommandOutput(ctx, payload, lines.join("\n"));
-  return strictFailure ? EXIT_CODES.INVALID_ARGS : emitted;
+  if (strictFailure) {
+    // `rc=1` must carry an `ok:false` envelope: a success document plus a
+    // failing exit code breaks the documented error contract.
+    throw new AppError(
+      "POE2-KNOWLEDGE-MISSING",
+      "AssetMissing",
+      `knowledge audit --strict found ${findings.length} issue(s).`,
+      {
+        exitCode: EXIT_CODES.INVALID_ARGS,
+        hint: lines.join(" | "),
+        details: { facts: coverage, memory, findings },
+      },
+    );
+  }
+  return emitCommandOutput(ctx, payload, lines.join("\n"));
 }
 
 function handleShow(ctx: CliCommandContext, rest: readonly string[]): number {
@@ -239,10 +252,15 @@ function handleShow(ctx: CliCommandContext, rest: readonly string[]): number {
     ...card,
     provenance: classifyFactProvenance(card),
   }));
+  const treeChecked = context.treeVersion.length > 0;
   const memory = selected.map((entry) => ({
     ...entry,
     stale: memoryStaleness(entry, context),
     quotable: isQuotable(entry, context),
+    treeChecked,
+    ...(treeChecked
+      ? {}
+      : { treeNote: "treeVersion was not supplied, so the recorded tree was not compared" }),
   }));
   const payload = { mode: "knowledge-show", topic, facts, memory, context };
   const lines: string[] = [`Knowledge: ${topic}`];
@@ -256,6 +274,7 @@ function handleShow(ctx: CliCommandContext, rest: readonly string[]): number {
     const flags = [
       entry.stale === null ? "" : `STALE (${entry.stale})`,
       entry.quotable ? "quotable" : "not quotable",
+      entry.treeChecked ? "" : "tree not checked",
     ].filter((flag) => flag.length > 0);
     lines.push(`- [memory:${entry.trust}] ${entry.id}: ${entry.text} (${flags.join(", ")})`);
   }

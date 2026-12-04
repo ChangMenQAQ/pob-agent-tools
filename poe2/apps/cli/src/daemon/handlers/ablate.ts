@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /**
- * The `ablate` daemon action: parse and validate the request, then hand it to
- * the analyzer on the slot's worker. Kept beside the other handlers so the
- * 650-line budget of `analysis.ts` is not spent on it.
+ * The `ablate` daemon action.
+ *
+ * Ablation is a downstream optimisation, so it passes the same red-text gate as
+ * `what-if`, `tree prune`, `fix_gaps`, `rune rank` and `instill rank`: the slot
+ * record owns the gate state, and the caller supplies the gated runner that
+ * checks it before the measurement loop starts. Kept out of `analysis.ts` so
+ * that file stays inside the code budget.
  */
 import {
   ABLATE_KINDS,
@@ -27,13 +31,18 @@ export interface AblateHandlerHost {
   ): void;
 }
 
-export type AblateSlotRunner = (
+/**
+ * Runs `run` on the slot's worker behind the red-text gate and stamps the gate
+ * warning onto the result. Supplied by `analysis.ts`, which owns the slot
+ * record and the gate helpers.
+ */
+export type AblateGatedRunner = (
   rawTarget: string | undefined,
+  ack: string | undefined,
   run: (worker: AnalyzerWorker) => Promise<Record<string, unknown>>,
 ) => Promise<Record<string, unknown>>;
 
-/** Register `ablate`, running it on the slot's worker through `runOnSlot`. */
-export function registerAblateHandler(host: AblateHandlerHost, runOnSlot: AblateSlotRunner): void {
+export function registerAblateHandler(host: AblateHandlerHost, runGated: AblateGatedRunner): void {
   host.registerRpcHandler("ablate", async (params) => {
     const rawKind = (readNonBlankString(params, "kind") ?? "node").trim().toLowerCase();
     if (rawKind !== "all" && !isAblateKind(rawKind)) {
@@ -57,20 +66,23 @@ export function registerAblateHandler(host: AblateHandlerHost, runOnSlot: Ablate
       );
     }
     const kind: AblateKind | "all" = rawKind === "all" ? "all" : rawKind;
-    return runOnSlot(readNonBlankString(params, "target"), async (worker) =>
-      Object.fromEntries(
-        Object.entries(
-          await runAblate(worker, {
-            kind,
-            metric: rawMetric,
-            top: readOptionalNumber(params, "top"),
-            pairs: readOptionalNumber(params, "pairs"),
-            maxSingles: readOptionalNumber(params, "max_singles"),
-            pairPool: readOptionalNumber(params, "pair_pool"),
-            dryRun: readOptionalBoolean(params, "dry_run"),
-          }),
+    return runGated(
+      readNonBlankString(params, "target"),
+      readNonBlankString(params, "red_text_ack"),
+      async (worker) =>
+        Object.fromEntries(
+          Object.entries(
+            await runAblate(worker, {
+              kind,
+              metric: rawMetric,
+              top: readOptionalNumber(params, "top"),
+              pairs: readOptionalNumber(params, "pairs"),
+              maxSingles: readOptionalNumber(params, "max_singles"),
+              pairPool: readOptionalNumber(params, "pair_pool"),
+              dryRun: readOptionalBoolean(params, "dry_run"),
+            }),
+          ),
         ),
-      ),
     );
   });
 }

@@ -126,4 +126,38 @@ describe("memory staleness and quoting", () => {
       ["m-b"],
     );
   });
+
+  it("finds an entry by id even when neither its topic nor its text mentions it", () => {
+    const entries = [entry({ id: "m-abc", topic: "spirit", text: "no id in here" })];
+    assert.deepEqual(
+      selectMemoryForTopic(entries, "m-abc").map((e) => e.id),
+      ["m-abc"],
+    );
+  });
+
+  it("refuses a non-padded or impossible expiresAt", () => {
+    for (const bad of ["2026-2-01", "2026-13-01", "2026-02-30", "soon"]) {
+      assert.throws(() => entry({ expiresAt: bad }), AppError, bad);
+    }
+    assert.equal(entry({ expiresAt: "2026-12-31" }).expiresAt, "2026-12-31");
+  });
+
+  it("ages a verified entry by its evidence versions when no copy is stored", () => {
+    const verified = entry({ trust: "verified", evidence: EVIDENCE });
+    const withoutCopies = validateMemoryEntry({
+      id: verified.id,
+      createdAt: verified.createdAt,
+      topic: verified.topic,
+      text: verified.text,
+      trust: "verified",
+      source: verified.source,
+      evidence: EVIDENCE,
+    });
+    assert.equal(withoutCopies.patch, undefined);
+    assert.equal(memoryStaleness(withoutCopies, CONTEXT), null);
+    assert.match(
+      memoryStaleness(withoutCopies, { ...CONTEXT, patch: "0.6.0" }) ?? "",
+      /recorded patch 0\.5\.5/,
+    );
+  });
 });

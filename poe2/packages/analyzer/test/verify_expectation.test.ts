@@ -83,6 +83,32 @@ describe("verify expectation", () => {
     assert.equal(res.met, true);
   });
 
+  it("uses the metric carried on the input, as the CLI supplies it", () => {
+    // DPS rose while EHP fell: `--expect up --metric TotalEHP` must fail.
+    const res = evaluateExpectation(
+      {
+        before: { CombinedDPS: 100, TotalEHP: 100 },
+        after: { CombinedDPS: 110, TotalEHP: 90 },
+        metric: "TotalEHP",
+      },
+      "up",
+    );
+    assert.equal(res.metric, "TotalEHP");
+    assert.equal(res.met, false);
+    // An explicit option still wins over the input metric.
+    const override = evaluateExpectation(
+      {
+        before: { CombinedDPS: 100, TotalEHP: 100 },
+        after: { CombinedDPS: 110, TotalEHP: 90 },
+        metric: "TotalEHP",
+      },
+      "up",
+      { metric: "CombinedDPS" },
+    );
+    assert.equal(override.metric, "CombinedDPS");
+    assert.equal(override.met, true);
+  });
+
   it("fails cleanly when no comparable stat exists", () => {
     const res = evaluateExpectation({ before: {}, after: {} }, "up");
     assert.equal(res.met, false);

@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * The locally-learned memory: verified observations an agent decided to keep.
  *
@@ -91,6 +91,23 @@ function isMemorySourceKind(value: string): value is MemorySourceKind {
 
 function isEvidenceCommand(value: string): value is MemoryEvidence["command"] {
   return EVIDENCE_COMMANDS.some((command) => command === value);
+}
+
+/** `YYYY-MM-DD`, zero-padded, and a real calendar day. */
+function isIsoCalendarDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (match === null) {
+    return false;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return (
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month - 1 &&
+    parsed.getUTCDate() === day
+  );
 }
 
 function invalid(message: string, details?: Readonly<Record<string, unknown>>): AppError {
@@ -213,6 +230,14 @@ export function validateMemoryEntry(raw: unknown): MemoryEntry {
   const patch = readOptionalString(raw, "patch");
   const treeVersion = readOptionalString(raw, "treeVersion");
   const expiresAt = readOptionalString(raw, "expiresAt");
+  if (expiresAt !== undefined && !isIsoCalendarDate(expiresAt)) {
+    // A non-padded date compares wrongly as a string and would keep an expired
+    // entry quotable.
+    throw invalid(`Memory entry '${id}' expiresAt must be a real YYYY-MM-DD date.`, {
+      id,
+      expiresAt,
+    });
+  }
   return {
     id,
     createdAt,
@@ -258,16 +283,20 @@ export function memoryStaleness(entry: MemoryEntry, context: MemoryContext): str
   if (entry.expiresAt !== undefined && entry.expiresAt < context.today) {
     return `expired on ${entry.expiresAt}`;
   }
-  if (entry.patch !== undefined && entry.patch !== context.patch) {
-    return `recorded patch ${entry.patch}, engine is ${context.patch}`;
+  // A verified entry may carry its versions only inside `evidence`; compare
+  // those rather than treating it as version-free.
+  const patch = entry.patch ?? entry.evidence?.patch;
+  const tree = entry.treeVersion ?? entry.evidence?.treeVersion;
+  if (patch !== undefined && patch !== context.patch) {
+    return `recorded patch ${patch}, engine is ${context.patch}`;
   }
   if (
-    entry.treeVersion !== undefined &&
-    entry.treeVersion.length > 0 &&
+    tree !== undefined &&
+    tree.length > 0 &&
     context.treeVersion.length > 0 &&
-    entry.treeVersion !== context.treeVersion
+    tree !== context.treeVersion
   ) {
-    return `recorded tree ${entry.treeVersion}, engine is ${context.treeVersion}`;
+    return `recorded tree ${tree}, engine is ${context.treeVersion}`;
   }
   return null;
 }
@@ -309,6 +338,12 @@ export function selectMemoryForTopic(
   const wanted = topic.trim().toLowerCase();
   if (wanted.length === 0) {
     return [];
+  }
+  // An exact id wins outright: `knowledge show m-...` must find that entry even
+  // when neither its topic nor its text mentions the id.
+  const byId = entries.filter((entry) => entry.id.toLowerCase() === wanted);
+  if (byId.length > 0) {
+    return byId;
   }
   const exact = entries.filter((entry) => entry.topic.toLowerCase() === wanted);
   if (exact.length > 0) {

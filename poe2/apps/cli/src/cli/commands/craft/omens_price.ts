@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * `craft omens` and `craft base-price`.
  *
@@ -9,13 +9,18 @@
  * cookie, no league, or no listing.
  */
 import { AppError, EXIT_CODES, echoArg } from "@pob4agents/core";
-import { buildOmenCatalog, summarizeOmenCatalog } from "@pob4agents/craft";
+import { buildOmenCatalog, PriceBook, summarizeOmenCatalog } from "@pob4agents/craft";
 import { loadCraftEngine } from "../../../assets/data_loader.js";
 import { parseSubFlags } from "../../args.js";
 import { emitCommandOutput } from "../../output.js";
 import type { CliCommandContext } from "../../types.js";
 import { parseTrade2RealmFlag } from "../trade/helpers.js";
 import { runBasePriceLookup } from "./base_price.js";
+
+/** The bundled baseline book: offline, never a network quote. */
+function offlinePriceBook(): PriceBook {
+  return PriceBook.build(null, { useFallbackPrices: true, sourceSummary: "offline-baseline" });
+}
 
 export function handleCraftOmens(ctx: CliCommandContext, args: readonly string[]): number {
   const parsed = parseSubFlags(args, { booleans: ["--modelled-only"] }, "craft omens");
@@ -24,7 +29,9 @@ export function handleCraftOmens(ctx: CliCommandContext, args: readonly string[]
     cwd: ctx.cwd,
     env: ctx.env,
   });
-  const catalog = buildOmenCatalog(engine.listLevers("omen", false));
+  // The offline baseline book only: `craft omens` must never touch the network,
+  // so an omen without a baseline price reports `price n/a` rather than a quote.
+  const catalog = buildOmenCatalog(engine.listLevers("omen", false), offlinePriceBook());
   const modelledOnly = parsed.booleans.get("--modelled-only") === true;
   const listed = modelledOnly ? catalog.filter((entry) => entry.modelled) : catalog;
   const summary = summarizeOmenCatalog(catalog);
@@ -91,9 +98,7 @@ export async function runCraftBasePriceCommand(
       `- ${report.count} normal listing(s); cheapest ${report.cheapestExalted ?? "n/a"} ex, median ${report.medianExalted ?? "n/a"} ex`,
     );
   } else {
-    lines.push(
-      `- status: ${report.status}${report.hint === undefined ? "" : ` 鈥?${report.hint}`}`,
-    );
+    lines.push(`- status: ${report.status}${report.hint === undefined ? "" : ` —${report.hint}`}`);
     lines.push("- no price is reported unless live securable listings were read.");
   }
   return emitCommandOutput(ctx, { mode: "craft-base-price", base, ...report }, lines.join("\n"));

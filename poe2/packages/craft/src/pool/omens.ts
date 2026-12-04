@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * The Omen catalogue behind `pob2 craft omens`.
  *
@@ -65,7 +65,9 @@ function priceOf(lever: LeverEntry, priceBook: PriceBook | undefined): number | 
   if (priceBook === undefined) {
     return null;
   }
-  const price = priceBook.pricesByKey.get(lever.name);
+  // `priceOf` understands both `leverId` and normalised display-name keys; a
+  // display-name-only lookup would miss a book keyed by id.
+  const price = priceBook.priceOf(lever, false);
   return typeof price === "number" && Number.isFinite(price) ? price : null;
 }
 
