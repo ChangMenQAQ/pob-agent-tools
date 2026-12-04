@@ -306,17 +306,43 @@ function metricMaps(res: Readonly<Record<string, unknown>>): {
   return { before, after };
 }
 
-function readSummaryStats(res: Readonly<Record<string, unknown>>): Record<string, number> {
-  const stats: Record<string, number> = {};
-  if (!isRecord(res.summary)) {
-    return stats;
-  }
-  for (const [key, value] of Object.entries(res.summary)) {
-    if (typeof value === "number" && Number.isFinite(value)) {
-      stats[key] = value;
+/**
+ * Headline values from the what-if digests. A metric that did not change never
+ * appears in `delta`, so a `--expect flat` check needs these anchors to see it.
+ */
+function digestStats(res: Readonly<Record<string, unknown>>): {
+  before: Record<string, number>;
+  after: Record<string, number>;
+} {
+  const pick = (value: unknown): Record<string, number> => {
+    if (!isRecord(value)) {
+      return {};
     }
-  }
-  return stats;
+    const out: Record<string, number> = {};
+    const key = typeof value.primaryDpsKey === "string" ? value.primaryDpsKey : "CombinedDPS";
+    if (typeof value.primaryDps === "number") {
+      out[key] = value.primaryDps;
+    }
+    if (typeof value.totalEhp === "number") {
+      out.TotalEHP = value.totalEhp;
+    }
+    if (typeof value.life === "number") {
+      out.Life = value.life;
+    }
+    if (typeof value.spirit === "number") {
+      out.Spirit = value.spirit;
+    }
+    return out;
+  };
+  return { before: pick(res.before), after: pick(res.after) };
+}
+
+/** Digest anchors first, then the exact per-metric delta values on top. */
+function mergeMetricMaps(
+  base: Record<string, number>,
+  delta: Record<string, number>,
+): Record<string, number> {
+  return { ...base, ...delta };
 }
 
 function formatVerifyMarkdown(
@@ -389,9 +415,9 @@ async function handleVerify(ctx: CliCommandContext, args: readonly string[]): Pr
   );
 
   const maps = metricMaps(res);
-  const summary = readSummaryStats(res);
-  const before = Object.keys(maps.before).length > 0 ? maps.before : summary;
-  const after = Object.keys(maps.after).length > 0 ? maps.after : summary;
+  const digests = digestStats(res);
+  const before = mergeMetricMaps(digests.before, maps.before);
+  const after = mergeMetricMaps(digests.after, maps.after);
   const outcome = evaluateExpectation(
     { before, after, ...(metric === undefined ? {} : { metric }) },
     expect,
@@ -414,19 +440,24 @@ async function handleVerify(ctx: CliCommandContext, args: readonly string[]): Pr
     ...(typeof res.restoreFallback === "string" ? { restoreFallback: res.restoreFallback } : {}),
     ...(Array.isArray(res.warnings) ? { warnings: res.warnings } : {}),
   };
+  if (!outcome.met && common.failOnMismatch) {
+    // One envelope only: the mismatch is reported as the command's sole JSON
+    // result, with the measurement kept in `details`.
+    throw new AppError(
+      "POE2-EXPECT-MISMATCH",
+      "InvalidArgs",
+      `Expected ${expect} but ${outcome.metric} moved ${outcome.delta}.`,
+      {
+        exitCode: EXIT_CODES.INVALID_ARGS,
+        details: { expectation: outcome, verified, delta: payload.delta, rev: res.rev },
+      },
+    );
+  }
   const emitted = emitCommandOutput(
     ctx,
     payload,
     formatVerifyMarkdown(domain, outcome, verified, target),
   );
-  if (!outcome.met && common.failOnMismatch) {
-    throw new AppError(
-      "POE2-EXPECT-MISMATCH",
-      "InvalidArgs",
-      `Expected ${expect} but ${outcome.metric} moved ${outcome.delta}.`,
-      { exitCode: EXIT_CODES.INVALID_ARGS, details: { expectation: outcome } },
-    );
-  }
   return emitted;
 }
 

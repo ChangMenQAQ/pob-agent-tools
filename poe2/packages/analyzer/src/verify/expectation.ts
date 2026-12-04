@@ -98,7 +98,7 @@ export function evaluateExpectation(
   const metric = resolveVerifyMetric({
     before: input.before,
     after: input.after,
-    ...(options.metric === undefined ? {} : { metric: options.metric }),
+    metric: options.metric ?? input.metric,
   });
   if (metric === null) {
     return {

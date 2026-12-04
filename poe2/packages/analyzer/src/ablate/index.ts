@@ -216,14 +216,38 @@ export async function runAblate(
         verified: false,
         skippedReason: err instanceof Error ? err.message : String(err),
       });
+      // A rollback that failed can leave the build changed; every later row
+      // would then be measured against the wrong baseline. Fail closed instead.
+      const failureStats = await worker.call("get_stats", {});
+      const drifted = readStatsNumbers(isRecord(failureStats.stats) ? failureStats.stats : {});
+      if (drifted.dps !== baseline.dps || drifted.ehp !== baseline.ehp) {
+        throw new AppError(
+          "POE2-ABLATE-INCOMPLETE",
+          "BridgeError",
+          `The build no longer matches the baseline after measuring '${candidate.id}'; the ranking would be unreliable.`,
+          {
+            exitCode: 5,
+            details: { candidate: candidate.id, baseline, after: drifted },
+          },
+        );
+      }
     }
   }
 
+  // Ranking uses the attempted set; completeness must answer for *every*
+  // candidate, including the ones a cap left unmeasured.
   const { rows, skipped } = rankMeasurements(candidates, measurements, {
     metric: resolved.metric,
     beforeDps: baseline.dps,
     beforeEhp: baseline.ehp,
   });
+  const capSkipped = allCandidates
+    .filter((candidate) => !measurements.has(candidate.id))
+    .map((candidate) => ({
+      id: candidate.id,
+      reason: "not measured: excluded by --max-singles",
+    }));
+  const allSkipped = [...skipped, ...capSkipped];
   const flags = honestyFlags(candidates, measurements, skipped, 0);
   if (flags.skippedRatio > ABLATE_SKIP_RATIO_LIMIT) {
     throw new AppError(
@@ -278,8 +302,8 @@ export async function runAblate(
     const bucket = rankedByKind[row.kind] ?? [];
     rankedByKind[row.kind] = [...bucket, row];
   }
-  const coverage = coverageOf(candidates, measurements, skipped);
-  const finalFlags = honestyFlags(candidates, measurements, skipped, skippedPairs);
+  const coverage = coverageOf(allCandidates, measurements, allSkipped);
+  const finalFlags = honestyFlags(allCandidates, measurements, allSkipped, skippedPairs);
 
   return attachVersionStamp(
     {
@@ -291,8 +315,8 @@ export async function runAblate(
       dryRun: false,
       candidateCount: allCandidates.length,
       evaluated: measurements.size,
-      skipped: skipped.length,
-      skippedCandidates: skipped,
+      skipped: allSkipped.length,
+      skippedCandidates: allSkipped,
       skippedPairs,
       complete: finalFlags.complete,
       qualityComplete: finalFlags.qualityComplete,

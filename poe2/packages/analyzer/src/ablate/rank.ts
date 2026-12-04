@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: GPL-3.0-only
 /**
  * Ranking and honesty bookkeeping for `pob2 ablate`.
  *
@@ -86,8 +86,8 @@ function metricLoss(measurement: AblateMeasurement, metric: AblateMetric): numbe
   return delta === null ? null : -delta;
 }
 
-function pct(loss: number, before: number | null): number | null {
-  if (before === null || before === 0) {
+function pct(loss: number | null, before: number | null): number | null {
+  if (loss === null || before === null || before === 0) {
     return null;
   }
   return (loss / Math.abs(before)) * 100;
@@ -146,13 +146,21 @@ export function rankMeasurements(
       ),
       dps: measurement.dpsDelta,
       ehp: measurement.ehpDelta,
-      dpsPct: pct(measurement.dpsDelta ?? 0, options.beforeDps ?? null),
-      ehpPct: pct(measurement.ehpDelta ?? 0, options.beforeEhp ?? null),
+      dpsPct: pct(
+        measurement.dpsDelta === null ? null : -measurement.dpsDelta,
+        options.beforeDps ?? null,
+      ),
+      ehpPct: pct(
+        measurement.ehpDelta === null ? null : -measurement.ehpDelta,
+        options.beforeEhp ?? null,
+      ),
       verified: measurement.verified,
       rank: 0,
     });
   }
-  rows.sort((a, b) => Math.abs(b.loss) - Math.abs(a.loss));
+  // Largest real losses first. A negative loss means removing the piece made
+  // the build better, so it sorts last instead of competing with real losses.
+  rows.sort((a, b) => b.loss - a.loss);
   const ranked = rows.map((row, index) => ({ ...row, rank: index + 1 }));
   return { rows: ranked, skipped };
 }
@@ -161,7 +169,8 @@ export function rankMeasurements(
  * Pair interaction over a sampled pool.
  *
  * `combos` holds the pairs to measure. `interaction = loss(both) - loss(a) - loss(b)`;
- * a negative value means the two together hurt more than the sum of their parts.
+ * a **positive** value means the two hurt more together than the sum of their
+ * parts, a negative one means they overlap.
  */
 export function pairInteractions(
   pool: readonly AblateCandidate[],

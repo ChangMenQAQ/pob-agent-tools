@@ -1,7 +1,6 @@
-﻿// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: GPL-3.0-only
 import {
   type AnalyzerWorker,
-  ablateItemAffixes,
   buildSummary,
   compareBuilds,
   diagnoseBuild,
@@ -13,7 +12,6 @@ import {
   inspectEquippedItems,
   inspectSkillGroups,
   JEWEL_RADIUS_SIZES,
-  rankUniquesForBuild,
   runDeepAudit,
   runWhatIf,
   runWhatIfVariants,
@@ -44,6 +42,7 @@ import { loadRuneInstillCatalog } from "../../assets/data_loader.js";
 import type { DaemonRpcHost } from "../types.js";
 import { registerAblateHandler } from "./ablate.js";
 import { requireBridgePool } from "./engine.js";
+import { registerItemEvalHandlers } from "./item_eval.js";
 import {
   appendRedTextGateWarningIfNeeded,
   ensureSlotRedTextGate,
@@ -444,50 +443,7 @@ function registerMutationAndItemRpcHandlers(host: DaemonRpcHost): void {
     });
   });
 
-  host.registerRpcHandler("item_ablate", async (params) => {
-    const slot = readNonBlankString(params, "slot");
-    if (slot === undefined) {
-      throw new AppError(
-        "POE2-INVALID-ARGS",
-        "InvalidArgs",
-        "item_ablate requires a non-empty 'slot' parameter.",
-        { exitCode: EXIT_CODES.INVALID_ARGS },
-      );
-    }
-    return runAnalyzerOnSlot(host, readNonBlankString(params, "target"), (worker) =>
-      ablateItemAffixes(worker, {
-        slot,
-        rawItemText: readNonBlankString(params, "raw_item_text"),
-        includeImplicits: readOptionalBoolean(params, "include_implicits"),
-      }),
-    );
-  });
-
-  registerAblateHandler(host, (rawTarget, run) => runAnalyzerOnSlot(host, rawTarget, run));
-  const uniquesHandler = async (
-    params: Readonly<Record<string, unknown>>,
-  ): Promise<Record<string, unknown>> => {
-    const slot = readNonBlankString(params, "slot");
-    if (slot === undefined) {
-      throw new AppError(
-        "POE2-INVALID-ARGS",
-        "InvalidArgs",
-        "uniques / item_db requires a non-empty 'slot' parameter.",
-        { exitCode: EXIT_CODES.INVALID_ARGS },
-      );
-    }
-    return runAnalyzerOnSlot(host, readNonBlankString(params, "target"), (worker) =>
-      rankUniquesForBuild(worker, {
-        slot,
-        stat: readNonBlankString(params, "stat"),
-        top: readOptionalNumber(params, "top"),
-        evalSanctified: readOptionalBoolean(params, "eval_sanctified"),
-        maxScan: readOptionalNumber(params, "max_scan"),
-      }),
-    );
-  };
-  host.registerRpcHandler("uniques", uniquesHandler);
-  host.registerRpcHandler("item_db", uniquesHandler);
+  registerItemEvalHandlers(host, (rawTarget, run) => runAnalyzerOnSlot(host, rawTarget, run));
 }
 
 export function registerAnalysisRpcHandlers(host: DaemonRpcHost): void {
@@ -639,4 +595,16 @@ export function registerAnalysisRpcHandlers(host: DaemonRpcHost): void {
 
   host.registerRpcHandler("tree_optimize", async (params) => handleTreeOptimizeRpc(host, params));
   registerMutationAndItemRpcHandlers(host);
+  // Ablation is a downstream optimisation, so it runs behind the same red-text
+  // gate as `what-if`, `tree prune` and the solvers.
+  registerAblateHandler(host, (rawTarget, ack, run) => {
+    const target = normalizeSlotName(rawTarget);
+    const rec = host.requireLoadedSlot(target);
+    return runAnalyzerOnSlot(host, target, async (worker) => {
+      const gateRev = rec.rev;
+      const gate = await ensureSlotRedTextGate(rec, worker);
+      const out = await runKeepingRev(rec, () => run(worker));
+      return appendRedTextGateWarningIfNeeded(rec, gate, ack, { ...out, rev: rec.rev }, gateRev);
+    });
+  });
 }

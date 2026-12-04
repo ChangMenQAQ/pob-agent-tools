@@ -37,6 +37,55 @@ interface WeightedFilter {
   readonly weight: number;
 }
 
+/** Words that carry no identity of their own, so they cannot prove a match. */
+const STOPWORDS: ReadonlySet<string> = new Set([
+  "to",
+  "of",
+  "the",
+  "and",
+  "or",
+  "in",
+  "on",
+  "at",
+  "by",
+  "for",
+  "per",
+  "all",
+  "you",
+  "your",
+  "with",
+  "from",
+  "this",
+  "that",
+  "item",
+  "items",
+  "gain",
+  "gains",
+  "add",
+  "adds",
+  "added",
+]);
+
+function contentWords(text: string): readonly string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .map((word) => word.replace(/^\+/, ""))
+    .filter((word) => word.length >= 3 && !/^\d+%?$/.test(word) && !STOPWORDS.has(word));
+}
+
+/**
+ * Whether a trade filter and a suggested craft target talk about the same stat.
+ * One shared content word is enough ("movement speed" ↔ "Movement Speed");
+ * unrelated suggestions share none.
+ */
+export function sharesContentWord(filterText: string, targetText: string): boolean {
+  const targetWords = new Set(contentWords(targetText));
+  return contentWords(filterText).some((word) => targetWords.has(word));
+}
+
 function readFilters(payload: unknown): readonly WeightedFilter[] {
   if (!isRecord(payload)) {
     return [];
@@ -56,6 +105,11 @@ function readFilters(payload: unknown): readonly WeightedFilter[] {
     }
     const weight =
       typeof entry.weight === "number" && Number.isFinite(entry.weight) ? entry.weight : 0;
+    // A non-positive weight is a stat the trade scorer does not want; a
+    // detrimental filter must never become a crafting target.
+    if (weight <= 0) {
+      continue;
+    }
     out.push({ text: text.trim(), weight });
   }
   return out.sort((a, b) => b.weight - a.weight);
@@ -154,7 +208,10 @@ export async function resolveAutoTargets(
     }
     const candidates = engine.suggestTargets(baseSlug, filter.text, request.ilvl, 1);
     const match = candidates[0];
-    if (match === undefined) {
+    // `suggestTargets` always ranks something from a non-empty pool, so a
+    // non-empty result is not a match on its own: require a shared content word
+    // between the trade filter and the suggested mod text.
+    if (match === undefined || !sharesContentWord(filter.text, match)) {
       unmatched.push(filter.text);
       continue;
     }

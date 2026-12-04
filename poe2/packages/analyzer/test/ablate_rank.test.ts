@@ -178,4 +178,46 @@ describe("ablate ranking and honesty", () => {
     assert.equal(readDpsDelta({ TotalEHP: -7 }), null);
     assert.equal(readEhpDelta({ TotalEHP: -9 }), -9);
   });
+
+  it("keeps a null percentage when the other metric was not measured", () => {
+    const onlyDps = new Map([["a", { dpsDelta: -100, ehpDelta: null, verified: true }]]);
+    const { rows } = rankMeasurements(candidates.slice(0, 1), onlyDps, {
+      metric: "dps",
+      beforeDps: 1000,
+      beforeEhp: 500,
+    });
+    assert.equal(rows[0]?.ehp, null);
+    assert.equal(rows[0]?.ehpPct, null);
+    assert.equal(rows[0]?.dpsPct, 10);
+  });
+
+  it("ranks real losses above a gain from removing something", () => {
+    const ranked = rankMeasurements(
+      candidates.slice(0, 2),
+      new Map([
+        // Removing A costs 10; removing B *gains* 900 (a drawback lifted).
+        ["a", { dpsDelta: -10, ehpDelta: null, verified: true }],
+        ["b", { dpsDelta: 900, ehpDelta: null, verified: true }],
+      ]),
+      { metric: "dps", beforeDps: 1000 },
+    );
+    assert.deepEqual(
+      ranked.rows.map((row) => row.id),
+      ["a", "b"],
+    );
+    assert.ok((ranked.rows[1]?.loss ?? 0) < 0);
+  });
+
+  it("calls a capped run incomplete even when every attempted candidate measured", () => {
+    const capped = candidates.slice(0, 2);
+    const measured = new Map<string, AblateMeasurement>([
+      ["a", { dpsDelta: -1, ehpDelta: null, verified: true }],
+    ]);
+    // The attempt set is complete, so no failure threshold triggers...
+    assert.equal(honestyFlags(capped, measured, [], 0).complete, false);
+    // ...and against every candidate the run is explicitly partial.
+    const all = honestyFlags(candidates, measured, [{ id: "b" }, { id: "c" }], 0);
+    assert.equal(all.complete, false);
+    assert.equal(all.qualityComplete, false);
+  });
 });
