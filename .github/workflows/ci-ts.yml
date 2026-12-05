@@ -389,3 +389,119 @@ jobs:
 
       - name: Run golden parity against the recorded oracle snapshots
         run: pnpm --filter @pob4agents/golden-parity run parity:all
+
+  # Real PoB2 LuaJIT engine RPC coverage on Linux (runs in parallel without slowing static/unit jobs).
+  live-engine:
+    name: TS live PoB2 engine RPCs (Linux-x64, Node 26)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: poe2
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: poe2/package.json
+
+      - name: Set up Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          cache: "pnpm"
+          cache-dependency-path: poe2/pnpm-lock.yaml
+
+      - name: Install workspace dependencies and build TypeScript packages
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+
+      - name: Cache pinned POSIX LuaJIT runtime
+        id: posix-runtime-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pob2-live-ci/runtime
+          key: pob2-posix-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('poe2/apps/cli/scripts/build-posix-runtime.sh') }}
+
+      - name: Build pinned POSIX LuaJIT 2460b3f + lua-utf8 0.1.6 runtime
+        if: steps.posix-runtime-cache.outputs.cache-hit != 'true'
+        run: bash apps/cli/scripts/build-posix-runtime.sh "$HOME/.cache/pob2-live-ci/runtime"
+
+      - name: Cache slim PoB2 engine + zh-pack runtime
+        id: engine-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pob2-live-ci/engine-rt
+          key: pob2-live-engine-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('poe2/packages/updater/src/engine/manifest.ts', 'poe2/apps/cli/scripts/build-posix-runtime.sh') }}
+          restore-keys: |
+            pob2-live-engine-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Bootstrap slim PoB2 engine for live RPC tests
+        shell: bash
+        env:
+          ENGINE_CACHE_HIT: ${{ steps.engine-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          rt_dir="$HOME/.cache/pob2-live-ci/engine-rt"
+          eng_dir="$rt_dir/engine"
+          luajit_bin="$HOME/.cache/pob2-live-ci/runtime/bin/luajit"
+          chmod +x "$luajit_bin" "$(dirname "$luajit_bin")/lua-utf8.so"
+          has_engine=false
+          if [ -f "$eng_dir/PoE2/Launch.lua" ] \
+            && [ -f "$eng_dir/Data/bridge/bridge.lua" ] \
+            && [ -d "$eng_dir/Data/poe2/zh-rCN" ] \
+            && [ -d "$eng_dir/Data/poe2/zh-rTW" ]; then
+            has_engine=true
+          fi
+          if [ "$ENGINE_CACHE_HIT" = "true" ] && [ "$has_engine" = "true" ]; then
+            echo "Reusing exact cached slim PoB2 engine at $eng_dir."
+            exit 0
+          fi
+          mkdir -p "$rt_dir"
+          cmd="bootstrap"
+          if [ "$has_engine" = "true" ]; then
+            cmd="update"
+          fi
+          for attempt in 1 2 3; do
+            if env -u POB2_ENGINE_DIR -u POB2_ROOT -u POB2_OFFLINE \
+              POB2_RUNTIME_DIR="$rt_dir" POB2_LUAJIT="$luajit_bin" \
+              node apps/cli/dist/src/cli/index.js "$cmd" --json; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::PoB2 live engine $cmd failed after $attempt attempts"
+              exit 1
+            fi
+            echo "::warning::PoB2 $cmd attempt $attempt failed; retrying in $((attempt * 20))s"
+            sleep $((attempt * 20))
+          done
+
+      - name: Run live LuaJIT engine RPC tests (require 0 skips)
+        shell: bash
+        run: |
+          set -euo pipefail
+          eng_dir="$HOME/.cache/pob2-live-ci/engine-rt/engine"
+          luajit_bin="$HOME/.cache/pob2-live-ci/runtime/bin/luajit"
+          [ -f "$eng_dir/PoE2/Launch.lua" ] || { echo "::error::Missing $eng_dir/PoE2/Launch.lua"; exit 1; }
+          [ -f "$eng_dir/Data/bridge/bridge.lua" ] || { echo "::error::Missing $eng_dir/Data/bridge/bridge.lua"; exit 1; }
+          [ -x "$luajit_bin" ] || { echo "::error::Missing executable $luajit_bin"; exit 1; }
+          tap_log="$RUNNER_TEMP/live-engine-rpcs.tap"
+          env -u POB2_ROOT POB2_ENGINE_DIR="$eng_dir" POB2_LUAJIT="$luajit_bin" \
+            node --test --test-reporter=tap packages/lua-bridge/dist/test/live_engine_rpcs.test.js | tee "$tap_log"
+          node -e '
+            const fs = require("node:fs");
+            const tap = fs.readFileSync(process.argv[1], "utf8");
+            const pass = Number((/^# pass (\d+)$/m.exec(tap) || [])[1] ?? -1);
+            const fail = Number((/^# fail (\d+)$/m.exec(tap) || [])[1] ?? -1);
+            const skipped = Number((/^# skipped (\d+)$/m.exec(tap) || [])[1] ?? -1);
+            console.log(`Live PoB2 engine RPC summary: pass=${pass}, fail=${fail}, skipped=${skipped}`);
+            if (!(pass >= 1) || fail !== 0 || skipped !== 0) {
+              console.error(`Live engine RPC gate failed: expected pass>=1, fail=0, skipped=0; got pass=${pass}, fail=${fail}, skipped=${skipped}`);
+              process.exit(1);
+            }
+          ' "$tap_log"

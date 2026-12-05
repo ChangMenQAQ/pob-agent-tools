@@ -60,10 +60,18 @@ class MockCowLevelWorker implements SnapshotWorker {
    *   but clear_derived_cache / pump restores Tribute to exact baseline -> 0 drift, no fallback!
    * - "tribute_persistent_drift": Tribute remains drifted even after pump -> triggers clean
    *   import_code fallback with honest GT-33 restoreFallback string!
+   * - "level_and_tribute_drift": cow_restore fails to reset level (leaving Life/CombinedDPS
+   *   and Tribute drifted), while clear_derived_cache only restores Tribute and reports
+   *   matchesBaseline=true -> flush must NOT early-return and must still restore level + pump.
    */
-  driftMode: "clean" | "tribute_cleared_on_flush" | "tribute_persistent_drift" = "clean";
+  driftMode:
+    | "clean"
+    | "tribute_cleared_on_flush"
+    | "tribute_persistent_drift"
+    | "level_and_tribute_drift" = "clean";
   clearMatchesBaseline: boolean | undefined = undefined;
   readonly calls: string[] = [];
+  readonly setLevelValues: number[] = [];
   /** Makes export_code fail, as the engine does for a build it cannot serialise. */
   failExport = false;
 
@@ -107,10 +115,15 @@ class MockCowLevelWorker implements SnapshotWorker {
         throw new Error(`Unknown snapshot ${id}`);
       }
       const hadLevelChange = this.state.level !== snap.level;
-      this.state = { ...snap };
-      if (hadLevelChange && this.driftMode !== "clean") {
-        // Simulate PoB2 #34-B4 cached Tribute residue after level change.
+      if (hadLevelChange && this.driftMode === "level_and_tribute_drift") {
+        // Leave level (and derived Life/CombinedDPS) un-restored alongside leaked Tribute.
         this.state.tribute = snap.tribute + 3;
+      } else {
+        this.state = { ...snap };
+        if (hadLevelChange && this.driftMode !== "clean") {
+          // Simulate PoB2 #34-B4 cached Tribute residue after level change.
+          this.state.tribute = snap.tribute + 3;
+        }
       }
       if (params.drop === true) {
         this.snaps.delete(id);
@@ -118,7 +131,10 @@ class MockCowLevelWorker implements SnapshotWorker {
       return { ok: true };
     }
     if (method === "clear_derived_cache") {
-      if (this.driftMode === "tribute_cleared_on_flush") {
+      if (
+        this.driftMode === "tribute_cleared_on_flush" ||
+        this.driftMode === "level_and_tribute_drift"
+      ) {
         const baseline = params.baseline;
         if (
           typeof baseline === "object" &&
@@ -141,6 +157,7 @@ class MockCowLevelWorker implements SnapshotWorker {
       params.field === "level" &&
       typeof params.value === "number"
     ) {
+      this.setLevelValues.push(params.value);
       const deltaLv = params.value - this.state.level;
       this.state.level = params.value;
       this.state.life += deltaLv * 12;
@@ -237,6 +254,29 @@ describe("@pob4agents/lua-bridge CoW Snapshot Transactions (#34-B4)", () => {
     assert.equal(fastWorker.calls.includes("clear_derived_cache"), true);
     assert.equal(fastWorker.calls.includes("pump"), false);
     assert.equal(fastWorker.calls.filter((c) => c === "set_build_field").length, 1);
+
+    // When non-derived stats drift alongside Tribute (e.g. level stayed at 95), flush must NOT
+    // early-return even if clear_derived_cache reports matchesBaseline=true; it must restore level + pump.
+    const levelDriftWorker = new MockCowLevelWorker({ cowSnapshot: true, clearDerivedCache: true });
+    levelDriftWorker.driftMode = "level_and_tribute_drift";
+    levelDriftWorker.clearMatchesBaseline = true;
+    const levelDriftRes = await withCowSnapshot(
+      levelDriftWorker,
+      async (w) => {
+        await w.call("set_build_field", { field: "level", value: 95 });
+        return { op: "level", value: 95 };
+      },
+      { apply: false },
+    );
+    assert.equal(levelDriftRes.verified, true);
+    assert.equal(levelDriftRes.restoreFallback, undefined);
+    assert.equal(levelDriftWorker.state.level, 92);
+    assert.equal(levelDriftWorker.state.life, 2409);
+    assert.equal(levelDriftWorker.state.tribute, 18);
+    assert.equal(levelDriftWorker.calls.includes("clear_derived_cache"), true);
+    assert.equal(levelDriftWorker.calls.includes("pump"), true);
+    assert.equal(levelDriftWorker.calls.includes("import_code"), false);
+    assert.deepEqual(levelDriftWorker.setLevelValues, [95, 92]);
   });
 
   it("re-imports cleanly and surfaces honest GT-33 restoreFallback when Tribute drift persists", async () => {

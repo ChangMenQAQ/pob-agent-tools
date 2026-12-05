@@ -41,13 +41,13 @@
     },
     {
       "file": "lua/deep_audit_probe.lua",
-      "bytes": 21365,
-      "sha256": "4cff045c90aab1b9daab35ac44beea0ba4dd448c26adad0645aa986cb0c6566a"
+      "bytes": 21474,
+      "sha256": "4191bb28e7e4b375943d96d28ac82c6a95b2a3af687b8730bdd3025a18328f9d"
     },
     {
       "file": "lua/dehydration_and_fixup.lua",
-      "bytes": 17105,
-      "sha256": "34bf2afa58e5948f5f433ef2f3735fd7f2029371ea55711224bcba8d17a07b61"
+      "bytes": 17998,
+      "sha256": "635a1a018c129130f2d58cb933cad57d41a1997c2d2920ae1c6a338e3bfb8f93"
     },
     {
       "file": "lua/direct_calc_kernel.lua",

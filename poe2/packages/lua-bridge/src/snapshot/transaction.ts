@@ -161,15 +161,21 @@ async function flushDerivedStatsAfterCowRestore(
   worker: SnapshotWorker,
   snap: BuildSnapshot,
   derivedKeys: readonly string[],
+  differing: readonly string[] | undefined,
 ): Promise<void> {
   const caps = worker.getCaps();
+  const derivedKeySet = new Set(derivedKeys);
+  const onlyDerivedDiffered =
+    differing !== undefined &&
+    differing.length > 0 &&
+    differing.every((key) => derivedKeySet.has(key));
   if (caps.clearDerivedCache === true) {
     try {
       const clearRes = await worker.call("clear_derived_cache", {
         stats: [...derivedKeys],
         baseline: snap.capturedDerivedStats,
       });
-      if (clearRes.matchesBaseline === true && derivedKeys.length > 0) {
+      if (clearRes.matchesBaseline === true && onlyDerivedDiffered) {
         return;
       }
     } catch {
@@ -337,7 +343,12 @@ export class BuildTransaction {
 
     // #34-B4 mitigation: explicitly isolate/clear derived stats (e.g. Tribute) and
     // force level + pump recalculation before declaring drift and falling back to re-import.
-    await flushDerivedStatsAfterCowRestore(this.worker, this.base, this.derivedStatKeys);
+    await flushDerivedStatsAfterCowRestore(
+      this.worker,
+      this.base,
+      this.derivedStatKeys,
+      check.differing,
+    );
     check = await verifyBuildRestored(this.worker, beforeDigest);
     if (check.verified || !this.base.fallbackCode) {
       return check;

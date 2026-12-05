@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,7 +15,6 @@ import {
 } from "@pob4agents/core";
 import {
   BridgeClient,
-  buildEngineLaunchSpec,
   isValidEngineDir,
   loadTreeNodeCatalog,
   locatePoe2Assets,
@@ -25,6 +23,7 @@ import {
   withCowSnapshot,
 } from "@pob4agents/lua-bridge";
 import { digestFromStats, verifyBuildRestored } from "../src/snapshot/index.js";
+import { runLuajitHarness, verifyIsolatedLuaEdgeCases } from "./live_engine_lua_harness.js";
 
 // Ranger start (50459) plus 4 connected normal passive nodes so points.used === 4 (> 0).
 const LIVE_POE2_RANGER_XML = `<?xml version="1.0" encoding="UTF-8"?>
@@ -54,6 +53,55 @@ Adds 20 to 40 Physical Damage
   </Items>
   <Config activeConfigSet="1">
     <ConfigSet id="1" title="Default"/>
+  </Config>
+</PathOfBuilding2>`;
+
+// Real PoE2 Spirit-reserving build: Herald of Thunder (30) + Clarity I (+10) and Wind Dancer (30),
+// with +120 Spirit via Solar Amulet + custom mods so breakdown.SpiritReserved.reservations is non-empty.
+const LIVE_POE2_SPIRIT_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<PathOfBuilding2>
+  <Build level="90" targetVersion="0_1" className="Ranger" ascendClassName="Deadeye" mainSocketGroup="1"/>
+  <Tree activeSpec="1">
+    <Spec treeVersion="0_5" classId="2" ascendClassId="1" nodes="50459,13828,1140,56651,38143"/>
+  </Tree>
+  <Skills activeSkillSet="1">
+    <SkillSet id="1">
+      <Skill enabled="true" slot="Weapon 1" mainActiveSkill="1">
+        <Gem nameSpec="Lightning Arrow" level="20" quality="20" enabled="true"/>
+      </Skill>
+      <Skill enabled="true" mainActiveSkill="1">
+        <Gem nameSpec="Herald of Thunder" level="20" quality="0" enabled="true"/>
+        <Gem nameSpec="Clarity I" level="1" quality="0" enabled="true"/>
+      </Skill>
+      <Skill enabled="true" mainActiveSkill="1">
+        <Gem nameSpec="Wind Dancer" level="20" quality="0" enabled="true"/>
+      </Skill>
+    </SkillSet>
+  </Skills>
+  <Items activeItemSet="1">
+    <Item id="1">Rarity: RARE
+Tempest Bow
+Gemini Bow
+Quality: 20
+Implicits: 0
+Adds 20 to 40 Physical Damage
+</Item>
+    <Item id="2">Rarity: RARE
+Spirit Charm
+Solar Amulet
+Implicits: 1
++15 to Spirit
++45 to Spirit
+</Item>
+    <ItemSet id="1">
+      <Slot name="Weapon 1" itemId="1"/>
+      <Slot name="Amulet" itemId="2"/>
+    </ItemSet>
+  </Items>
+  <Config activeConfigSet="1">
+    <ConfigSet id="1" title="Default">
+      <Input name="customMods" string="+100 to Spirit"/>
+    </ConfigSet>
   </Config>
 </PathOfBuilding2>`;
 
@@ -92,437 +140,121 @@ function asSnapshotWorker(client: BridgeClient): SnapshotWorker {
   };
 }
 
-function runLuajitHarness(
-  engineDir: string,
-  runtimeDir: string,
-  slotTag: string,
-  bodyLua: string,
-  extraEnv: Readonly<Record<string, string>> = {},
-): Record<string, unknown> {
-  const harnessDir = fs.mkdtempSync(path.join(os.tmpdir(), `pob2-lua-harness-${slotTag}-`));
-  try {
-    const assets = locatePoe2Assets();
-    const luaDir = assets.luaDir.replaceAll("\\", "/");
-    const runnerScript = `
-local game_dir = (arg and arg[1] or "."):gsub("\\\\", "/")
-_G.__POB_LUA_DIR = ${JSON.stringify(luaDir)}
-package.path = game_dir .. "/lua/?.lua;" .. game_dir .. "/?.lua;" .. ${JSON.stringify(`${luaDir}/?.lua;`)} .. (package.path or "")
-local dkjson = require("dkjson")
-${bodyLua}
-`;
-    fs.writeFileSync(path.join(harnessDir, "headless_runner.lua"), runnerScript, "utf8");
-    const spec = buildEngineLaunchSpec({
-      engineDir,
-      runtimeDir,
-      luaDir: harnessDir,
-      slotName: slotTag,
-      env: { ...process.env, ...extraEnv },
-    });
-    const out = execFileSync(spec.exe, [...spec.args], {
-      cwd: spec.cwd,
-      env: spec.env,
-      encoding: "utf8",
-      timeout: 20_000,
-    }).trim();
-    const parsed: unknown = JSON.parse(out);
-    assert.equal(isRecord(parsed), true, `expected JSON object from harness ${slotTag}`);
-    return isRecord(parsed) ? parsed : {};
-  } finally {
-    fs.rmSync(harnessDir, { recursive: true, force: true });
+async function verifyLiveSpiritReservationBreakdown(client: BridgeClient): Promise<void> {
+  await client.call(
+    "import_code",
+    { code: xmlToShareCode(LIVE_POE2_SPIRIT_XML), mode: "replace" },
+    30_000,
+  );
+  const statsRes = await client.call("get_stats", {}, 20_000);
+  const stats = isRecord(statsRes.stats) ? statsRes.stats : {};
+  const statSpirit = readOptionalNumber(stats, "Spirit") ?? 0;
+  const statReserved = readOptionalNumber(stats, "SpiritReserved") ?? 0;
+  const statUnreserved = readOptionalNumber(stats, "SpiritUnreserved") ?? 0;
+  assert.ok(statSpirit >= 100, `expected >= 100 Spirit on spirit test build, got ${statSpirit}`);
+  assert.ok(
+    statReserved > 0,
+    `expected positive SpiritReserved from real Herald of Thunder + Wind Dancer, got ${statReserved}`,
+  );
+  assert.equal(statUnreserved, statSpirit - statReserved);
+
+  const spiritRes = await client.call("get_spirit_breakdown", {}, 20_000);
+  assert.equal(readOptionalNumber(spiritRes, "spiritTotal"), statSpirit);
+  assert.equal(readOptionalNumber(spiritRes, "spiritReserved"), statReserved);
+  assert.equal(readOptionalNumber(spiritRes, "spiritDemanded"), statReserved);
+  assert.equal(readOptionalNumber(spiritRes, "spiritUnreserved"), statUnreserved);
+  assert.equal(readOptionalBoolean(spiritRes, "ws2Populated"), false);
+
+  // Verify real PoB2 `player.breakdown.SpiritReserved.reservations` rows exist, are non-empty,
+  // carry valid numeric base/total fields, and sum to total reserved Spirit.
+  const rawBreakdown = ownValue(spiritRes, "breakdownReservations");
+  assert.equal(
+    isUnknownArray(rawBreakdown),
+    true,
+    "expected breakdownReservations array from real PoB2 breakdown.SpiritReserved.reservations",
+  );
+  const rows = isUnknownArray(rawBreakdown) ? rawBreakdown : [];
+  assert.ok(
+    rows.length >= 2,
+    `expected >= 2 reservation rows in breakdown.SpiritReserved.reservations, got ${rows.length}`,
+  );
+  let breakdownTotalSum = 0;
+  const breakdownNames = new Set<string>();
+  for (const row of rows) {
+    assert.equal(isRecord(row), true, "each breakdownReservations row must be an object");
+    if (!isRecord(row)) continue;
+    const skillName = readOptionalString(row, "skillName") ?? "";
+    const base = readOptionalNumber(row, "base");
+    const total = readOptionalNumber(row, "total");
+    assert.ok(skillName.length > 0, "breakdown reservation row must include non-empty skillName");
+    assert.ok(base !== undefined && base > 0, `expected positive base for ${skillName}`);
+    assert.ok(total !== undefined && total > 0, `expected positive total for ${skillName}`);
+    breakdownNames.add(skillName);
+    breakdownTotalSum += total;
   }
-}
-
-function verifyIsolatedLuaEdgeCases(engineDir: string, runtimeDir: string): void {
-  const assets = locatePoe2Assets();
-  const luaDir = assets.luaDir.replaceAll("\\", "/");
-
-  // 1. red_text_probe.lua omits canUseBonded when mod_db == nil, emits bool when present.
-  const redTextBody = `
-local mode = os.getenv("POB2_TEST_MODDB_MODE") or "nil"
-package.loaded.pob_host = {
-  now_ms = function() return 0 end,
-  get_build = function()
-    local mod_db = nil
-    if mode == "true" then
-      mod_db = { Flag = function() return true end, Override = function() return nil end, Sum = function() return 0 end }
-    elseif mode == "false" then
-      mod_db = { Flag = function() return false end, Override = function() return nil end, Sum = function() return 0 end }
-    end
-    return {
-      calcsTab = { mainEnv = { player = { output = {}, modDB = mod_db } } },
-      itemsTab = { items = {}, slots = {}, activeItemSet = {} },
-      spec = { allocNodes = {} },
-      configTab = {},
-      skillsTab = { socketGroupList = {} },
-    }
-  end,
-}
-local probe_mod = dofile(${JSON.stringify(`${luaDir}/red_text_probe.lua`)})
-io.stdout:write(dkjson.encode(probe_mod.rpc_handlers.red_text_probe({})), "\\n")
-io.stdout:flush()
-`;
-  const whenNil = runLuajitHarness(engineDir, runtimeDir, "rt-nil", redTextBody, {
-    POB2_TEST_MODDB_MODE: "nil",
-  });
-  const whenTrue = runLuajitHarness(engineDir, runtimeDir, "rt-true", redTextBody, {
-    POB2_TEST_MODDB_MODE: "true",
-  });
-  const whenFalse = runLuajitHarness(engineDir, runtimeDir, "rt-false", redTextBody, {
-    POB2_TEST_MODDB_MODE: "false",
-  });
-  assert.equal(Object.hasOwn(whenNil, "canUseBonded"), false);
-  assert.equal(ownValue(whenTrue, "canUseBonded"), true);
-  assert.equal(ownValue(whenFalse, "canUseBonded"), false);
-
-  // 2. fast_calc_cow.lua clears mainEnv/calcsEnv outputs (slots 3 & 4) even when calcsOutput (slot 2) is nil.
-  const nilHoleBody = `
-local main_env_out = { Tribute = 99, Life = 1200 }
-local calcs_env_out = { Tribute = 88, Life = 1200 }
-local main_out = { Tribute = 77, Life = 1200 }
-local fake_build = {
-  calcsTab = {
-    mainOutput = main_out,
-    calcsOutput = nil,
-    mainEnv = { player = { output = main_env_out }, weaponSetEnvs = { stale = true } },
-    calcsEnv = { player = { output = calcs_env_out }, weaponSetEnvs = { stale = true } },
-  },
-  spec = {},
-  configTab = {},
-}
-package.loaded.pob_host = {
-  json_obj = function(t) return t or {} end,
-  frame = function() end,
-  get_build = function() return fake_build end,
-}
-local cow_mod = dofile(${JSON.stringify(`${luaDir}/fast_calc_cow.lua`)})
-local res_no_base = cow_mod.rpc_handlers.clear_derived_cache({ stats = { "Tribute" }, rebuild = false })
-main_out.Tribute = 15
-local res_stale = cow_mod.rpc_handlers.clear_derived_cache({ stats = { "Tribute" }, baseline = {}, rebuild = false })
-main_out.Tribute = 15
-local res_mismatch = cow_mod.rpc_handlers.clear_derived_cache({
-  stats = { "Tribute" },
-  baseline = { Tribute = 0 },
-  rebuild = false,
-})
--- Re-seed Tribute and clear once more without modifying main_out afterward so mainOutCleared reflects wipe.
-main_out.Tribute = 77
-cow_mod.rpc_handlers.clear_derived_cache({ stats = { "Tribute" }, rebuild = false })
-io.stdout:write(dkjson.encode({
-  mainOutCleared = main_out.Tribute == nil,
-  mainEnvOutCleared = main_env_out.Tribute == nil,
-  calcsEnvOutCleared = calcs_env_out.Tribute == nil,
-  lifePreserved = main_env_out.Life == 1200 and calcs_env_out.Life == 1200,
-  noBaseHasMatches = res_no_base.matchesBaseline ~= nil,
-  staleMatched = res_stale.matchesBaseline,
-  mismatchMatched = res_mismatch.matchesBaseline,
-}), "\\n")
-io.stdout:flush()
-`;
-  const nilHole = runLuajitHarness(engineDir, runtimeDir, "cow-nil-hole", nilHoleBody);
-  assert.equal(ownValue(nilHole, "mainOutCleared"), true);
-  assert.equal(ownValue(nilHole, "mainEnvOutCleared"), true);
-  assert.equal(ownValue(nilHole, "calcsEnvOutCleared"), true);
-  assert.equal(ownValue(nilHole, "lifePreserved"), true);
-  assert.equal(ownValue(nilHole, "noBaseHasMatches"), false);
-  assert.equal(ownValue(nilHole, "staleMatched"), true);
-  assert.equal(ownValue(nilHole, "mismatchMatched"), false);
-
-  // 3. direct_calc_kernel.lua restores spec.nodes[*].finalModList, wipes GlobalCache, and records mainOutputShield faults.
-  const rollbackBody = `
-local orig_final = { tag = "original_final" }
-local base_mod = { tag = "base_mod" }
-local node_a = { modList = base_mod, finalModList = orig_final }
-local node_b = { modList = base_mod, finalModList = nil }
-local wipe_count = 0
-_G.wipeGlobalCache = function() wipe_count = wipe_count + 1 end
-local mode = os.getenv("POB2_TEST_DC_MODE") or "throw"
-local fake_build = {
-  calcsTab = {
-    calcs = {
-      buildOutput = function()
-        if mode == "nil_out" then return { player = { output = nil } } end
-        error("simulated #2529 crash", 0)
-      end,
-    },
-  },
-  spec = { nodes = { [1] = node_a, [2] = node_b } },
-}
-package.loaded.pob_host = {
-  now_ms = function() return 1 end,
-  json_obj = function(t) return t or {} end,
-  frame = function() end,
-  get_build = function() return fake_build end,
-}
-local shields = dofile(${JSON.stringify(`${luaDir}/poe2_shields.lua`)})
-package.loaded.poe2_shields = shields
-local dc_mod = dofile(${JSON.stringify(`${luaDir}/direct_calc_kernel.lua`)})
-local ok, err = pcall(dc_mod.rpc_handlers.direct_calc, {})
-local diag = shields.get_diagnostics()
-io.stdout:write(dkjson.encode({
-  failed = not ok,
-  errMsg = tostring(err),
-  restoredNodeA = node_a.finalModList == orig_final,
-  restoredNodeB = node_b.finalModList == nil,
-  wipeCount = wipe_count,
-  shieldTriggered = diag.mainOutputShield.triggered,
-  shieldCount = diag.mainOutputShield.triggerCount,
-  mainOutputIsTable = type(fake_build.calcsTab.mainOutput) == "table",
-}), "\\n")
-io.stdout:flush()
-`;
-  const dcRollback = runLuajitHarness(engineDir, runtimeDir, "dc-rollback", rollbackBody, {
-    POB2_TEST_DC_MODE: "throw",
-  });
-  assert.equal(ownValue(dcRollback, "failed"), true);
-  assert.match(String(ownValue(dcRollback, "errMsg") ?? ""), /simulated #2529 crash/);
-  assert.equal(ownValue(dcRollback, "restoredNodeA"), true);
-  assert.equal(ownValue(dcRollback, "restoredNodeB"), true);
-  assert.equal(ownValue(dcRollback, "wipeCount"), 2);
-  assert.equal(ownValue(dcRollback, "shieldTriggered"), true);
-  assert.equal(ownValue(dcRollback, "mainOutputIsTable"), true);
-
-  const dcNilOut = runLuajitHarness(engineDir, runtimeDir, "dc-nil-out", rollbackBody, {
-    POB2_TEST_DC_MODE: "nil_out",
-  });
-  assert.equal(ownValue(dcNilOut, "failed"), false);
-  assert.equal(ownValue(dcNilOut, "shieldTriggered"), true);
-  assert.equal(ownValue(dcNilOut, "mainOutputIsTable"), true);
-
-  verifyDeepAuditAndTopologyEdgeCases(engineDir, runtimeDir, luaDir);
-  verifySpiritBreakdownAndWs2EdgeCases(engineDir, runtimeDir, luaDir);
-}
-
-function verifyDeepAuditAndTopologyEdgeCases(
-  engineDir: string,
-  runtimeDir: string,
-  luaDir: string,
-): void {
-  // 4. deep_audit_probe.lua omits canUseBonded when mod_db == nil, emits bool when present.
-  const deepAuditBondedBody = `
-local mode = os.getenv("POB2_TEST_MODDB_MODE") or "nil"
-package.loaded["Modules.Calcs"] = { buildOutput = function() return { player = { output = {} } } end }
-package.loaded.pob_host = {
-  now_ms = function() return 0 end,
-  json_obj = function(t) return t or {} end,
-  get_build = function()
-    local mod_db = nil
-    if mode == "true" then
-      mod_db = { Flag = function() return true end, Override = function() return nil end, Sum = function() return 0 end }
-    elseif mode == "false" then
-      mod_db = { Flag = function() return false end, Override = function() return nil end, Sum = function() return 0 end }
-    end
-    return {
-      calcsTab = { mainEnv = { player = { output = {}, modDB = mod_db } }, BuildOutput = function() end },
-      itemsTab = { items = {}, slots = {}, activeItemSet = nil },
-      spec = { allocNodes = {}, curAscendClassName = "Shaman", treeVersion = "0_5" },
-      configTab = {},
-      skillsTab = { socketGroupList = {} },
-    }
-  end,
-}
-local da_mod = dofile(${JSON.stringify(`${luaDir}/deep_audit_probe.lua`)})
-local res = da_mod.rpc_handlers.deep_audit_probe({})
-io.stdout:write(dkjson.encode(res.bondedRunes), "\\n")
-io.stdout:flush()
-`;
-  const daNil = runLuajitHarness(engineDir, runtimeDir, "da-nil", deepAuditBondedBody, {
-    POB2_TEST_MODDB_MODE: "nil",
-  });
-  const daFalse = runLuajitHarness(engineDir, runtimeDir, "da-false", deepAuditBondedBody, {
-    POB2_TEST_MODDB_MODE: "false",
-  });
-  const daTrue = runLuajitHarness(engineDir, runtimeDir, "da-true", deepAuditBondedBody, {
-    POB2_TEST_MODDB_MODE: "true",
-  });
-  assert.equal(Object.hasOwn(daNil, "canUseBonded"), false);
-  assert.equal(ownValue(daFalse, "canUseBonded"), false);
-  assert.equal(ownValue(daTrue, "canUseBonded"), true);
-
-  // 5. tree_topology_kernel.lua restores global jewel radii on cross-version LoadTree (success & error).
-  const topoReadonlyBody = `
-local radii_log = {}
-local load_calls = 0
-_G.data = { setJewelRadiiGlobally = function(v) radii_log[#radii_log + 1] = v end }
-local fake_tree_05 = { nodes = { [1] = { dn = "N1", type = "Normal", x = 0, y = 0 } }, groups = {} }
-local fake_tree_04 = { nodes = { [2] = { dn = "N2", type = "Normal", x = 1, y = 1 } }, groups = {} }
-_G.launch = {
-  main = {
-    tree = {},
-    LoadTree = function(self, ver)
-      load_calls = load_calls + 1
-      data.setJewelRadiiGlobally(ver)
-      if ver == "0_4" then self.tree[ver] = fake_tree_04; return fake_tree_04 end
-      if ver == "boom" then error("load exploded", 0) end
-      return nil
-    end,
-  },
-}
-package.loaded.pob_host = {
-  get_build = function() return { spec = { treeVersion = "0_5", tree = fake_tree_05 } } end,
-}
-local ttk = dofile(${JSON.stringify(`${luaDir}/tree_topology_kernel.lua`)})
-local r1 = ttk.rpc_handlers.get_tree_topology({ version = "0_4" })
-local r2 = ttk.rpc_handlers.get_tree_topology({ version = "0_4" })
-local ok_err = pcall(ttk.rpc_handlers.get_tree_topology, { version = "boom" })
-io.stdout:write(dkjson.encode({
-  ver1 = r1.treeVersion,
-  ver2 = r2.treeVersion,
-  loadCalls = load_calls,
-  boomFailed = not ok_err,
-  radiiLog = radii_log,
-}), "\\n")
-io.stdout:flush()
-`;
-  const topoRo = runLuajitHarness(engineDir, runtimeDir, "topo-ro", topoReadonlyBody);
-  assert.equal(ownValue(topoRo, "ver1"), "0_4");
-  assert.equal(ownValue(topoRo, "ver2"), "0_4");
-  assert.equal(ownValue(topoRo, "loadCalls"), 2);
-  assert.equal(ownValue(topoRo, "boomFailed"), true);
-  assert.deepEqual(ownValue(topoRo, "radiiLog"), ["0_4", "0_5", "boom", "0_5"]);
-
-  // 6. tree_topology_kernel.lua surfaces setJewelRadiiGlobally restore errors (both success & error paths).
-  const topoRestoreErrBody = `
-local fake_tree_05 = { nodes = { [1] = { dn = "N1", type = "Normal", x = 0, y = 0 } }, groups = {} }
-local fake_tree_04 = { nodes = { [2] = { dn = "N2", type = "Normal", x = 1, y = 1 } }, groups = {} }
-_G.data = {
-  setJewelRadiiGlobally = function(v)
-    if v == "0_5" then error("radii restore boom", 0) end
-  end,
-}
-_G.launch = {
-  main = {
-    tree = {},
-    LoadTree = function(_self, ver)
-      data.setJewelRadiiGlobally(ver)
-      if ver == "0_4" then return fake_tree_04 end
-      if ver == "boom" then error("load exploded", 0) end
-      return nil
-    end,
-  },
-}
-package.loaded.pob_host = {
-  get_build = function() return { spec = { treeVersion = "0_5", tree = fake_tree_05 } } end,
-}
-local ttk = dofile(${JSON.stringify(`${luaDir}/tree_topology_kernel.lua`)})
-local ok_load, err_load = pcall(ttk.rpc_handlers.get_tree_topology, { version = "0_4" })
-local ok_both, err_both = pcall(ttk.rpc_handlers.get_tree_topology, { version = "boom" })
-io.stdout:write(dkjson.encode({
-  loadOk = ok_load,
-  loadErr = tostring(err_load),
-  bothOk = ok_both,
-  bothErr = tostring(err_both),
-}), "\\n")
-io.stdout:flush()
-`;
-  const topoRestoreErr = runLuajitHarness(engineDir, runtimeDir, "topo-re-err", topoRestoreErrBody);
-  assert.equal(ownValue(topoRestoreErr, "loadOk"), false);
-  assert.match(
-    String(ownValue(topoRestoreErr, "loadErr") ?? ""),
-    /failed to restore jewel radii for 0_5.*radii restore boom/,
+  assert.equal(
+    breakdownNames.has("Herald of Thunder"),
+    true,
+    `expected Herald of Thunder in breakdown.SpiritReserved.reservations, got ${[...breakdownNames].join(", ")}`,
   );
-  assert.equal(ownValue(topoRestoreErr, "bothOk"), false);
-  assert.match(
-    String(ownValue(topoRestoreErr, "bothErr") ?? ""),
-    /load exploded.*failed to restore jewel radii for 0_5.*radii restore boom/,
+  assert.equal(
+    breakdownNames.has("Wind Dancer"),
+    true,
+    `expected Wind Dancer in breakdown.SpiritReserved.reservations, got ${[...breakdownNames].join(", ")}`,
   );
-}
+  assert.equal(
+    breakdownTotalSum,
+    statReserved,
+    `sum of breakdown.SpiritReserved.reservations (${breakdownTotalSum}) must equal SpiritReserved (${statReserved})`,
+  );
 
-function verifySpiritBreakdownAndWs2EdgeCases(
-  engineDir: string,
-  runtimeDir: string,
-  luaDir: string,
-): void {
-  // dehydration_and_fixup.lua: separate percent Spirit from supports & tighten ws2Populated.
-  const spiritLuaBody = `
-local ws_mode = os.getenv("POB2_TEST_WS_MODE") or "empty"
-local sg1 = { enabled = true, label = "Companion: Quadrilla", slot = "" }
-local sg2 = { enabled = true, label = "Companion: Scaled", slot = "" }
-local sg3 = { enabled = true, label = "WS2 Skill", slot = "", set1 = false, set2 = true }
-local sg_list = { sg1, sg2 }
-if ws_mode == "ws2_skill" then sg_list[#sg_list + 1] = sg3 end
-local slots = {}
-if ws_mode == "swap_item" then slots["Weapon 1 Swap"] = { selItemId = 9 } end
-local u2_nodes = (ws_mode == "tree_only") and 6 or 0
-local fake_build = {
-  itemsTab = { slots = slots, activeItemSet = {} },
-  spec = { CountAllocNodes = function() return 0, 0, 0, 0, 0, u2_nodes end },
-  skillsTab = { socketGroupList = sg_list },
-  calcsTab = {
-    calcsEnv = {
-      player = {
-        output = { Spirit = 200, SpiritReserved = 165, SpiritUnreserved = 35 },
-        breakdown = { SpiritReserved = { reservations = {} } },
-        activeSkillList = {
-          {
-            socketGroup = sg1,
-            activeEffect = { grantedEffect = { name = "Companion: Quadrilla", id = "Companion" }, level = 20, srcInstance = {} },
-            skillData = { SpiritReservedBase = 85, SpiritReservedPercent = 30 },
-            effectList = {
-              { grantedEffect = { support = true, name = "Precision I", id = "SupPrec", levels = { [1] = { spiritReservationFlat = 10 } } }, level = 1 },
-              { grantedEffect = { support = true, name = "Herbalism I", id = "SupHerb", levels = { [1] = { spiritReservationFlat = 15 } } }, level = 1 },
-            },
-          },
-          {
-            socketGroup = sg2,
-            activeEffect = { grantedEffect = { name = "Companion: Scaled", id = "CompanionScaled" }, level = 20, srcInstance = {} },
-            skillData = { SpiritReservedBase = 80, SpiritReservedPercent = 30 },
-            effectList = {
-              { grantedEffect = { support = true, name = "Precision I", id = "SupPrec", levels = { [1] = { spiritReservationFlat = 10 } } }, level = 1 },
-              { grantedEffect = { support = true, name = "Herbalism I", id = "SupHerb", levels = { [1] = { spiritReservationFlat = 15 } } }, level = 1 },
-            },
-          },
-        },
-      },
-    },
-  },
-}
-package.loaded["Modules.Calcs"] = { buildOutput = function() return nil end }
-package.loaded.pob_host = {
-  now_ms = function() return 0 end,
-  json_obj = function(t) return t or {} end,
-  get_build = function() return fake_build end,
-}
-local mod = dofile(${JSON.stringify(`${luaDir}/dehydration_and_fixup.lua`)})
-io.stdout:write(dkjson.encode(mod.rpc_handlers.get_spirit_breakdown({})), "\\n")
-io.stdout:flush()
-`;
-  const emptyWs = runLuajitHarness(engineDir, runtimeDir, "sp-empty", spiritLuaBody, {
-    POB2_TEST_WS_MODE: "empty",
-  });
-  assert.equal(ownValue(emptyWs, "ws2Populated"), false);
-  assert.equal(ownValue(emptyWs, "ws2TreeConfigured"), false);
-  const entries = ownValue(emptyWs, "entries");
-  assert.ok(isUnknownArray(entries) && entries.length === 2);
-  const e0 = entries[0];
-  const e1 = entries[1];
-  assert.ok(isRecord(e0) && isRecord(e1));
-  assert.equal(e0.reservedFlat, 60);
-  assert.equal(e0.totalGroupReservedFlat, 85);
-  assert.ok(isUnknownArray(e0.supports) && e0.supports.length === 2);
-  assert.equal(isRecord(e0.supports[0]) ? e0.supports[0].reservedFlat : -1, 10);
-  assert.equal(isRecord(e0.supports[1]) ? e0.supports[1].reservedFlat : -1, 15);
-  assert.equal(e1.reservedFlat, 60);
-  assert.equal(e1.totalGroupReservedFlat, 80);
-  assert.ok(isUnknownArray(e1.supports) && e1.supports.length === 2);
-  assert.equal(isRecord(e1.supports[0]) ? e1.supports[0].reservedFlat : -1, 8);
-  assert.equal(isRecord(e1.supports[1]) ? e1.supports[1].reservedFlat : -1, 12);
+  // Verify structured entries & Clarity I support attribution align with total reserved Spirit.
+  const rawEntries = ownValue(spiritRes, "entries");
+  assert.equal(isUnknownArray(rawEntries), true);
+  const entries = isUnknownArray(rawEntries) ? rawEntries : [];
+  assert.ok(entries.length >= 2);
+  let entriesTotalSum = 0;
+  let foundClaritySupport = false;
+  for (const entry of entries) {
+    assert.equal(isRecord(entry), true);
+    if (!isRecord(entry)) continue;
+    const groupFlat = readOptionalNumber(entry, "totalGroupReservedFlat") ?? 0;
+    assert.ok(groupFlat > 0);
+    entriesTotalSum += groupFlat;
+    const sups = ownValue(entry, "supports");
+    if (isUnknownArray(sups)) {
+      for (const sup of sups) {
+        if (
+          isRecord(sup) &&
+          readOptionalString(sup, "name") === "Clarity I" &&
+          (readOptionalNumber(sup, "reservedFlat") ?? 0) > 0
+        ) {
+          foundClaritySupport = true;
+        }
+      }
+    }
+  }
+  assert.equal(entriesTotalSum, statReserved);
+  assert.equal(foundClaritySupport, true, "expected Clarity I support spirit reservation entry");
 
-  const treeOnlyWs = runLuajitHarness(engineDir, runtimeDir, "sp-tree", spiritLuaBody, {
-    POB2_TEST_WS_MODE: "tree_only",
-  });
-  assert.equal(ownValue(treeOnlyWs, "ws2Populated"), false);
-  assert.equal(ownValue(treeOnlyWs, "ws2TreeConfigured"), true);
-
-  const swapItemWs = runLuajitHarness(engineDir, runtimeDir, "sp-swap", spiritLuaBody, {
-    POB2_TEST_WS_MODE: "swap_item",
-  });
-  assert.equal(ownValue(swapItemWs, "ws2Populated"), true);
-  assert.equal(ownValue(swapItemWs, "ws2TreeConfigured"), false);
-
-  const ws2SkillWs = runLuajitHarness(engineDir, runtimeDir, "sp-skill", spiritLuaBody, {
-    POB2_TEST_WS_MODE: "ws2_skill",
-  });
-  assert.equal(ownValue(ws2SkillWs, "ws2Populated"), true);
+  // Also check deep_audit_probe reports real spirit reservations and WS2 unpopulated accurately.
+  const auditRes = await client.call("deep_audit_probe", {}, 20_000);
+  const auditSpirit = ownValue(auditRes, "spirit");
+  assert.equal(isRecord(auditSpirit), true);
+  if (isRecord(auditSpirit)) {
+    assert.equal(readOptionalNumber(auditSpirit, "total"), statSpirit);
+    assert.equal(readOptionalNumber(auditSpirit, "demanded"), statReserved);
+    const auditResList = ownValue(auditSpirit, "reservations");
+    assert.equal(isUnknownArray(auditResList) && auditResList.length >= 2, true);
+  }
+  const swapAudit = ownValue(auditRes, "weaponSetSwapAudit");
+  assert.equal(isRecord(swapAudit), true);
+  if (isRecord(swapAudit)) {
+    assert.equal(readOptionalBoolean(swapAudit, "ws1Populated"), true);
+    assert.equal(readOptionalBoolean(swapAudit, "ws2Populated"), false);
+    const ws2 = ownValue(swapAudit, "ws2");
+    assert.equal(isRecord(ws2) ? readOptionalBoolean(ws2, "populated") : undefined, false);
+  }
 }
 
 async function verifyCowDerivedIsolation(
@@ -738,6 +470,8 @@ describe("@pob4agents/lua-bridge Live LuaJIT Engine RPCs", () => {
 
       const liveProbe = await client.call("red_text_probe", {}, 20_000);
       assert.equal(ownValue(liveProbe, "canUseBonded"), false);
+
+      await verifyLiveSpiritReservationBreakdown(client);
 
       verifyIsolatedLuaEdgeCases(liveEngineDir, runtimeDir);
     } finally {
