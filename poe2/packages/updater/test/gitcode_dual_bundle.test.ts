@@ -651,6 +651,68 @@ describe("@pob4agents/updater GitCode dual-archive bootstrap and update (zero Gi
     );
   });
 
+  async function verifyGitCodeCheckOnlyIsReadOnly(params: {
+    readonly common: {
+      readonly source: "gitcode";
+      readonly gitcodeChannelUrl: string;
+      readonly gitcodeDownloadBase: string;
+      readonly fetcher: HttpFetcher;
+      readonly publicKeys: readonly string[];
+      readonly platform: "win32";
+      readonly env: Readonly<NodeJS.ProcessEnv>;
+      readonly maxAttempts: number;
+      readonly sleep: () => Promise<void>;
+    };
+    readonly rt: string;
+    readonly rtNoState: string;
+    readonly engineDir: string;
+    readonly setFailChannel: (fail: boolean) => void;
+  }): Promise<void> {
+    const { common, rt, rtNoState, engineDir, setFailChannel } = params;
+    const stateFile = path.join(rt, "update_state.json");
+    const legacyRawBefore = fs.readFileSync(stateFile);
+    const legacyCheckSnap = await checkAndApplyUpdates({
+      ...common,
+      runtimeDir: rt,
+      engineDir,
+      checkOnly: true,
+    });
+    assert.equal(legacyCheckSnap.state, STATE_UP_TO_DATE);
+    assert.equal(legacyCheckSnap.updateAvailable, false);
+    assert.equal(legacyCheckSnap.engineBundleSha256, undefined);
+    assert.equal(legacyCheckSnap.zhPackBundleSha256, undefined);
+    assert.deepEqual(
+      fs.readFileSync(stateFile),
+      legacyRawBefore,
+      "checkOnly must keep update_state.json byte-identical and never backfill remote SHA-256",
+    );
+
+    const noStateFile = path.join(rtNoState, "update_state.json");
+    const noStateCheck = await checkAndApplyUpdates({
+      ...common,
+      runtimeDir: rtNoState,
+      engineDir,
+      checkOnly: true,
+    });
+    assert.equal(noStateCheck.state, STATE_UP_TO_DATE);
+    assert.equal(noStateCheck.updateAvailable, true);
+    assert.equal(fs.existsSync(noStateFile), false, "checkOnly must not create update_state.json");
+    setFailChannel(true);
+    const noStateErrCheck = await checkAndApplyUpdates({
+      ...common,
+      runtimeDir: rtNoState,
+      engineDir,
+      checkOnly: true,
+    });
+    setFailChannel(false);
+    assert.equal(noStateErrCheck.state, STATE_DEGRADED_NETWORK);
+    assert.equal(
+      fs.existsSync(noStateFile),
+      false,
+      "checkOnly network error must not create update_state.json",
+    );
+  }
+
   it("detects same-tag bundle SHA-256 re-uploads, backfills legacy snapshots, and preserves metadata on rollback/degraded network", async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-gitcode-sametag-"));
     const kp = makeEd25519Keypair();
@@ -741,12 +803,24 @@ describe("@pob4agents/updater GitCode dual-archive bootstrap and update (zero Gi
       assert.equal(snap1.manifestSignatureVerified, true);
       assert.equal(snap1.pobToolsSignatureVerified, true);
 
-      // 3. Legacy snapshot without recorded bundle SHA-256 smoothly stays up_to_date (0 bundle downloads) and backfills hashes.
+      // 3. Legacy snapshot without recorded bundle SHA-256: checkOnly MUST stay strictly read-only
+      // (zero writes and zero remote SHA backfill to update_state.json), while normal update backfills hashes.
       const legacyState = loadUpdateState(rt, {});
       delete legacyState.engineBundleSha256;
       delete legacyState.zhPackBundleSha256;
       saveUpdateState(legacyState, rt, {});
+      const stateFile = path.join(rt, "update_state.json");
       bundleDownloadCount = 0;
+      await verifyGitCodeCheckOnlyIsReadOnly({
+        common,
+        rt,
+        rtNoState: path.join(tmpRoot, "rt-no-state"),
+        engineDir: snap1.engineDir,
+        setFailChannel: (fail) => {
+          failChannel = fail;
+        },
+      });
+
       const backfillSnap = await checkAndApplyUpdates({
         ...common,
         runtimeDir: rt,
@@ -762,8 +836,9 @@ describe("@pob4agents/updater GitCode dual-archive bootstrap and update (zero Gi
       assert.equal(backfillSnap.engineBundleSha256, sha256Hex(activeFixture.engineZip));
       assert.equal(backfillSnap.zhPackBundleSha256, sha256Hex(activeFixture.zhZip));
 
-      // 4. Same-tag re-upload changes bundle SHA-256 under poe2-v0.2.0 -> checkOnly detects without clobbering, apply updates!
+      // 4. Same-tag re-upload changes bundle SHA-256 under poe2-v0.2.0 -> checkOnly detects without writing state, apply updates!
       activeFixture = reuploadFixture;
+      const stateRawBeforeChangedCheck = fs.readFileSync(stateFile);
       const checkChanged = await checkAndApplyUpdates({
         ...common,
         runtimeDir: rt,
@@ -777,6 +852,11 @@ describe("@pob4agents/updater GitCode dual-archive bootstrap and update (zero Gi
         checkChanged.engineBundleSha256,
         backfillSnap.engineBundleSha256,
         "checkOnly must not overwrite installed bundle SHA-256",
+      );
+      assert.deepEqual(
+        fs.readFileSync(stateFile),
+        stateRawBeforeChangedCheck,
+        "checkOnly must leave update_state.json byte-identical when updateAvailable=true",
       );
 
       const appliedSameTag = await checkAndApplyUpdates({

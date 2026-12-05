@@ -13,6 +13,10 @@ import {
   hasIncompleteLocalSlimFiles,
   parsePobManifest,
 } from "../src/engine/manifest.js";
+import {
+  downloadManifestEntriesToStaging,
+  prepareResumableStagingDir,
+} from "../src/engine/staging_download.js";
 import { saveUpdateState } from "../src/engine/state.js";
 import {
   checkAndApplyUpdates,
@@ -147,21 +151,7 @@ describe("@pob4agents/updater slim TreeData manifest & incremental healing", () 
       fs.writeFileSync(path.join(poe2Dir, "TreeData", "0_5", "tree.lua"), files[6].content, "utf8");
       fs.writeFileSync(path.join(engDir, "Data", "bridge", "bridge.lua"), "-- bridge\n", "utf8");
 
-      saveUpdateState(
-        {
-          game: "poe2",
-          state: STATE_UP_TO_DATE,
-          localPobVersion: "0.23.1",
-          remotePobVersion: "0.23.1",
-          checkedAt: Date.now() / 1000,
-          engineDir: engDir,
-          networkError: null,
-          userHint: null,
-          pobManifestEtag: '"etag-0231"',
-        },
-        rtDir,
-        {},
-      );
+      seedEtagState(rtDir, engDir, '"etag-0231"');
 
       const contentByUrl = new Map<string, string>();
       for (const f of files) {
@@ -274,21 +264,7 @@ describe("@pob4agents/updater slim TreeData manifest & incremental healing", () 
           fs.writeFileSync(path.join(poe2Dir, "manifest.xml"), "<BrokenXml", "utf8");
         }
 
-        saveUpdateState(
-          {
-            game: "poe2",
-            state: STATE_UP_TO_DATE,
-            localPobVersion: "0.23.1",
-            remotePobVersion: "0.23.1",
-            checkedAt: Date.now() / 1000,
-            engineDir: engDir,
-            networkError: null,
-            userHint: null,
-            pobManifestEtag: '"etag-stale"',
-          },
-          rtDir,
-          {},
-        );
+        seedEtagState(rtDir, engDir, '"etag-stale"');
 
         const seenInm: Array<string | undefined> = [];
         const fetcher: HttpFetcher = async (url, init) => {
@@ -369,21 +345,7 @@ describe("@pob4agents/updater slim TreeData manifest & incremental healing", () 
           );
         }
 
-        saveUpdateState(
-          {
-            game: "poe2",
-            state: STATE_UP_TO_DATE,
-            localPobVersion: "0.23.1",
-            remotePobVersion: "0.23.1",
-            checkedAt: Date.now() / 1000,
-            engineDir: engDir,
-            networkError: null,
-            userHint: null,
-            pobManifestEtag: '"etag-0231"',
-          },
-          rtDir,
-          {},
-        );
+        seedEtagState(rtDir, engDir, '"etag-0231"');
 
         const seenInm: Array<string | undefined> = [];
         const downloadedPayloadUrls: string[] = [];
@@ -470,21 +432,7 @@ describe("@pob4agents/updater slim TreeData manifest & incremental healing", () 
         fs.writeFileSync(path.join(poe2Dir, "TreeData", "0_1", "tree.lua"), corruptBody, "utf8");
         fs.writeFileSync(path.join(engDir, "Data", "bridge", "bridge.lua"), "-- bridge\n", "utf8");
 
-        saveUpdateState(
-          {
-            game: "poe2",
-            state: STATE_UP_TO_DATE,
-            localPobVersion: "0.23.1",
-            remotePobVersion: "0.23.1",
-            checkedAt: Date.now() / 1000,
-            engineDir: engDir,
-            networkError: null,
-            userHint: null,
-            pobManifestEtag: '"etag-0231"',
-          },
-          rtDir,
-          {},
-        );
+        seedEtagState(rtDir, engDir, '"etag-0231"');
 
         const seenInm: Array<string | undefined> = [];
         const downloadedUrls: string[] = [];
@@ -689,12 +637,41 @@ process.stdout.write(JSON.stringify(parsed.files.map((f) => f.localRel).sort()))
       assert.equal(steady.state, STATE_UP_TO_DATE);
       assert.equal(seenInm[1], '"etag-flat"');
       assert.equal(fs.existsSync(path.join(engDir, "PoE2")), false);
+
+      // Flat-layout staging aligns disk path directly with staged key (no stray PoE2/ subdir).
+      const flatStaging = path.join(tmp, "flat-staging");
+      fs.mkdirSync(path.join(flatStaging, "_extract"), { recursive: true });
+      prepareResumableStagingDir(flatStaging, "");
+      assert.equal(fs.existsSync(path.join(flatStaging, "_extract")), false);
+      const parsedFlat = parsePobManifest(manifestXml, { includeWin32Runtime: true, slim: true });
+      const treeEntry = parsedFlat.files["TreeData/0_1/tree.lua"];
+      assert.ok(treeEntry);
+      const stagedFlat = await downloadManifestEntriesToStaging(
+        parsedFlat,
+        [treeEntry],
+        flatStaging,
+        {
+          gameSubdir: "",
+          platform: "win32",
+          env: {},
+          fetcher: async (url) => ({
+            status: 200,
+            url,
+            headers: {},
+            body: Buffer.from(files[4].content, "utf8"),
+          }),
+        },
+      );
+      const expectedFlatPath = path.join(flatStaging, "TreeData", "0_1", "tree.lua");
+      assert.equal(stagedFlat.get("TreeData/0_1/tree.lua"), expectedFlatPath);
+      assert.equal(fs.existsSync(expectedFlatPath), true);
+      assert.equal(fs.existsSync(path.join(flatStaging, "PoE2")), false);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  it("keeps ETag reuse when non-TreeData files differ in SHA-1 but remain non-empty, while rejecting empty files and tampered TreeData", async () => {
+  it("keeps ETag reuse for modified or 0-byte non-TreeData files, while rejecting missing files and empty/tampered TreeData", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-slim-sha-scope-"));
     try {
       const rtDir = path.join(tmp, "runtime");
@@ -719,12 +696,8 @@ process.stdout.write(JSON.stringify(parsed.files.map((f) => f.localRel).sort()))
       }
       fs.writeFileSync(path.join(engDir, "Data", "bridge", "bridge.lua"), "-- bridge\n", "utf8");
 
-      // Non-TreeData file modified locally (non-empty) must NOT force ETag bypass.
-      fs.writeFileSync(
-        path.join(poe2Dir, "UpdateCheck.lua"),
-        "-- locally patched UpdateCheck.lua\n",
-        "utf8",
-      );
+      // Non-TreeData file modified locally or legitimately 0-byte must NOT force ETag bypass.
+      fs.writeFileSync(path.join(poe2Dir, "UpdateCheck.lua"), "", "utf8");
       assert.equal(hasIncompleteLocalSlimFiles(poe2Dir, { includeWin32Runtime: true }), false);
 
       seedEtagState(rtDir, engDir, '"etag-keep"');
@@ -741,12 +714,14 @@ process.stdout.write(JSON.stringify(parsed.files.map((f) => f.localRel).sort()))
       assert.equal(steady.state, STATE_UP_TO_DATE);
       assert.equal(seenInm[0], '"etag-keep"');
 
-      // Empty (0-byte) non-TreeData file IS incomplete.
-      fs.writeFileSync(path.join(poe2Dir, "UpdateCheck.lua"), "", "utf8");
+      // Missing non-TreeData file IS incomplete.
+      fs.rmSync(path.join(poe2Dir, "UpdateCheck.lua"));
       assert.equal(hasIncompleteLocalSlimFiles(poe2Dir, { includeWin32Runtime: true }), true);
 
-      // Restoring non-empty UpdateCheck.lua but tampering TreeData/0_1/tree.lua IS incomplete.
-      fs.writeFileSync(path.join(poe2Dir, "UpdateCheck.lua"), "-- ok\n", "utf8");
+      // Empty (0-byte) or tampered TreeData/0_1/tree.lua IS incomplete.
+      fs.writeFileSync(path.join(poe2Dir, "UpdateCheck.lua"), "", "utf8");
+      fs.writeFileSync(path.join(poe2Dir, "TreeData", "0_1", "tree.lua"), "", "utf8");
+      assert.equal(hasIncompleteLocalSlimFiles(poe2Dir, { includeWin32Runtime: true }), true);
       fs.writeFileSync(path.join(poe2Dir, "TreeData", "0_1", "tree.lua"), "-- tampered\n", "utf8");
       assert.equal(hasIncompleteLocalSlimFiles(poe2Dir, { includeWin32Runtime: true }), true);
     } finally {

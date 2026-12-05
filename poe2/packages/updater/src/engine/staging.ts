@@ -338,6 +338,7 @@ export function makeSnapshotRecord(
   rtDir: string,
   env: Readonly<NodeJS.ProcessEnv>,
   fields: Partial<UpdateStateSnapshot> = {},
+  options: { readonly persist?: boolean | undefined } = {},
 ): UpdateStateSnapshot {
   // A network error may name a host built from a pasted --mirror (#TG-TS1).
   const cleanErr = fields.networkError ? boundLongTokens(redactSecrets(fields.networkError)) : null;
@@ -393,6 +394,8 @@ export function makeSnapshotRecord(
       : {}),
     ...(fields.probe !== undefined ? { probe: fields.probe } : {}),
   };
-  saveUpdateState(snapshot, rtDir, env);
+  if (options.persist !== false) {
+    saveUpdateState(snapshot, rtDir, env);
+  }
   return snapshot;
 }

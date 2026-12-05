@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import http from "node:http";
 import type { Socket } from "node:net";
+import os from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
 import {
   createHttpFetcher,
@@ -11,6 +14,8 @@ import {
   latestReleaseTag,
   UpdateAppError,
 } from "@pob4agents/updater";
+import { parsePobManifest } from "../src/engine/manifest.js";
+import { downloadManifestEntriesToStaging } from "../src/engine/staging_download.js";
 import { isProgrammingError, toNetworkUpdateError } from "../src/errors.js";
 import { AdaptiveConcurrencyLimiter, fetchWithRetry } from "../src/net/download_throttle.js";
 
@@ -145,6 +150,91 @@ describe("@pob4agents/updater streaming limits, abort decoupling, limiter relay,
         clearTimeout(t);
       }
       await server.close();
+    }
+  });
+
+  it("enforces streaming and post-fetch maxFileBytes limits on default GitHub manifest staging downloads", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-staging-maxbytes-"));
+    let requests = 0;
+    const server = await startLocalServer((req, res) => {
+      requests += 1;
+      if (req.url === "/master/src/TreeData/0_5/tree.lua") {
+        res.writeHead(200, { "Content-Type": "text/plain" });
+        for (let i = 0; i < 6; i += 1) {
+          res.write(Buffer.alloc(2048, 0x41));
+        }
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const manifestXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      "<PoBVersion>",
+      '  <Version number="0.23.1" branch="master" platform="win32" />',
+      `  <Source part="tree" url="${server.url}/{branch}/src/" />`,
+      `  <File name="TreeData/0_5/tree.lua" part="tree" sha1="${"a".repeat(40)}" />`,
+      "</PoBVersion>",
+    ].join("\n");
+    const manifest = parsePobManifest(manifestXml, { slim: true, includeWin32Runtime: false });
+    const entries = Object.values(manifest.files);
+    const stagingDir = path.join(tmp, ".staging");
+
+    try {
+      const realFetcher = createHttpFetcher({ env: {} });
+      await assert.rejects(
+        () =>
+          downloadManifestEntriesToStaging(manifest, entries, stagingDir, {
+            fetcher: realFetcher,
+            maxFileBytes: 4096,
+            maxAttempts: 3,
+            sleep: async () => {},
+            env: {},
+          }),
+        (err: unknown) =>
+          err instanceof UpdateAppError &&
+          err.code === "POE2-UPDATE-ERROR" &&
+          err.details?.reason === "max_bytes_exceeded" &&
+          err.details?.maxBytes === 4096,
+      );
+      assert.equal(requests, 1, "staging max_bytes_exceeded must not retry");
+      assert.equal(
+        fs.existsSync(path.join(stagingDir, "PoE2", "TreeData", "0_5", "tree.lua")),
+        false,
+        "oversized file must not be written to staging",
+      );
+
+      // Post-fetch guard also blocks custom fetchers that ignore init.maxBytes.
+      const seenMaxBytes: Array<number | undefined> = [];
+      const ignoringFetcher: HttpFetcher = async (url, init) => {
+        seenMaxBytes.push(init?.maxBytes);
+        return { status: 200, url, headers: {}, body: Buffer.alloc(5000, 0x42) };
+      };
+      await assert.rejects(
+        () =>
+          downloadManifestEntriesToStaging(manifest, entries, stagingDir, {
+            fetcher: ignoringFetcher,
+            maxFileBytes: 4096,
+            maxAttempts: 3,
+            sleep: async () => {},
+            env: {},
+          }),
+        (err: unknown) =>
+          err instanceof UpdateAppError &&
+          err.details?.reason === "max_bytes_exceeded" &&
+          err.details?.maxBytes === 4096 &&
+          err.details?.bytes === 5000,
+      );
+      assert.deepEqual(seenMaxBytes, [4096]);
+      assert.equal(
+        fs.existsSync(path.join(stagingDir, "PoE2", "TreeData", "0_5", "tree.lua")),
+        false,
+      );
+    } finally {
+      await server.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 

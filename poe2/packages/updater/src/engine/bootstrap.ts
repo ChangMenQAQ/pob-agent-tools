@@ -2,7 +2,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { AppError, readOptionalString } from "@pob4agents/core";
+import { AppError, ENGINE_SUBDIR, readOptionalString } from "@pob4agents/core";
 import { isValidEngineDir, resolveGameDir } from "@pob4agents/lua-bridge";
 import {
   BOOTSTRAP_PRECHECK_TIMEOUT_MS,
@@ -245,7 +245,7 @@ export async function bootstrapEngine(
 }
 
 function resolveGameSubdir(activeDir: string, poe2Dir: string): string {
-  return path.resolve(poe2Dir) === path.resolve(activeDir) ? "" : "PoE2";
+  return path.resolve(poe2Dir) === path.resolve(activeDir) ? "" : ENGINE_SUBDIR;
 }
 
 async function applyIncrementalManifestUpdate(params: {
@@ -265,37 +265,21 @@ async function applyIncrementalManifestUpdate(params: {
   readonly skipRawMirror: boolean;
   readonly options: IncrementalUpdateOptions;
 }): Promise<UpdateStateSnapshot> {
-  const {
-    activeDir,
-    poe2Dir,
-    rtDir,
-    env,
-    plat,
-    localPobVersion,
-    remoteManifest,
-    remoteVer,
-    newEtag,
-    manifestSigVerified,
-    diff,
-    fetcher,
-    effMirror,
-    skipRawMirror,
-    options,
-  } = params;
-  const gameSubdir = resolveGameSubdir(activeDir, poe2Dir);
+  const { activeDir, rtDir, env, options, diff, remoteManifest, remoteVer } = params;
+  const gameSubdir = resolveGameSubdir(activeDir, params.poe2Dir);
   const stagingDir = path.join(activeDir, STAGING_DIRNAME);
-  prepareResumableStagingDir(stagingDir);
+  prepareResumableStagingDir(stagingDir, gameSubdir);
   const staged = await downloadManifestEntriesToStaging(
     remoteManifest,
     diff.toDownload,
     stagingDir,
     {
-      fetcher,
-      mirror: effMirror,
-      skipRawMirror,
+      fetcher: params.fetcher,
+      mirror: params.effMirror,
+      skipRawMirror: params.skipRawMirror,
       gameSubdir,
       env,
-      platform: plat,
+      platform: params.plat,
       concurrency: options.concurrency,
       idleTimeoutMs: options.idleTimeoutMs,
       maxAttempts: options.maxAttempts,
@@ -304,11 +288,11 @@ async function applyIncrementalManifestUpdate(params: {
       sleep: options.sleep,
     },
   );
-  const manifestOut = path.join(stagingDir, "PoE2", "manifest.xml");
-  fs.mkdirSync(path.dirname(manifestOut), { recursive: true });
-  fs.writeFileSync(manifestOut, remoteManifest.rawXml, "utf8");
   const manifestRel =
     gameSubdir.length > 0 ? path.posix.join(gameSubdir, "manifest.xml") : "manifest.xml";
+  const manifestOut = path.join(stagingDir, ...manifestRel.split("/"));
+  fs.mkdirSync(path.dirname(manifestOut), { recursive: true });
+  fs.writeFileSync(manifestOut, remoteManifest.rawXml, "utf8");
   staged.set(manifestRel, manifestOut);
 
   const applyRes = await applyStagedFilesWithGate(activeDir, staged, {
@@ -317,7 +301,7 @@ async function applyIncrementalManifestUpdate(params: {
   });
   if (!applyRes.ok) {
     return makeSnapshotRecord(STATE_DEGRADED_ROLLBACK, activeDir, rtDir, env, {
-      localPobVersion,
+      localPobVersion: params.localPobVersion,
       remotePobVersion: remoteVer,
       networkError: applyRes.error ?? "gate_result failed",
       rolledBack: applyRes.rolledBack,
@@ -326,11 +310,11 @@ async function applyIncrementalManifestUpdate(params: {
   return makeSnapshotRecord(STATE_UPDATED, activeDir, rtDir, env, {
     localPobVersion: remoteVer,
     remotePobVersion: remoteVer,
-    pobManifestEtag: newEtag,
+    pobManifestEtag: params.newEtag,
     updatedFilesCount: staged.size,
     deletedFilesCount: diff.toDelete.length,
-    signatureVerified: manifestSigVerified,
-    manifestSignatureVerified: manifestSigVerified,
+    signatureVerified: params.manifestSigVerified,
+    manifestSignatureVerified: params.manifestSigVerified,
     ...(applyRes.probe !== null ? { probe: applyRes.probe } : {}),
   });
 }
@@ -448,10 +432,17 @@ async function checkAndApplyGithubUpdates(params: {
       throw err;
     }
     const detail = err instanceof Error ? err.message : String(err);
-    return makeSnapshotRecord(STATE_DEGRADED_NETWORK, activeDir, rtDir, env, {
-      localPobVersion: localVers.localPobVersion,
-      networkError: detail,
-    });
+    return makeSnapshotRecord(
+      STATE_DEGRADED_NETWORK,
+      activeDir,
+      rtDir,
+      env,
+      {
+        localPobVersion: localVers.localPobVersion,
+        networkError: detail,
+      },
+      { persist: options.checkOnly !== true },
+    );
   }
 
   const diff =
@@ -470,14 +461,21 @@ async function checkAndApplyGithubUpdates(params: {
     (remoteManifest !== null && (remoteVer !== localVers.localPobVersion || localSlimIncomplete));
 
   if (!needsUpdate || options.checkOnly) {
-    return makeSnapshotRecord(STATE_UP_TO_DATE, activeDir, rtDir, env, {
-      localPobVersion: localVers.localPobVersion,
-      remotePobVersion: remoteVer,
-      pobManifestEtag: options.checkOnly ? prevEtag : newEtag,
-      updateAvailable: needsUpdate,
-      pobFilesChanged: diff.toDownload.length,
-      pobFilesDeleted: diff.toDelete.length,
-    });
+    return makeSnapshotRecord(
+      STATE_UP_TO_DATE,
+      activeDir,
+      rtDir,
+      env,
+      {
+        localPobVersion: localVers.localPobVersion,
+        remotePobVersion: remoteVer,
+        pobManifestEtag: options.checkOnly ? prevEtag : newEtag,
+        updateAvailable: needsUpdate,
+        pobFilesChanged: diff.toDownload.length,
+        pobFilesDeleted: diff.toDelete.length,
+      },
+      { persist: options.checkOnly !== true },
+    );
   }
 
   try {
@@ -542,10 +540,17 @@ export async function checkAndApplyUpdates(
     }
     if (options.checkOnly) {
       const effSource = resolveReleaseSource(options.source, env);
-      return makeSnapshotRecord(STATE_BOOTSTRAP_MISSING, activeDir, rtDir, env, {
-        source: effSource,
-        updateAvailable: true,
-      });
+      return makeSnapshotRecord(
+        STATE_BOOTSTRAP_MISSING,
+        activeDir,
+        rtDir,
+        env,
+        {
+          source: effSource,
+          updateAvailable: true,
+        },
+        { persist: false },
+      );
     }
     return bootstrapEngine({
       targetDir: activeDir,

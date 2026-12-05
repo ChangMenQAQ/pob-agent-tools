@@ -288,6 +288,7 @@ export async function checkAndApplyGitCodeUpdates(
     isSignatureVerificationError(err) ||
     (err instanceof AppError && err.code === "POE2-INVALID-ARGS");
 
+  const persist = options.checkOnly !== true;
   let tag: string;
   try {
     tag = await resolveGitCodeReleaseTag(options);
@@ -296,11 +297,18 @@ export async function checkAndApplyGitCodeUpdates(
       throw err;
     }
     const detail = err instanceof Error ? err.message : String(err);
-    return makeSnapshotRecord(STATE_DEGRADED_NETWORK, options.engDir, options.rtDir, options.env, {
-      ...preserved,
-      source: "gitcode",
-      networkError: detail,
-    });
+    return makeSnapshotRecord(
+      STATE_DEGRADED_NETWORK,
+      options.engDir,
+      options.rtDir,
+      options.env,
+      {
+        ...preserved,
+        source: "gitcode",
+        networkError: detail,
+      },
+      { persist },
+    );
   }
 
   let verifiedSums: VerifiedGitCodeSums | undefined;
@@ -332,27 +340,38 @@ export async function checkAndApplyGitCodeUpdates(
           source: "gitcode",
           networkError: detail,
         },
+        { persist },
       );
     }
   }
 
   const needsUpdate = options.force === true || prevTag !== tag || sameTagBundleChanged;
   if (!needsUpdate || options.checkOnly === true) {
-    const backfillEngineSha = !needsUpdate ? (prevEngineSha ?? remoteEngineSha) : prevEngineSha;
-    const backfillZhSha = !needsUpdate ? (prevZhSha ?? remoteZhSha) : prevZhSha;
-    return makeSnapshotRecord(STATE_UP_TO_DATE, options.engDir, options.rtDir, options.env, {
-      ...preserved,
-      remotePobVersion: needsUpdate
-        ? tag
-        : (readOptionalString(options.prevState, "remotePobVersion") ??
-          options.localVers.localPobVersion),
-      source: "gitcode",
-      releaseTag: options.checkOnly ? prevTag : tag,
-      remoteReleaseTag: tag,
-      ...(backfillEngineSha !== null ? { engineBundleSha256: backfillEngineSha } : {}),
-      ...(backfillZhSha !== null ? { zhPackBundleSha256: backfillZhSha } : {}),
-      updateAvailable: needsUpdate,
-    });
+    // Never backfill remote SHA-256 hashes during read-only --check: doing so on a legacy
+    // snapshot without hashes would mask a subsequent same-tag re-upload.
+    const shouldBackfill = !needsUpdate && options.checkOnly !== true;
+    const backfillEngineSha = shouldBackfill ? (prevEngineSha ?? remoteEngineSha) : prevEngineSha;
+    const backfillZhSha = shouldBackfill ? (prevZhSha ?? remoteZhSha) : prevZhSha;
+    return makeSnapshotRecord(
+      STATE_UP_TO_DATE,
+      options.engDir,
+      options.rtDir,
+      options.env,
+      {
+        ...preserved,
+        remotePobVersion: needsUpdate
+          ? tag
+          : (readOptionalString(options.prevState, "remotePobVersion") ??
+            options.localVers.localPobVersion),
+        source: "gitcode",
+        releaseTag: options.checkOnly ? prevTag : tag,
+        remoteReleaseTag: tag,
+        ...(backfillEngineSha !== null ? { engineBundleSha256: backfillEngineSha } : {}),
+        ...(backfillZhSha !== null ? { zhPackBundleSha256: backfillZhSha } : {}),
+        updateAvailable: needsUpdate,
+      },
+      { persist },
+    );
   }
 
   try {
