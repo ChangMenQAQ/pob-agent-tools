@@ -92,25 +92,23 @@ function matchNegativeMaxResEntries(
   norm: string,
 ): ReadonlyArray<{ readonly value: number; readonly elem: string }> {
   const out: Array<{ readonly value: number; readonly elem: string }> = [];
-  const low = norm.toLowerCase();
   for (const m of norm.matchAll(MAX_RES_SUFFIX_RE)) {
     let idx = m.index;
     if (idx <= 0 || norm.charCodeAt(idx - 1) !== 32) {
       continue;
     }
-    if (low.slice(0, idx).endsWith("all ")) {
+    if (idx >= 4 && norm.slice(idx - 4, idx).toLowerCase() === "all ") {
       idx -= 4;
     }
-    const prefixLow = low.slice(0, idx);
     let rawV: number | null = null;
-    if (prefixLow.endsWith("% to ")) {
+    if (idx >= 5 && norm.slice(idx - 5, idx).toLowerCase() === "% to ") {
       const parsed = readPrecedingDigits(norm, idx - 5);
       if (parsed !== null && hasStartOrColonDashBefore(norm, parsed.start)) {
         rawV = parsed.value;
       }
-    } else if (prefixLow.endsWith("% reduced ")) {
+    } else if (idx >= 10 && norm.slice(idx - 10, idx).toLowerCase() === "% reduced ") {
       rawV = readPrecedingDigits(norm, idx - 10)?.value ?? null;
-    } else if (prefixLow.endsWith("% less ")) {
+    } else if (idx >= 7 && norm.slice(idx - 7, idx).toLowerCase() === "% less ") {
       rawV = readPrecedingDigits(norm, idx - 7)?.value ?? null;
     }
     if (rawV !== null && rawV > 0) {

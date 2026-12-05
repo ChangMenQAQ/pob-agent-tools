@@ -41,7 +41,7 @@ describe("@pob4agents/analyzer linear audit and XML attribute parsing", () => {
     assert.equal(bp.gemsInspected, 1);
   });
 
-  it("parses skill point quest bonuses linearly on normal and adversarial stat text", () => {
+  it("parses skill point quest bonuses linearly on multiline and adversarial stat text", () => {
     const audit = auditCampaignQuestRewards(
       { vars: {} },
       {
@@ -55,6 +55,30 @@ describe("@pob4agents/analyzer linear audit and XML attribute parsing", () => {
             isPermanent: true,
           },
           {
+            key: "questMultilineSkillPoints",
+            act: "Act 1",
+            area: "Ogham",
+            stat: "+2\nto Skill Points",
+            useConfig: true,
+            isPermanent: true,
+          },
+          {
+            key: "questMultilinePassiveSkillPoints",
+            act: "Act 2",
+            area: "Keth",
+            stat: "+1\nto Passive\nSkill Points",
+            useConfig: true,
+            isPermanent: true,
+          },
+          {
+            key: "questSeparateLineNonMatch",
+            act: "Act 2",
+            area: "Spire",
+            stat: "+3\nto Fire Resistance\nSkill Points",
+            useConfig: true,
+            isPermanent: true,
+          },
+          {
             key: "questAdversarialSpaces",
             act: "Act 2",
             area: "Desert",
@@ -62,11 +86,19 @@ describe("@pob4agents/analyzer linear audit and XML attribute parsing", () => {
             useConfig: true,
             isPermanent: true,
           },
+          {
+            key: "questAdversarialPlusRuns",
+            act: "Act 3",
+            area: "Marsh",
+            stat: "+0 ".repeat(15_000),
+            useConfig: true,
+            isPermanent: true,
+          },
         ],
       },
     );
-    assert.equal(audit.missingSkillPointsTotal, 2);
-    assert.equal(audit.checkedCount, 2);
+    assert.equal(audit.missingSkillPointsTotal, 5);
+    assert.equal(audit.checkedCount, 6);
   });
 
   it("parses XML attributes linearly on normal headers and long unclosed identifier runs", () => {

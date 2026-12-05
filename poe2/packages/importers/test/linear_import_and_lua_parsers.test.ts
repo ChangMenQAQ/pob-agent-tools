@@ -38,14 +38,29 @@ describe("@pob4agents/importers linear parsing and XML comment sanitization", ()
     const normal = '<Tree activeSpec="1"><!-- <Spec nodes="1"/> --><Spec nodes="42,99"/></Tree>';
     assert.ok(findActiveSpecAttrs(normal)?.includes('nodes="42,99"'));
 
-    // Malicious nested comment boundary that leaves a new `<!-- ... -->` after one pass.
+    // Malicious nested comment boundaries that re-form `<!-- ... -->` across inner comments.
     const nested =
       '<Tree activeSpec="1"><!<!--x-->--<Spec nodes="999"/>--><Spec nodes="7"/></Tree>';
     const active = findActiveSpecAttrs(nested);
     assert.ok(active?.includes('nodes="7"'));
     assert.equal(active?.includes("999"), false);
 
-    const unclosed = "<!--".repeat(10_000);
+    const nestedWithInnerComment =
+      '<Tree activeSpec="1"><!<!--x-->--<!--y--><Spec nodes="999"/>--><Spec nodes="1"/></Tree>';
+    assert.equal(findActiveSpecAttrs(nestedWithInnerComment), ' nodes="1"/');
+
+    const nestedEmptyComment =
+      '<Tree activeSpec="1"><!<!---->--><!--x--><Spec nodes="999"/>--><Spec nodes="1"/></Tree>';
+    assert.equal(findActiveSpecAttrs(nestedEmptyComment), ' nodes="1"/');
+
+    const literalInnerOpen =
+      '<Tree activeSpec="1"><!-- outer <!-- inner --><Spec nodes="1"/></Tree>';
+    assert.equal(findActiveSpecAttrs(literalInnerOpen), ' nodes="1"/');
+
+    const deepSpliced50k = `<Tree activeSpec="1">${"<!".repeat(12_500)}<!--x-->${"--".repeat(12_500)}--><Spec nodes="7"/></Tree>`;
+    assert.equal(findActiveSpecAttrs(deepSpliced50k), ' nodes="7"/');
+
+    const unclosed = "<!--".repeat(12_500);
     assert.equal(findActiveSpecAttrs(unclosed), undefined);
   });
 

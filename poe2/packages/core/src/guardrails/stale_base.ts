@@ -10,13 +10,12 @@ import { extractScannableItemParts } from "./matcher.js";
 const LINE_BREAK_RE = /[\r\n\u2028\u2029]/;
 
 function splitStaleBasePrefix(trimmed: string): readonly [StaleBasePrefix, string] | null {
-  const low = trimmed.toLowerCase();
   let prefix: StaleBasePrefix;
   let prefixLen: number;
-  if (low.startsWith("expert")) {
+  if (trimmed.length > 6 && trimmed.slice(0, 6).toLowerCase() === "expert") {
     prefix = "Expert";
     prefixLen = 6;
-  } else if (low.startsWith("advanced")) {
+  } else if (trimmed.length > 8 && trimmed.slice(0, 8).toLowerCase() === "advanced") {
     prefix = "Advanced";
     prefixLen = 8;
   } else {

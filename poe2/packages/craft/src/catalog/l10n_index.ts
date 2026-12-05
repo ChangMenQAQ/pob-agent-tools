@@ -47,8 +47,7 @@ function parseWaystoneTier(folded: string): number | null {
   const prefix = folded.slice(0, openIdx).trim().toLowerCase();
   const inner = folded.slice(openIdx + 1, -1).trim();
   if (prefix === "waystone" && folded.charAt(openIdx) === "(" && lastChar === ")") {
-    const innerLow = inner.toLowerCase();
-    if (!innerLow.startsWith("tier")) {
+    if (inner.length < 4 || inner.slice(0, 4).toLowerCase() !== "tier") {
       return null;
     }
     const digits = inner.slice(4).trim();

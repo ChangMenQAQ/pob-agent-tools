@@ -13,6 +13,15 @@ describe("@pob4agents/pob2-cli XML notes extraction", () => {
     assert.equal(res.text, "Line One\nLine Two");
   });
 
+  it("preserves exact UTF-16 slice indices when Unicode characters expand under toLowerCase", () => {
+    const beforeNotes =
+      '<PathOfBuilding2><Build title="\u0130stanbul"/><Notes>Hello World</Notes></PathOfBuilding2>';
+    assert.equal(extractNotesFromXmlFallback(beforeNotes).text, "Hello World");
+
+    const insideNotes = "<PathOfBuilding2><Notes>\u0130\u0130\u0130abc</Notes></PathOfBuilding2>";
+    assert.equal(extractNotesFromXmlFallback(insideNotes).text, "\u0130\u0130\u0130abc");
+  });
+
   it("returns empty linearly on adversarial unclosed <notes> inputs", () => {
     const adversarial = `<notes>${"<notes>a".repeat(10_000)}`;
     const res = extractNotesFromXmlFallback(adversarial);

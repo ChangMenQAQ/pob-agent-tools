@@ -76,16 +76,74 @@ function exactLineRegex(text: string): RegExp {
   return new RegExp(`^\\s*${escapeRegExp(text.trim())}\\s*$`, "i");
 }
 
+const LINE_BREAK_CHAR_RE = /[\r\n\u2028\u2029]/;
+
+function findLineEnd(text: string, start: number): number {
+  let i = start;
+  while (i < text.length && !LINE_BREAK_CHAR_RE.test(text.charAt(i))) {
+    i += 1;
+  }
+  return i;
+}
+
 function extractSkillPointBonus(statText: string): number | null {
-  for (const line of statText.split(/\r?\n/)) {
-    const plusMatch = /\+(\d+)(?=\s)/.exec(line);
-    if (plusMatch?.[1] === undefined) {
+  const skillRe = /skill\s+point/gi;
+  const passiveSkillRe = /passive\s+skill\s+point/gi;
+  let nextSkillIdx: number | null = null;
+  let nextPassiveIdx: number | null = null;
+
+  const advanceToAtLeast = (re: RegExp, cached: number | null, minPos: number): number | null => {
+    if (cached !== null && cached >= minPos) {
+      return cached;
+    }
+    if (re.lastIndex < minPos) {
+      re.lastIndex = minPos;
+    }
+    const m = re.exec(statText);
+    return m !== null ? m.index : null;
+  };
+
+  let pos = 0;
+  const len = statText.length;
+  while (pos < len) {
+    const plus = statText.indexOf("+", pos);
+    if (plus === -1) {
+      break;
+    }
+    let digitEnd = plus + 1;
+    while (digitEnd < len) {
+      const code = statText.charCodeAt(digitEnd);
+      if (code >= 48 && code <= 57) {
+        digitEnd += 1;
+      } else {
+        break;
+      }
+    }
+    if (digitEnd === plus + 1) {
+      pos = plus + 1;
       continue;
     }
-    const tail = line.slice(plusMatch.index + plusMatch[0].length + 1);
-    if (/skill\s+point/i.test(tail)) {
-      return Number.parseInt(plusMatch[1], 10);
+    let afterWs = digitEnd;
+    while (afterWs < len && /\s/.test(statText.charAt(afterWs))) {
+      afterWs += 1;
     }
+    if (afterWs === digitEnd || afterWs >= len) {
+      pos = digitEnd;
+      continue;
+    }
+    const lineEnd = findLineEnd(statText, afterWs);
+    nextSkillIdx = advanceToAtLeast(skillRe, nextSkillIdx, afterWs);
+    nextPassiveIdx = advanceToAtLeast(passiveSkillRe, nextPassiveIdx, afterWs);
+    if (
+      (nextSkillIdx !== null && nextSkillIdx < lineEnd) ||
+      (nextPassiveIdx !== null && nextPassiveIdx < lineEnd)
+    ) {
+      return Number.parseInt(statText.slice(plus + 1, digitEnd), 10);
+    }
+    if (nextSkillIdx === null && nextPassiveIdx === null) {
+      return null;
+    }
+    pos = lineEnd;
   }
   return null;
 }

@@ -386,43 +386,63 @@ const ACTIVE_SPEC_ATTR_RE = /\bactiveSpec\s*=\s*["']\s*(\d+)\s*["']/i;
 const NODES_ATTR_RE = /\bnodes\s*=\s*["']([^"']*)["']/i;
 const FIRST_SPEC_NODES_RE = /<Spec\b[^>]*\bnodes\s*=\s*["']([^"']*)["']/i;
 
-/** Strip `<!-- ... -->` XML comments in linear time, including comments re-formed across splices. */
+/**
+ * Strip `<!-- ... -->` XML comments in linear time, including comments re-formed
+ * across splice boundaries (e.g. `<!<!--x-->--<!--y--><Spec/>-->`).
+ */
 function stripXmlComments(xmlText: string): string {
   if (!xmlText.includes("<!--")) {
     return xmlText;
   }
-  let out = "";
-  let cursor = 0;
-  while (cursor < xmlText.length) {
-    const open = xmlText.indexOf("<!--", cursor);
-    if (open === -1) {
-      out += xmlText.slice(cursor);
-      break;
-    }
-    const close = xmlText.indexOf("-->", open + 4);
-    if (close === -1) {
-      out += xmlText.slice(cursor);
-      break;
-    }
-    out += xmlText.slice(cursor, open);
-    cursor = close + 3;
-    while (out.length > 0 && cursor < xmlText.length) {
-      const tailLen = Math.min(3, out.length);
-      const bridge = out.slice(out.length - tailLen) + xmlText.slice(cursor, cursor + 3);
-      const bIdx = bridge.indexOf("<!--");
-      if (bIdx === -1 || bIdx >= tailLen) {
-        break;
+  const out: number[] = [];
+  const openStack: Array<{ readonly pos: number; readonly fromSplice: boolean }> = [];
+  const len = xmlText.length;
+
+  for (let i = 0; i < len; i += 1) {
+    const ch = xmlText.charCodeAt(i);
+    out.push(ch);
+    const outLen = out.length;
+
+    if (
+      ch === 45 &&
+      outLen >= 4 &&
+      out[outLen - 4] === 60 &&
+      out[outLen - 3] === 33 &&
+      out[outLen - 2] === 45
+    ) {
+      const top = openStack[openStack.length - 1];
+      const isLiteral =
+        i >= 3 &&
+        xmlText.charCodeAt(i - 3) === 60 &&
+        xmlText.charCodeAt(i - 2) === 33 &&
+        xmlText.charCodeAt(i - 1) === 45;
+      if (top === undefined || top.fromSplice) {
+        openStack.push({ pos: outLen - 4, fromSplice: !isLiteral });
       }
-      const consumedFromCursor = 4 - (tailLen - bIdx);
-      const nextClose = xmlText.indexOf("-->", cursor + consumedFromCursor);
-      if (nextClose === -1) {
-        break;
+      continue;
+    }
+
+    if (
+      ch === 62 &&
+      openStack.length > 0 &&
+      outLen >= 3 &&
+      out[outLen - 3] === 45 &&
+      out[outLen - 2] === 45
+    ) {
+      const top = openStack[openStack.length - 1];
+      if (top !== undefined && outLen - top.pos >= 7) {
+        openStack.pop();
+        out.length = top.pos;
       }
-      out = out.slice(0, out.length - (tailLen - bIdx));
-      cursor = nextClose + 3;
     }
   }
-  return out;
+
+  let result = "";
+  const chunkSize = 8192;
+  for (let start = 0; start < out.length; start += chunkSize) {
+    result += String.fromCharCode(...out.slice(start, start + chunkSize));
+  }
+  return result;
 }
 
 /**

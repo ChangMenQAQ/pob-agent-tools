@@ -27,23 +27,41 @@ function isWordCharCode(code: number): boolean {
   );
 }
 
+function matchesAsciiLowerAt(text: string, offset: number, lowerSuffix: string): boolean {
+  if (offset + lowerSuffix.length > text.length) {
+    return false;
+  }
+  for (let k = 0; k < lowerSuffix.length; k += 1) {
+    const code = text.charCodeAt(offset + k);
+    const lowered = code >= 65 && code <= 90 ? code + 32 : code;
+    if (lowered !== lowerSuffix.charCodeAt(k)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function sumPrecedingIntegers(text: string, suffixLower: string): number {
-  const low = text.toLowerCase();
+  const firstCh = suffixLower.charAt(0);
   let sum = 0.0;
   let pos = 0;
-  while (pos < low.length) {
-    const idx = low.indexOf(suffixLower, pos);
+  while (pos < text.length) {
+    const idx = text.indexOf(firstCh, pos);
     if (idx === -1) {
       break;
     }
+    if (!matchesAsciiLowerAt(text, idx, suffixLower)) {
+      pos = idx + 1;
+      continue;
+    }
     const endIdx = idx + suffixLower.length;
-    if (endIdx < low.length && isWordCharCode(low.charCodeAt(endIdx))) {
+    if (endIdx < text.length && isWordCharCode(text.charCodeAt(endIdx))) {
       pos = endIdx;
       continue;
     }
     let start = idx;
     while (start > 0) {
-      const code = low.charCodeAt(start - 1);
+      const code = text.charCodeAt(start - 1);
       if (code >= 48 && code <= 57) {
         start -= 1;
       } else {

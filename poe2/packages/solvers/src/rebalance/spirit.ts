@@ -302,7 +302,7 @@ function normalizeSpiritOptionBaseName(label: string): string {
         inner.length > "spirit".length &&
         inner.charCodeAt(0) >= 48 &&
         inner.charCodeAt(0) <= 57 &&
-        inner.toLowerCase().endsWith("spirit")
+        inner.slice(-"spirit".length).toLowerCase() === "spirit"
       ) {
         const digits = inner.slice(0, inner.length - "spirit".length).trimEnd();
         if (digits.length > 0 && /^\d+$/.test(digits)) {

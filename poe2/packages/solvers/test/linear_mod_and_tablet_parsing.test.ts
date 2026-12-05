@@ -41,6 +41,10 @@ describe("@pob4agents/solvers linear mod, socket, spirit, and tablet parsing", (
     assert.equal(fx.attrReqIncrease, 20);
     assert.equal(fx.penaltyEx, 630);
 
+    const unicodeMaxRes = inspectAugmentSideEffects(["\u0130 20% reduced Maximum Fire Resistance"]);
+    assert.equal(unicodeMaxRes.reducesMaxRes, true);
+    assert.equal(unicodeMaxRes.maxResDeltas.fire, -20);
+
     const spirit = filterCompatibleSpiritOptions(
       [
         {
@@ -85,6 +89,10 @@ describe("@pob4agents/solvers linear mod, socket, spirit, and tablet parsing", (
         `20% increased effect of socketed items\n15% increased effect of socketed runes\n10% increased effect of socketed soul cores\n${"0".repeat(20_000)}`,
       ),
       [20, 15, 10],
+    );
+    assert.deepEqual(
+      parseSocketedEffectModifiers("\u0130 20% increased effect of socketed items\u0130"),
+      [20, 0, 0],
     );
 
     const parity = resolveItemAugmentTypes({
