@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { foldHan, hasCjk, normalizeZhPunct } from "@pob4agents/core";
+import { foldHan, hasCjk, normalizeZhPunct, stripRichLinks } from "@pob4agents/core";
 
 /**
  * Pure isomorphic tri-realm base whitelist and CN/TW stat template translator.
@@ -24,15 +24,47 @@ import {
 import { expandZhLocalStatVariants } from "./han_fold.js";
 import type { CraftL10nRawData } from "./schemas.js";
 
-const RICH_LINK_RE = /\[[^\]|]+\|([^\]]+)\]|\[([^\]]+)\]/g;
 const NUM_OR_RANGE_RE =
   /[+-]?\(\s*[+-]?\d+(?:\.\d+)?\s*-\s*[+-]?\d+(?:\.\d+)?\s*\)|[+-]?\d+(?:\.\d+)?/g;
 const SLOT_RE = /\{(\d+)\}/g;
 const PLUS_SPACE_RE = /[+\s]+/g;
 const NON_ALNUM_RE = /[^a-z0-9]+/;
 const LEADING_TO_RE = /^\d+(?:\.\d+)?%?\s+to\s+/i;
-const WAYSTONE_TIER_RE =
-  /^(?:waystone\s*\(\s*tier\s*(\d+)\s*\)|(?:引路石|换界石)\s*[（(]\s*(?:阶级\s*)?(\d+)\s*(?:阶)?\s*[）)])$/i;
+const DIGITS_ONLY_RE = /^\d+$/;
+
+function parseWaystoneTier(folded: string): number | null {
+  const lastChar = folded.charAt(folded.length - 1);
+  if (lastChar !== ")" && lastChar !== "）") {
+    return null;
+  }
+  const asciiOpen = folded.indexOf("(");
+  const fullOpen = folded.indexOf("（");
+  const openIdx =
+    asciiOpen >= 0 && fullOpen >= 0 ? Math.min(asciiOpen, fullOpen) : Math.max(asciiOpen, fullOpen);
+  if (openIdx <= 0) {
+    return null;
+  }
+  const prefix = folded.slice(0, openIdx).trim().toLowerCase();
+  const inner = folded.slice(openIdx + 1, -1).trim();
+  if (prefix === "waystone" && folded.charAt(openIdx) === "(" && lastChar === ")") {
+    if (inner.length < 4 || inner.slice(0, 4).toLowerCase() !== "tier") {
+      return null;
+    }
+    const digits = inner.slice(4).trim();
+    return DIGITS_ONLY_RE.test(digits) ? Number(digits) : null;
+  }
+  if (prefix === "引路石" || prefix === "换界石") {
+    let rest = inner;
+    if (rest.startsWith("阶级")) {
+      rest = rest.slice(2).trimStart();
+    }
+    if (rest.endsWith("阶")) {
+      rest = rest.slice(0, -1).trimEnd();
+    }
+    return DIGITS_ONLY_RE.test(rest) ? Number(rest) : null;
+  }
+  return null;
+}
 
 interface StatTemplateEntry {
   readonly enTmpl: string;
@@ -49,12 +81,7 @@ export interface BaseLookupMatch {
 }
 
 function zhStatPattern(text: string): { readonly pat: string; readonly vals: readonly string[] } {
-  const cleaned = text.includes("[")
-    ? text.replace(
-        RICH_LINK_RE,
-        (_m, g1: string | undefined, g2: string | undefined) => g1 ?? g2 ?? "",
-      )
-    : text;
+  const cleaned = stripRichLinks(text);
   const folded = foldHan(cleaned).trim();
   const vals: string[] = [];
   let pat: string;
@@ -272,9 +299,8 @@ export class CraftL10nIndex {
       }
     }
     const folded = hasCjk(s) ? foldHan(s).trim() : s;
-    const wsMatch = WAYSTONE_TIER_RE.exec(folded);
-    if (wsMatch !== null) {
-      const tierNum = Number(wsMatch[1] ?? wsMatch[2] ?? "15");
+    const tierNum = parseWaystoneTier(folded);
+    if (tierNum !== null) {
       return {
         canonicalName: `Waystone (Tier ${tierNum})`,
         slug: waystoneSlugForTier(tierNum),

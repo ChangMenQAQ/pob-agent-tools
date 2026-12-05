@@ -29,7 +29,79 @@ const ATTR_CLASS_ID_RE = /\bclassId\s*=\s*["'](\d+)["']/i;
 const ATTR_CLASS_NAME_RE = /\bclassName\s*=\s*["']([^"']*)["']/i;
 const ATTR_ASC_NAME_RE = /\bascendClassName\s*=\s*["']([^"']*)["']/i;
 const ATTR_TREE_VER_RE = /\btreeVersion\s*=\s*["']([^"']+)["']/i;
-const NOTES_TAG_RE = /<\s*Notes\s*>([\s\S]*?)<\s*\/\s*Notes\s*>/i;
+
+function matchesAsciiLowerAt(text: string, offset: number, lowerWord: string): boolean {
+  if (offset + lowerWord.length > text.length) {
+    return false;
+  }
+  for (let k = 0; k < lowerWord.length; k += 1) {
+    const code = text.charCodeAt(offset + k);
+    const lowered = code >= 65 && code <= 90 ? code + 32 : code;
+    if (lowered !== lowerWord.charCodeAt(k)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function extractNotesTagInner(xml: string): string {
+  const target = "notes";
+  const len = xml.length;
+  let pos = 0;
+  let openEnd = -1;
+  while (pos < len) {
+    const lt = xml.indexOf("<", pos);
+    if (lt < 0) {
+      return "";
+    }
+    let i = lt + 1;
+    while (i < len && /\s/.test(xml.charAt(i))) {
+      i += 1;
+    }
+    if (matchesAsciiLowerAt(xml, i, target)) {
+      let j = i + target.length;
+      while (j < len && /\s/.test(xml.charAt(j))) {
+        j += 1;
+      }
+      if (j < len && xml.charCodeAt(j) === 62) {
+        openEnd = j + 1;
+        break;
+      }
+    }
+    pos = lt + 1;
+  }
+  if (openEnd < 0) {
+    return "";
+  }
+  pos = openEnd;
+  while (pos < len) {
+    const lt = xml.indexOf("<", pos);
+    if (lt < 0) {
+      return "";
+    }
+    let i = lt + 1;
+    while (i < len && /\s/.test(xml.charAt(i))) {
+      i += 1;
+    }
+    if (i < len && xml.charCodeAt(i) === 47) {
+      i += 1;
+      while (i < len && /\s/.test(xml.charAt(i))) {
+        i += 1;
+      }
+      if (matchesAsciiLowerAt(xml, i, target)) {
+        let j = i + target.length;
+        while (j < len && /\s/.test(xml.charAt(j))) {
+          j += 1;
+        }
+        if (j < len && xml.charCodeAt(j) === 62) {
+          return xml.slice(openEnd, lt);
+        }
+      }
+    }
+    pos = lt + 1;
+  }
+  return "";
+}
 
 const CLASS_NAME_TO_ID: Readonly<Record<string, number>> = {
   scion: 0,
@@ -71,7 +143,7 @@ export function extractNotesFromXmlFallback(xml: string): {
   readonly rawLength: number;
   readonly hasNotes: boolean;
 } {
-  const rawText = NOTES_TAG_RE.exec(xml)?.[1] ?? "";
+  const rawText = extractNotesTagInner(xml);
   const clean = stripPobColorCodes(rawText).trim();
   const lines = clean
     .split(/\r?\n/)

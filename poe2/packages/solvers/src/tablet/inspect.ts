@@ -96,14 +96,104 @@ function matchCanonicalBase(headerLines: readonly string[]): readonly [string, s
   return [rawBase, rawBase];
 }
 
+const USES_REMAINING_EN_SUFFIX_RE = /uses?\s+remaining/gi;
+const USES_REMAINING_ZH_PATTERNS: readonly RegExp[] = [
+  /剩餘\s*(\d+)\s*次使用/,
+  /剩余次数[：:]\s*(\d+)/,
+  /使用剩余\s*(\d+)\s*次/,
+];
+const REDUCED_PACK_SIZE_SUFFIX_RE = /%\s*reduced\s+pack\s+size/gi;
+const REDUCED_DELIRIOUSNESS_SUFFIX_RE = /%\s*reduced\s+deliriousness/gi;
+const INCREASED_TRIBUTE_SUFFIX_RE = /%\s*increased\s+tribute/gi;
+const LINE_BREAK_RE = /[\r\n\u2028\u2029]/;
+
+function matchIntBeforeWhitespaceAndSuffix(text: string, suffixRe: RegExp): number | null {
+  for (const m of text.matchAll(suffixRe)) {
+    let end = m.index;
+    const beforeWs = end;
+    while (end > 0 && /\s/.test(text.charAt(end - 1))) {
+      end -= 1;
+    }
+    if (end === beforeWs) {
+      continue;
+    }
+    let start = end;
+    while (start > 0) {
+      const code = text.charCodeAt(start - 1);
+      if (code >= 48 && code <= 57) {
+        start -= 1;
+      } else {
+        break;
+      }
+    }
+    if (start < end) {
+      return Number.parseInt(text.slice(start, end), 10);
+    }
+  }
+  return null;
+}
+
+function matchIntBeforePercentSuffix(
+  text: string,
+  suffixRe: RegExp,
+  allowSignedParen: boolean,
+): number | null {
+  for (const m of text.matchAll(suffixRe)) {
+    let end = m.index;
+    if (allowSignedParen && end > 0 && text.charCodeAt(end - 1) === 41) {
+      end -= 1;
+    }
+    let start = end;
+    while (start > 0) {
+      const code = text.charCodeAt(start - 1);
+      if (code >= 48 && code <= 57) {
+        start -= 1;
+      } else {
+        break;
+      }
+    }
+    if (start === end) {
+      continue;
+    }
+    if (allowSignedParen && start > 0 && text.charCodeAt(start - 1) === 45) {
+      start -= 1;
+    }
+    return Number.parseInt(text.slice(start, end), 10);
+  }
+  return null;
+}
+
+function parseRarityHeaderLine(ln: string): string | null {
+  const asciiColon = ln.indexOf(":");
+  const fullColon = ln.indexOf("：");
+  const sep =
+    asciiColon >= 0 && fullColon >= 0
+      ? Math.min(asciiColon, fullColon)
+      : Math.max(asciiColon, fullColon);
+  if (sep <= 0) {
+    return null;
+  }
+  const rawKey = ln.slice(0, sep).trim();
+  const isRarityKey =
+    rawKey.toLowerCase() === "rarity" ||
+    rawKey === "稀有度" ||
+    rawKey.replace(/\s+/g, "") === "稀有度";
+  if (!isRarityKey) {
+    return null;
+  }
+  const val = ln.slice(sep + 1).trim();
+  if (val.length === 0 || LINE_BREAK_RE.test(val)) {
+    return null;
+  }
+  return val;
+}
+
 function parseUsesRemaining(text: string): number {
-  const patterns: readonly RegExp[] = [
-    /(\d+)\s+uses?\s+remaining/i,
-    /剩餘\s*(\d+)\s*次使用/,
-    /剩余次数[：:]\s*(\d+)/,
-    /使用剩余\s*(\d+)\s*次/,
-  ];
-  for (const pat of patterns) {
+  const enVal = matchIntBeforeWhitespaceAndSuffix(text, USES_REMAINING_EN_SUFFIX_RE);
+  if (enVal !== null) {
+    return enVal;
+  }
+  for (const pat of USES_REMAINING_ZH_PATTERNS) {
     const m = pat.exec(text);
     if (m !== null && m[1] !== undefined) {
       return Number.parseInt(m[1], 10);
@@ -122,9 +212,8 @@ export function auditReverseRoll(
   const joined = modLines.join("\n");
 
   if (uniqueName === "Wraeclast Besieged") {
-    const m = /\(?(-?\d+)\)?%\s*reduced\s+pack\s+size/i.exec(joined);
-    if (m !== null && m[1] !== undefined) {
-      const val = Number.parseInt(m[1], 10);
+    const val = matchIntBeforePercentSuffix(joined, REDUCED_PACK_SIZE_SUFFIX_RE, true);
+    if (val !== null) {
       const assessment =
         val <= -5 ? "TOP_ROLL_GOOD" : val < 0 ? "GOOD" : val === 0 ? "NEUTRAL" : "WORSE_ROLL";
       return {
@@ -140,9 +229,8 @@ export function auditReverseRoll(
   }
 
   if (uniqueName === "Clear Skies") {
-    const m = /\(?(-?\d+)\)?%\s*reduced\s+deliriousness/i.exec(joined);
-    if (m !== null && m[1] !== undefined) {
-      const val = Number.parseInt(m[1], 10);
+    const val = matchIntBeforePercentSuffix(joined, REDUCED_DELIRIOUSNESS_SUFFIX_RE, true);
+    if (val !== null) {
       const assessment =
         val >= 5 ? "SAFER_TOP_ROLL" : val > 0 ? "SAFER" : val === 0 ? "NEUTRAL" : "RISKIER_ROLL";
       return {
@@ -158,9 +246,8 @@ export function auditReverseRoll(
   }
 
   if (uniqueName === "Freedom of Faith") {
-    const m = /(\d+)%\s*increased\s+tribute/i.exec(joined);
-    if (m !== null && m[1] !== undefined) {
-      const val = Number.parseInt(m[1], 10);
+    const val = matchIntBeforePercentSuffix(joined, INCREASED_TRIBUTE_SUFFIX_RE, false);
+    if (val !== null) {
       const assessment =
         val <= 11
           ? "TOP_ROLL_BETTER"
@@ -273,9 +360,8 @@ export function inspectTablet(opts: InspectTabletOptions): TabletInspectResult {
   let rarity = "Normal";
   const nameLines: string[] = [];
   for (const ln of headerLines) {
-    const mRar = /^(?:Rarity|稀有度|稀\s*有\s*度)\s*[:：]\s*(.+)$/i.exec(ln);
-    if (mRar !== null && mRar[1] !== undefined) {
-      const rawRar = mRar[1].trim();
+    const rawRar = parseRarityHeaderLine(ln);
+    if (rawRar !== null) {
       rarity = ownValue(RARITY_MAP, rawRar.toLowerCase()) ?? rawRar;
       continue;
     }

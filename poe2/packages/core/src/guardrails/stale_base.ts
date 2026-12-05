@@ -7,7 +7,27 @@ import { foldHan } from "../i18n/han_fold.js";
 import { echoArg, escapeRegExp, isAscii } from "../text.js";
 import { extractScannableItemParts } from "./matcher.js";
 
-const STALE_PREFIX_RE = /^(Expert|Advanced)\s+(.+)$/i;
+const LINE_BREAK_RE = /[\r\n\u2028\u2029]/;
+
+function splitStaleBasePrefix(trimmed: string): readonly [StaleBasePrefix, string] | null {
+  let prefix: StaleBasePrefix;
+  let prefixLen: number;
+  if (trimmed.length > 6 && trimmed.slice(0, 6).toLowerCase() === "expert") {
+    prefix = "Expert";
+    prefixLen = 6;
+  } else if (trimmed.length > 8 && trimmed.slice(0, 8).toLowerCase() === "advanced") {
+    prefix = "Advanced";
+    prefixLen = 8;
+  } else {
+    return null;
+  }
+  const afterPrefix = trimmed.slice(prefixLen);
+  const rest = afterPrefix.trimStart();
+  if (rest.length === afterPrefix.length || rest.length === 0 || LINE_BREAK_RE.test(rest)) {
+    return null;
+  }
+  return [prefix, rest];
+}
 
 /**
  * `#34-B3`: Detect legacy PoE2 `0.1` `Expert` / `Advanced` item base prefixes.
@@ -21,12 +41,11 @@ export function detectStaleBase(rawBase: string | null | undefined): StaleBaseWa
   if (trimmed.length === 0) {
     return null;
   }
-  const match = STALE_PREFIX_RE.exec(trimmed);
-  if (match === null || match[1] === undefined || match[2] === undefined) {
+  const split = splitStaleBasePrefix(trimmed);
+  if (split === null) {
     return null;
   }
-  const legacyPrefix: StaleBasePrefix = match[1].toLowerCase() === "expert" ? "Expert" : "Advanced";
-  const canonicalBase = match[2].trim();
+  const [legacyPrefix, canonicalBase] = split;
   return {
     kind: "stale-base",
     code: "POE2-STALE-BASE",

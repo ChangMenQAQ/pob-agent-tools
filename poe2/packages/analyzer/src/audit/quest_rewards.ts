@@ -76,6 +76,85 @@ function exactLineRegex(text: string): RegExp {
   return new RegExp(`^\\s*${escapeRegExp(text.trim())}\\s*$`, "i");
 }
 
+const LINE_BREAK_CHAR_RE = /[\r\n\u2028\u2029]/;
+
+function findLineEnd(text: string, start: number): number {
+  let i = start;
+  while (i < text.length && !LINE_BREAK_CHAR_RE.test(text.charAt(i))) {
+    i += 1;
+  }
+  return i;
+}
+
+function extractSkillPointBonus(statText: string): number | null {
+  const skillRe = /skill\s+point/gi;
+  const passiveSkillRe = /passive\s+skill\s+point/gi;
+  let nextSkillIdx: number | null = null;
+  let nextPassiveIdx: number | null = null;
+  let cachedLineEnd = 0;
+
+  const advanceToAtLeast = (re: RegExp, cached: number | null, minPos: number): number => {
+    if (cached === -1) {
+      return -1;
+    }
+    if (cached !== null && cached >= minPos) {
+      return cached;
+    }
+    if (re.lastIndex < minPos) {
+      re.lastIndex = minPos;
+    }
+    const m = re.exec(statText);
+    return m !== null ? m.index : -1;
+  };
+
+  let pos = 0;
+  const len = statText.length;
+  while (pos < len) {
+    const plus = statText.indexOf("+", pos);
+    if (plus === -1) {
+      break;
+    }
+    let digitEnd = plus + 1;
+    while (digitEnd < len) {
+      const code = statText.charCodeAt(digitEnd);
+      if (code >= 48 && code <= 57) {
+        digitEnd += 1;
+      } else {
+        break;
+      }
+    }
+    if (digitEnd === plus + 1) {
+      pos = plus + 1;
+      continue;
+    }
+    let afterWs = digitEnd;
+    while (afterWs < len && /\s/.test(statText.charAt(afterWs))) {
+      afterWs += 1;
+    }
+    if (afterWs === digitEnd || afterWs >= len) {
+      pos = digitEnd;
+      continue;
+    }
+    if (afterWs >= cachedLineEnd) {
+      cachedLineEnd = findLineEnd(statText, afterWs);
+    }
+    const lineEnd = cachedLineEnd;
+    nextSkillIdx = advanceToAtLeast(skillRe, nextSkillIdx, afterWs);
+    nextPassiveIdx = advanceToAtLeast(passiveSkillRe, nextPassiveIdx, afterWs);
+    if (
+      (nextSkillIdx >= 0 && nextSkillIdx < lineEnd) ||
+      (nextPassiveIdx >= 0 && nextPassiveIdx < lineEnd)
+    ) {
+      return Number.parseInt(statText.slice(plus + 1, digitEnd), 10);
+    }
+    if (nextSkillIdx === -1 && nextPassiveIdx === -1) {
+      return null;
+    }
+    pos = afterWs;
+  }
+  return null;
+}
+
 function parseStructuredQuestSpec(meta: StructuredQuestRewardMetadata): CampaignQuestRewardSpec {
   const actLabel = (meta.description?.trim() || meta.act.trim() || "Campaign").trim();
   const area = meta.area.trim();
@@ -95,16 +174,16 @@ function parseStructuredQuestSpec(meta: StructuredQuestRewardMetadata): Campaign
     category = "skill_points";
     skillPointsBonus = meta.questPoints;
   } else {
-    const spMatch = /\+(\d+)\s+.*(?:passive\s+)?skill\s+point/i.exec(statText);
+    const spBonus = extractSkillPointBonus(statText);
     const spiritMatch = /\+(\d+)\s+to\s+spirit/i.exec(statText);
     const allResMatch = /\+(\d+)%\s+to\s+all\s+elemental\s+resistances/i.exec(statText);
     const singleResMatch = /\+(\d+)%\s+to\s+(fire|cold|lightning|chaos)\s+resistance/i.exec(
       statText,
     );
 
-    if (spMatch?.[1] !== undefined) {
+    if (spBonus !== null) {
       category = "skill_points";
-      skillPointsBonus = Number.parseInt(spMatch[1], 10);
+      skillPointsBonus = spBonus;
     } else if (spiritMatch?.[1] !== undefined) {
       category = "spirit";
       spiritBonus = Number.parseInt(spiritMatch[1], 10);

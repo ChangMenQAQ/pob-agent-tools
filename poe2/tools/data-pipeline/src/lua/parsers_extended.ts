@@ -215,10 +215,34 @@ export function parseSkillsLua(source: string): Map<string, Pob2SkillMetadata> {
   return out;
 }
 
+function matchTrailingRomanTier(
+  text: string,
+): { readonly base: string; readonly tier: number } | null {
+  let tokStart = text.length;
+  while (tokStart > 0 && !/\s/.test(text.charAt(tokStart - 1))) {
+    tokStart -= 1;
+  }
+  if (tokStart === 0 || tokStart === text.length) {
+    return null;
+  }
+  const token = text.slice(tokStart);
+  const tier = Object.hasOwn(ROMAN_TIER_MAP, token) ? ROMAN_TIER_MAP[token] : undefined;
+  if (tier === undefined) {
+    return null;
+  }
+  let baseEnd = tokStart;
+  while (baseEnd > 0 && /\s/.test(text.charAt(baseEnd - 1))) {
+    baseEnd -= 1;
+  }
+  return { base: text.slice(0, baseEnd), tier };
+}
+
+function stripTrailingRomanTier(name: string): string {
+  return matchTrailingRomanTier(name)?.base ?? name;
+}
+
 export function parseSupportRomanTier(name: string): number | undefined {
-  const match = /\s+(I|II|III|IV|V)$/.exec(name.trim());
-  const token = match?.[1];
-  return token !== undefined ? ROMAN_TIER_MAP[token] : undefined;
+  return matchTrailingRomanTier(name.trim())?.tier;
 }
 
 export interface SpiritSupportRecord {
@@ -274,7 +298,7 @@ export function enrichGemsWithSkills(
         name: updated.name,
         skillId: updated.grantedEffectId,
         spiritCost,
-        familyKey: updated.gemFamily ?? updated.name.replace(/\s+(?:I|II|III|IV|V)$/, ""),
+        familyKey: updated.gemFamily ?? stripTrailingRomanTier(updated.name),
         tier: supportTier ?? 1,
       });
     }
@@ -293,7 +317,7 @@ export function enrichGemsWithSkills(
         name: skill.name,
         skillId: skill.skillId,
         spiritCost: skill.spiritReservationFlat,
-        familyKey: skill.gemFamily[0] ?? skill.name.replace(/\s+(?:I|II|III|IV|V)$/, ""),
+        familyKey: skill.gemFamily[0] ?? stripTrailingRomanTier(skill.name),
         tier,
       });
     }
@@ -327,13 +351,44 @@ export function enrichGemsWithSkills(
   return { gems: enriched, spiritSupports };
 }
 
+function extractLuaDoubleQuotedStrings(body: string): string[] {
+  const out: string[] = [];
+  let pos = 0;
+  while (pos < body.length) {
+    const open = body.indexOf('"', pos);
+    if (open === -1) {
+      break;
+    }
+    let i = open + 1;
+    let closed = false;
+    while (i < body.length) {
+      const ch = body.charCodeAt(i);
+      if (ch === 92) {
+        i += 2;
+        continue;
+      }
+      if (ch === 34) {
+        out.push(body.slice(open + 1, i));
+        pos = i + 1;
+        closed = true;
+        break;
+      }
+      i += 1;
+    }
+    if (!closed) {
+      break;
+    }
+  }
+  return out;
+}
+
 /**
  * Extracts dynamically constructed unique definitions from `Uniques/Special/Generated.lua`
  * (`local <var> = { "<Name>", "<BaseType>", ... }` + `table.insert(data.uniques.generated, ...)`).
  */
 export function parseGeneratedUniquesLua(source: string): Pob2UniqueItem[] {
   const out: Pob2UniqueItem[] = [];
-  const tableDefRe = /local\s+([A-Za-z_]\w*)\s*=\s*\{([\s\S]*?)\}/g;
+  const tableHeaderRe = /local\s+([A-Za-z_]\w*)\s*=\s*\{/g;
   const insertRe =
     /table\.insert\(\s*data\.uniques\.generated\s*,\s*table\.concat\(\s*([A-Za-z_]\w*)\b/g;
 
@@ -345,28 +400,36 @@ export function parseGeneratedUniquesLua(source: string): Pob2UniqueItem[] {
     }
   }
 
-  const stringLitRe = /"((?:[^"\\]|\\.)*)"/g;
   const seenNames = new Set<string>();
 
-  for (const defMatch of source.matchAll(tableDefRe)) {
+  let defMatch = tableHeaderRe.exec(source);
+  while (defMatch !== null) {
     const varName = defMatch[1];
+    const openBraceIdx = defMatch.index + defMatch[0].length - 1;
+    const closeBraceIdx = source.indexOf("}", openBraceIdx + 1);
+    if (closeBraceIdx === -1) {
+      break;
+    }
+    tableHeaderRe.lastIndex = closeBraceIdx + 1;
     if (varName === undefined || (targetVars.size > 0 && !targetVars.has(varName))) {
+      defMatch = tableHeaderRe.exec(source);
       continue;
     }
-    const tableBody = defMatch[2] ?? "";
+    const tableBody = source.slice(openBraceIdx + 1, closeBraceIdx);
     const lines: string[] = [];
-    for (const sMatch of tableBody.matchAll(stringLitRe)) {
-      const rawStr = sMatch[1];
-      if (rawStr !== undefined && rawStr.trim().length > 0) {
-        lines.push(rawStr.replace(/\\"/g, '"').trim());
+    for (const rawStr of extractLuaDoubleQuotedStrings(tableBody)) {
+      if (rawStr.trim().length > 0) {
+        lines.push(rawStr.replaceAll('\\"', '"').trim());
       }
     }
     const name = lines[0];
     const baseType = lines[1];
     if (name === undefined || baseType === undefined || seenNames.has(name)) {
+      defMatch = tableHeaderRe.exec(source);
       continue;
     }
     if (name.startsWith("Variant:") || name.startsWith("Source:")) {
+      defMatch = tableHeaderRe.exec(source);
       continue;
     }
     seenNames.add(name);
@@ -402,6 +465,7 @@ export function parseGeneratedUniquesLua(source: string): Pob2UniqueItem[] {
         `Generated.lua[${name}]`,
       ),
     );
+    defMatch = tableHeaderRe.exec(source);
   }
 
   out.sort((a, b) => a.name.localeCompare(b.name));

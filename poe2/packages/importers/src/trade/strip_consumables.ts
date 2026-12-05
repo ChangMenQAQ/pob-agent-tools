@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { parseAllocatesLine, parseColonHeaderValue } from "@pob4agents/core";
+
 export const SOCKET_BOUND_RUNE_NAMES: ReadonlySet<string> = new Set([
   "Soul Core of Atmohua",
   "Soul Core of Azcapa",
@@ -15,11 +17,8 @@ export const SOCKET_BOUND_RUNE_NAMES: ReadonlySet<string> = new Set([
   "Soul Core of Zantipi",
 ]);
 
-const ALLOCATES_RE = /^(?:\{[^}]+\})*allocates\s+(.+)$/i;
-const RUNE_HEADER_RE = /^Rune:\s*(.+)$/i;
-const SOCKETS_RE = /^Sockets:\s*(.+)$/i;
 const QUALITY_RE = /^Quality:\s*\+?(\d+)%?/i;
-const IMPLICITS_RE = /^Implicits:\s*(\d+)\s*$/i;
+const IMPLICITS_RE = /^Implicits:\s*(\d+)$/i;
 const RUNE_MOD_TAG_RE = /\{rune\}/i;
 
 export type QualityCurrencyKind = "armourers_scrap" | "blacksmiths_whetstone" | "arcanists_etcher";
@@ -51,9 +50,9 @@ export interface StrippedItemConsumables {
 
 export function extractAllocatesNotable(rawText: string): string | null {
   for (const ln of rawText.split(/\r?\n/)) {
-    const m = ALLOCATES_RE.exec(ln.trim());
-    if (m?.[1] !== undefined) {
-      return m[1].trim();
+    const notable = parseAllocatesLine(ln);
+    if (notable !== null) {
+      return notable;
     }
   }
   return null;
@@ -124,10 +123,9 @@ export function stripConsumablesFromItemRaw(
     } else if (low === "sanctified") {
       isSanctified = true;
     }
-    const sm = SOCKETS_RE.exec(trimmed);
-    if (sm?.[1] !== undefined) {
-      artificerSocketCount = sm[1]
-        .trim()
+    const socketsVal = parseColonHeaderValue(trimmed, "Sockets");
+    if (socketsVal !== null) {
+      artificerSocketCount = socketsVal
         .split(/[\s-]+/)
         .filter((tok) => tok.toUpperCase() === "S").length;
     }
@@ -146,9 +144,8 @@ export function stripConsumablesFromItemRaw(
   const strippedRunes: string[] = [];
   const preservedBoundRunes: string[] = [];
   for (const ln of lines) {
-    const rm = RUNE_HEADER_RE.exec(ln.trim());
-    if (rm?.[1] !== undefined) {
-      const rname = rm[1].trim();
+    const rname = parseColonHeaderValue(ln, "Rune");
+    if (rname !== null) {
       if (isMirrored || boundSet.has(rname)) {
         preservedBoundRunes.push(rname);
       } else {
@@ -175,13 +172,13 @@ export function stripConsumablesFromItemRaw(
       continue;
     }
 
-    const rm = RUNE_HEADER_RE.exec(trimmed);
-    if (rm?.[1] !== undefined && !isMirrored && !boundSet.has(rm[1].trim())) {
+    const runeName = parseColonHeaderValue(trimmed, "Rune");
+    if (runeName !== null && !isMirrored && !boundSet.has(runeName)) {
       continue;
     }
 
     const isInImplicitBlock = origImplCount !== null && seenImpl < origImplCount;
-    if (stripAnoint && ALLOCATES_RE.test(trimmed)) {
+    if (stripAnoint && parseAllocatesLine(trimmed) !== null) {
       if (isInImplicitBlock) {
         removedImpl += 1;
         seenImpl += 1;

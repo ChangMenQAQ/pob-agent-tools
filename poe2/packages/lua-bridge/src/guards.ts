@@ -31,7 +31,63 @@ export const FORBIDDEN_RPC_METHODS: Readonly<Record<string, string>> = {
   save_build_as: "Direct disk writes inside the Lua engine are forbidden; use save_xml.",
 };
 
-const LUA_LOC_PREFIX_RE = /(?:[A-Za-z]:)?[^\s:]+?\.lua:\d+:\s*/g;
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function stripLuaLocationPrefixes(text: string): string {
+  if (!text.includes(".lua:")) {
+    return text;
+  }
+  let out = "";
+  let cursor = 0;
+  let searchFrom = 0;
+  while (searchFrom < text.length) {
+    const dotLua = text.indexOf(".lua:", searchFrom);
+    if (dotLua === -1) {
+      break;
+    }
+    let digitEnd = dotLua + 5;
+    while (digitEnd < text.length && isAsciiDigit(text.charCodeAt(digitEnd))) {
+      digitEnd += 1;
+    }
+    if (digitEnd === dotLua + 5 || text.charCodeAt(digitEnd) !== 58) {
+      searchFrom = dotLua + 5;
+      continue;
+    }
+    let pathStart = dotLua;
+    while (pathStart > cursor) {
+      const ch = text.charAt(pathStart - 1);
+      if (ch === ":" || /\s/.test(ch)) {
+        break;
+      }
+      pathStart -= 1;
+    }
+    if (pathStart === dotLua) {
+      searchFrom = dotLua + 5;
+      continue;
+    }
+    if (
+      pathStart >= cursor + 2 &&
+      text.charCodeAt(pathStart - 1) === 58 &&
+      isAsciiLetter(text.charCodeAt(pathStart - 2))
+    ) {
+      pathStart -= 2;
+    }
+    let matchEnd = digitEnd + 1;
+    while (matchEnd < text.length && /\s/.test(text.charAt(matchEnd))) {
+      matchEnd += 1;
+    }
+    out += text.slice(cursor, pathStart);
+    cursor = matchEnd;
+    searchFrom = matchEnd;
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
 const REMEDIATION_HINTS: ReadonlyArray<readonly [string, string]> = [
   ["no node ", "Run `pob2 tree` to inspect valid passive node IDs for this tree version."],
   [
@@ -134,7 +190,7 @@ export function sanitizeBridgeError(
       .map((line) => line.trim())
       .filter((line) => line.length > 0)
       .join(" ") || "PoB2 engine request failed.";
-  let cleaned = firstLine.replace(LUA_LOC_PREFIX_RE, "").trim();
+  let cleaned = stripLuaLocationPrefixes(firstLine).trim();
   const low = cleaned.toLowerCase();
   for (const [marker, hint] of REMEDIATION_HINTS) {
     if (low.includes(marker) && !cleaned.includes(hint)) {

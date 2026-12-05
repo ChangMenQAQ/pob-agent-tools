@@ -1,15 +1,72 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { foldHan, normalizeZhPunct } from "@pob4agents/core";
+import { foldHan, normalizeZhPunct, stripRichLinks } from "@pob4agents/core";
 
-const LEADING_TAGS_RE = /^((?:\{\s*[^{}]+\s*\})+)\s*/;
-const RICH_LINK_RE = /\[[^\]|]+\|([^\]]+)\]|\[([^\]]+)\]/g;
 const SLOT_RE = /\{(\d+)\}/g;
-const RANGE_NUM_RE = /(\d+(?:\.\d+)?)\s*[-–~至到]\s*(\d+(?:\.\d+)?)/g;
 const PLUS_SPACE_RE = /[+\s]+/g;
 const LEADING_TO_RE = /^\d+(?:\.\d+)?%?\s+to\s+/i;
 /** The CN local-mod prefixes WeGame stat lines carry (the oracle's `_LOCAL_PREFIX_RE`). */
 export const LOCAL_PREFIX_RE = /^(?:该装备的|此物品的|此装备的|该物品的)/;
 const ROLL_RANGE_RE = / \(([0-9.+-]+)\)/g;
+const RANGE_SEPARATORS = "-–~至到";
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function scanUnsignedNumberEnd(text: string, start: number): number {
+  let i = start;
+  while (i < text.length && isAsciiDigit(text.charCodeAt(i))) {
+    i += 1;
+  }
+  if (i === start) {
+    return start;
+  }
+  if (i + 1 < text.length && text.charCodeAt(i) === 46 && isAsciiDigit(text.charCodeAt(i + 1))) {
+    i += 1;
+    while (i < text.length && isAsciiDigit(text.charCodeAt(i))) {
+      i += 1;
+    }
+  }
+  return i;
+}
+
+function replaceNumericRanges(text: string, outVals: string[]): string {
+  let out = "";
+  let cursor = 0;
+  let i = 0;
+  const len = text.length;
+  while (i < len) {
+    if (!isAsciiDigit(text.charCodeAt(i))) {
+      i += 1;
+      continue;
+    }
+    const aStart = i;
+    const aEnd = scanUnsignedNumberEnd(text, aStart);
+    let j = aEnd;
+    while (j < len && /\s/.test(text.charAt(j))) {
+      j += 1;
+    }
+    if (j >= len || !RANGE_SEPARATORS.includes(text.charAt(j))) {
+      i = aEnd;
+      continue;
+    }
+    let k = j + 1;
+    while (k < len && /\s/.test(text.charAt(k))) {
+      k += 1;
+    }
+    if (k >= len || !isAsciiDigit(text.charCodeAt(k))) {
+      i = aEnd;
+      continue;
+    }
+    const bEnd = scanUnsignedNumberEnd(text, k);
+    out += text.slice(cursor, aStart);
+    out += "__RNG__-__RNG__";
+    outVals.push(text.slice(aStart, aEnd), text.slice(k, bEnd));
+    cursor = bEnd;
+    i = bEnd;
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
 
 export interface SplitTagsResult {
   readonly tags: string;
@@ -22,9 +79,20 @@ export interface SplitTagsResult {
  */
 export function splitLeadingModTags(raw: string): SplitTagsResult {
   const trimmed = raw.trim();
-  const m = LEADING_TAGS_RE.exec(trimmed);
-  if (m?.[1] !== undefined) {
-    return { tags: m[1], body: trimmed.slice(m[0].length).trim() };
+  let pos = 0;
+  while (pos < trimmed.length && trimmed.charCodeAt(pos) === 123) {
+    const close = trimmed.indexOf("}", pos + 1);
+    if (close <= pos + 1) {
+      break;
+    }
+    const nestedOpen = trimmed.indexOf("{", pos + 1);
+    if (nestedOpen !== -1 && nestedOpen < close) {
+      break;
+    }
+    pos = close + 1;
+  }
+  if (pos > 0) {
+    return { tags: trimmed.slice(0, pos), body: trimmed.slice(pos).trim() };
   }
   return { tags: "", body: trimmed };
 }
@@ -37,12 +105,7 @@ function cleanMarkupForPattern(raw: string): string {
   if (!raw.includes("[") && !raw.includes(" (")) {
     return raw;
   }
-  const unlinked = raw.includes("[")
-    ? raw.replace(
-        RICH_LINK_RE,
-        (_m, g1: string | undefined, g2: string | undefined) => g1 ?? g2 ?? "",
-      )
-    : raw;
+  const unlinked = stripRichLinks(raw);
   return unlinked
     .replace(ROLL_RANGE_RE, (full, inner: string) => (inner.includes("-") ? "" : full))
     .trim();
@@ -61,10 +124,7 @@ export function buildStatSkeleton(text: string): {
     pat = folded.replace(SLOT_RE, "#");
   } else {
     // Handle `min - max` ranges first so `- max` is not captured as a negative number.
-    const rangeMarked = folded.replace(RANGE_NUM_RE, (_m, a: string, b: string) => {
-      vals.push(a, b);
-      return "__RNG__-__RNG__";
-    });
+    const rangeMarked = replaceNumericRanges(folded, vals);
     const finalVals: string[] = [];
     let rangeIdx = 0;
     pat = rangeMarked.replace(/__RNG__|[+-]?\d+(?:\.\d+)?/g, (tok) => {

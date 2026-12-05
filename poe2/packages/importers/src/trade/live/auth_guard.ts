@@ -8,6 +8,7 @@ import {
   EXIT_CODES,
   readOptionalString,
   redactSecrets,
+  trimTrailingChars,
 } from "@pob4agents/core";
 import type {
   Trade2AuthContext,
@@ -315,7 +316,7 @@ export function createTrade2AuthProvider(
       const origin = new URL(rawCnBaseUrl).origin;
       baseUrls.cn = origin;
       loopbackOrigins.cn = origin;
-    } else if (rawCnBaseUrl.replace(/\/+$/, "").toLowerCase() === TRADE2_REALM_HOSTS.cn) {
+    } else if (trimTrailingChars(rawCnBaseUrl, "/").toLowerCase() === TRADE2_REALM_HOSTS.cn) {
       baseUrls.cn = TRADE2_REALM_HOSTS.cn;
     } else {
       // Non-loopback POB2_CN_TRADE_BASE_URL MUST be rejected when CN cookie is set!

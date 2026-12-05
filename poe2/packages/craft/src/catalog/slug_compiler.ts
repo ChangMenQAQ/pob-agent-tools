@@ -4,6 +4,7 @@
  * Zero `node:*` imports.
  */
 
+import { trimOuterChars } from "@pob4agents/core";
 import { isModEntryCraftedPool } from "../rules/state_helpers.js";
 import type { AffixSide, ModEntry, WeightConfidence } from "../types.js";
 import { ELEMENT_LOCK_MAP } from "./base_catalog.js";
@@ -11,22 +12,60 @@ import type { RawClassEntry, RawModEntry, WeightsOverridesData } from "./schemas
 
 const CASTER_WEAPON_SLUGS: ReadonlySet<string> = new Set(["Wands", "Staves"]);
 const NORM_KEY_RE = /[^a-z0-9]+/g;
-const PAREN_RANGE_RE = /[+-]?\([^)]*\)/g;
 const NUMBER_RE = /[+-]?\d+(?:\.\d+)?/g;
 const MULTI_WS_RE = /\s+/g;
-const TRAILING_DIGITS_RE = /\d+_?$/;
+
+function replaceParenRanges(text: string): string {
+  if (!text.includes("(")) {
+    return text;
+  }
+  let out = "";
+  let cursor = 0;
+  while (cursor < text.length) {
+    const open = text.indexOf("(", cursor);
+    if (open === -1) {
+      out += text.slice(cursor);
+      break;
+    }
+    const close = text.indexOf(")", open + 1);
+    if (close === -1) {
+      out += text.slice(cursor);
+      break;
+    }
+    const start =
+      open > cursor && (text.charAt(open - 1) === "+" || text.charAt(open - 1) === "-")
+        ? open - 1
+        : open;
+    out += text.slice(cursor, start);
+    out += "#";
+    cursor = close + 1;
+  }
+  return out;
+}
+
+function stripTrailingDigitsAndOptionalUnderscore(text: string): string {
+  let end = text.length;
+  if (end > 0 && text.charCodeAt(end - 1) === 95) {
+    end -= 1;
+  }
+  const beforeDigits = end;
+  while (end > 0) {
+    const code = text.charCodeAt(end - 1);
+    if (code >= 48 && code <= 57) {
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  return end < beforeDigits ? text.slice(0, end) : text;
+}
 
 export function normKey(text: string): string {
-  return text
-    .trim()
-    .toLowerCase()
-    .replace(NORM_KEY_RE, "_")
-    .replace(/^_+|_+$/g, "");
+  return trimOuterChars(text.trim().toLowerCase().replace(NORM_KEY_RE, "_"), "_");
 }
 
 export function stripNumbersToPattern(text: string): string {
-  return text
-    .replace(PAREN_RANGE_RE, "#")
+  return replaceParenRanges(text)
     .replace(NUMBER_RE, "#")
     .replace(MULTI_WS_RE, " ")
     .trim()
@@ -230,7 +269,7 @@ export function compileSlugMods(
         }
       }
 
-      const modType = modId.replace(TRAILING_DIGITS_RE, "") || fam0;
+      const modType = stripTrailingDigitsAndOptionalUnderscore(modId) || fam0;
       entries.push({
         modId,
         modType,

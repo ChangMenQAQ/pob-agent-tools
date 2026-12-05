@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { escapeRegExp, foldHan, hasCjk, ownValue } from "@pob4agents/core";
+import { escapeRegExp, foldHan, hasCjk, ownValue, stripRichLinks } from "@pob4agents/core";
 /**
  * Unified Trilingual (EN / TW / CN) PoE2 `ItemDocument` & Ctrl+C clipboard parser.
  * Supports equipment, jewels, flasks, charms, waystones, tablets, relics,
@@ -12,7 +12,6 @@ import type { CraftDataStore } from "../catalog/data_store.js";
 
 import type { AffixSide, CraftRealm, ItemCategory, ItemRarity, ModDomain } from "../types.js";
 
-const RICH_LINK_RE = /\[[^\]|]+\|([^\]]+)\]|\[([^\]]+)\]/g;
 const RANGE_OR_NUM_RE =
   /\((?<lo>[+-]?\d+(?:\.\d+)?)\s*-\s*(?<hi>[+-]?\d+(?:\.\d+)?)\)|(?<num>[+-]?\d+(?:\.\d+)?)/g;
 const CTRL_ALT_HEADER_RE = /\{\s*(Prefix|Suffix)\s+Modifier\s+"([^"]+)"\s+\(Tier:\s*(\d+)\)/i;
@@ -147,10 +146,7 @@ export interface ItemDocument {
 }
 
 export function cleanRichMarkup(text: string): string {
-  return text.replace(
-    RICH_LINK_RE,
-    (_m, g1: string | undefined, g2: string | undefined) => g1 ?? g2 ?? "",
-  );
+  return stripRichLinks(text);
 }
 
 export function extractValues(text: string): number[] {

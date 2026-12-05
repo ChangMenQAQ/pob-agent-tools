@@ -184,15 +184,96 @@ const SECONDARY_QUALIFIERS: ReadonlySet<string> = new Set([
   "totem",
   "trap",
 ]);
-const CLEAN_PAREN_RE = /[+-]?\([^)]*\)\s*%?\s*(?:to\s+)?/g;
 const CLEAN_LEADING_NUM_RE = /^[+-]?\d+(?:\.\d+)?%?\s*(?:to\s+)?/;
 const MULTI_SPACE_RE = /\s+/g;
-const TIER_PREFIX_RE = /^\s*t(\d+)\b\s*(.*)$/i;
+const LINE_BREAK_RE = /[\r\n\u2028\u2029]/;
+
+function stripParenQualifiers(text: string): string {
+  if (!text.includes("(")) {
+    return text;
+  }
+  let out = "";
+  let cursor = 0;
+  const len = text.length;
+  while (cursor < len) {
+    const open = text.indexOf("(", cursor);
+    if (open === -1) {
+      out += text.slice(cursor);
+      break;
+    }
+    const close = text.indexOf(")", open + 1);
+    if (close === -1) {
+      out += text.slice(cursor);
+      break;
+    }
+    const start =
+      open > cursor && (text.charAt(open - 1) === "+" || text.charAt(open - 1) === "-")
+        ? open - 1
+        : open;
+    out += text.slice(cursor, start);
+    let j = close + 1;
+    while (j < len && /\s/.test(text.charAt(j))) {
+      j += 1;
+    }
+    if (j < len && text.charCodeAt(j) === 37) {
+      j += 1;
+      while (j < len && /\s/.test(text.charAt(j))) {
+        j += 1;
+      }
+    }
+    if (text.startsWith("to", j) && j + 2 < len && /\s/.test(text.charAt(j + 2))) {
+      j += 2;
+      while (j < len && /\s/.test(text.charAt(j))) {
+        j += 1;
+      }
+    }
+    cursor = j;
+  }
+  return out;
+}
+
+function isWordCharCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95
+  );
+}
+
+function parseTierPrefix(rawQ: string): { readonly tier: number; readonly rest: string } | null {
+  if (rawQ.length < 2) {
+    return null;
+  }
+  const first = rawQ.charCodeAt(0);
+  if (first !== 116 && first !== 84) {
+    return null;
+  }
+  let dEnd = 1;
+  while (dEnd < rawQ.length) {
+    const code = rawQ.charCodeAt(dEnd);
+    if (code >= 48 && code <= 57) {
+      dEnd += 1;
+    } else {
+      break;
+    }
+  }
+  if (dEnd === 1) {
+    return null;
+  }
+  if (dEnd < rawQ.length && isWordCharCode(rawQ.charCodeAt(dEnd))) {
+    return null;
+  }
+  const rest = rawQ.slice(dEnd).trimStart();
+  if (LINE_BREAK_RE.test(rest)) {
+    return null;
+  }
+  return { tier: Number(rawQ.slice(1, dEnd)), rest };
+}
 
 export function cleanModPhrase(statText: string, fallback: string): string {
   const firstLn = (statText.split(/\r?\n/)[0] ?? fallback).trim();
-  const clean = firstLn
-    .replace(CLEAN_PAREN_RE, "")
+  const clean = stripParenQualifiers(firstLn)
     .trim()
     .replace(CLEAN_LEADING_NUM_RE, "")
     .trim()
@@ -243,10 +324,9 @@ export function rankTargetSuggestions(
   limit = 6,
 ): string[] {
   const rawQ = translatedQuery.trim();
-  const mTier = TIER_PREFIX_RE.exec(rawQ);
-  const reqTier = mTier !== null ? Number(mTier[1]) : null;
-  const coreQ =
-    ((mTier !== null ? mTier[2] : rawQ) ?? rawQ).trim().toLowerCase() || rawQ.toLowerCase();
+  const mTier = parseTierPrefix(rawQ);
+  const reqTier = mTier !== null ? mTier.tier : null;
+  const coreQ = (mTier !== null ? mTier.rest : rawQ).trim().toLowerCase() || rawQ.toLowerCase();
 
   const allQToks = coreQ.split(/[^a-z0-9]+/).filter((t) => t.length >= 2 && !/^\d+$/.test(t));
   const contentQToks = allQToks.filter((t) => !FILLER_TOKENS.has(t));

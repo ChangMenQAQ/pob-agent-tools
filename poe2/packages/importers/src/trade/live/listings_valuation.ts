@@ -4,6 +4,7 @@ import {
   readOptionalBoolean,
   readOptionalNumber,
   readOptionalString,
+  stripRichLinks,
 } from "@pob4agents/core";
 import {
   DEFAULT_CHAOS_RATE_EX,
@@ -12,7 +13,6 @@ import {
 } from "../../market/cx_valuation.js";
 import { isRecord, roundTo } from "../../shared/guards.js";
 
-const MARKUP_RE = /\[([^\]|]+)\|([^\]]+)\]|\[([^\]|]+)\]/g;
 const MOD_KINDS = [
   "implicit",
   "explicit",
@@ -71,11 +71,7 @@ export interface RobustPriceBand {
 }
 
 export function stripTradeMarkup(text: string): string {
-  return text.replace(
-    MARKUP_RE,
-    (_m, g1: string | undefined, g2: string | undefined, g3: string | undefined) =>
-      g2 ?? g3 ?? g1 ?? "",
-  );
+  return stripRichLinks(text, { strictPipe: true });
 }
 
 function modEntryText(mod: unknown): string {

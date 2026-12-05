@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
+import { trimTrailingChars } from "@pob4agents/core";
 import { resolveCacheDir } from "@pob4agents/updater";
 import {
   createNetHttpClient,
@@ -37,7 +38,7 @@ export function computeClosedHourTs(nowMs = Date.now()): number {
 
 export function buildGggCxHourUrl(hourTs: number, baseUrl: string = GGG_CX_API_BASE): string {
   const aligned = Math.floor(hourTs / 3600) * 3600;
-  return `${baseUrl.replace(/\/+$/, "")}/${aligned}`;
+  return `${trimTrailingChars(baseUrl, "/")}/${aligned}`;
 }
 
 export interface FetchCxPriceBookOptions {

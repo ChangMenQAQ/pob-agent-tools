@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import fs from "node:fs";
 import path from "node:path";
-import { AppError, EXIT_CODES, POB2_ENV_KEYS, validateUrl } from "@pob4agents/core";
+import {
+  AppError,
+  EXIT_CODES,
+  POB2_ENV_KEYS,
+  trimTrailingChars,
+  validateUrl,
+} from "@pob4agents/core";
 import {
   discoverLatestTreeVersion,
   loadClassSpecsFromTree,
@@ -113,7 +119,7 @@ export async function fetchWeGameShare(
   const shareCode = parseWeGameShareUrl(url);
   const body = { share_code: shareCode, area: 0, from_src: "poe2_helper" };
   const client = options.client ?? createNetHttpClient();
-  const base = (options.apiBaseUrl ?? WEGAME_API_BASE).replace(/\/+$/, "");
+  const base = trimTrailingChars(options.apiBaseUrl ?? WEGAME_API_BASE, "/");
   const timeoutMs = options.timeoutMs ?? 15_000;
 
   const callEndpoint = async (method: WeGameMethod): Promise<readonly [WeGameMethod, unknown]> => {

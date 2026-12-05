@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { readOptionalBoolean, readOptionalNumber, readOptionalString } from "@pob4agents/core";
+import {
+  readOptionalBoolean,
+  readOptionalNumber,
+  readOptionalString,
+  trimTrailingChars,
+} from "@pob4agents/core";
 import { createNetHttpClient, isOfflineEnv, type NetHttpClient } from "../http/net_http.js";
 import { isRecord, isUnknownArray, roundTo } from "../shared/guards.js";
 import { DEFAULT_CHAOS_RATE_EX, DEFAULT_DIVINE_RATE_EX } from "./cx_tables.js";
@@ -187,7 +192,7 @@ export async function fetchPoeNinjaUniquePrices(
     // Still allow fresh/cached disk hits without outbound network traffic.
   }
 
-  const baseUrl = (options.baseUrl ?? POE_NINJA_UNIQUE_OVERVIEW_URL).replace(/\/+$/, "");
+  const baseUrl = trimTrailingChars(options.baseUrl ?? POE_NINJA_UNIQUE_OVERVIEW_URL, "/");
   const sep = baseUrl.includes("?") ? "&" : "?";
   const leagueName = options.league.trim() || "Standard";
   const leagueSlug = leagueName.toLowerCase().replace(/[^a-z0-9]+/g, "_");
