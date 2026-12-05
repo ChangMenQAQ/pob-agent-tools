@@ -96,13 +96,20 @@ export {
 
 export {
   type BuyVsCraftOrchestratorReport,
+  type CraftBaseQuoteRarity,
   type CraftForSlotReport,
   type CraftSlotCandidateBundle,
   optimizeCraftForSlot,
   orchestrateBuyVsCraft,
   type SecurableMarketPricer,
   type SecurablePriceQuote,
+  type SecurableQuoteFlexGroup,
+  type SecurableQuoteRequest,
 } from "./craft_orchestrator.js";
+export {
+  orchestrateCraftV2,
+  type V1ComparisonSnapshot,
+} from "./craft_v2_orchestrator.js";
 export {
   computeShortestPathHops,
   discoverRuntimeTreeTopology,

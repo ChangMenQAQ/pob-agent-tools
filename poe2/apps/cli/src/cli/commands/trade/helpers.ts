@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import path from "node:path";
-import type { SecurableMarketPricer, SecurablePriceQuote } from "@pob4agents/analyzer";
+import type {
+  SecurableMarketPricer,
+  SecurablePriceQuote,
+  SecurableQuoteRequest,
+} from "@pob4agents/analyzer";
 import { AppError, EXIT_CODES, echoArg, ownValue } from "@pob4agents/core";
 import { PriceBook } from "@pob4agents/craft";
 import {
   assertNoCookieCliArgs,
+  buildTrade2Shortlink,
   type CxPriceBook,
   createNetHttpClient,
   createTrade2AuthProvider,
   createTrade2Client,
   getGGGRateLimiter,
   isOfflineEnv,
+  loadTrade2MetaBundle as loadLiveTrade2MetaBundle,
   lockSecurableQuery,
   priceSingleItem,
   resolveCxPriceBook,
@@ -23,9 +29,15 @@ import {
   type Trade2DegradedReason,
   type Trade2QueryBody,
   type Trade2Realm,
+  type Trade2StatGroup,
 } from "@pob4agents/schema";
 import { loadTrade2MetaBundle } from "../../../assets/data_loader.js";
 import type { CliCommandContext } from "../../types.js";
+import {
+  buildCraftTargetStatGroups,
+  buildExplicitStatIndex,
+  type Trade2ExplicitStatIndex,
+} from "./craft_pricer_stats.js";
 
 export interface CliTrade2Session {
   readonly authProvider: Trade2AuthProvider;
@@ -309,24 +321,42 @@ export function parseItemTextToSecurableQuery(rawText: string): Trade2QueryBody 
   return buildBasicSecurableQuery({ name, type });
 }
 
-function buildItemPricerQuery(
-  baseName: string,
-  ilvl: number,
-  fracturedOnly: boolean,
-): Trade2QueryBody {
+export function buildItemPricerQuery(options: {
+  readonly baseName: string;
+  readonly ilvl: number;
+  readonly fracturedOnly: boolean;
+  readonly rarityOption?: "normal" | "magic" | "nonunique" | undefined;
+  readonly excludeCorruptedAndMirrored?: boolean | undefined;
+  readonly stats?: readonly Trade2StatGroup[] | undefined;
+}): Trade2QueryBody {
   return lockSecurableQuery({
     query: {
       status: { option: TRADE2_LOCKED_STATUS },
-      type: baseName,
+      type: options.baseName,
       filters: {
+        ...(options.rarityOption !== undefined
+          ? {
+              type_filters: {
+                filters: {
+                  rarity: { option: options.rarityOption },
+                },
+              },
+            }
+          : {}),
         misc_filters: {
           filters: {
-            ilvl: { min: ilvl },
-            ...(fracturedOnly ? { fractured_item: { option: "true" } } : {}),
+            ilvl: { min: options.ilvl },
+            ...(options.excludeCorruptedAndMirrored === true
+              ? {
+                  corrupted: { option: "false" },
+                  mirrored: { option: "false" },
+                }
+              : {}),
+            ...(options.fracturedOnly ? { fractured_item: { option: "true" } } : {}),
           },
         },
       },
-      stats: [],
+      stats: options.stats !== undefined ? [...options.stats] : [],
     },
     sort: { price: "asc" },
   });
@@ -338,7 +368,7 @@ export interface CliSecurableMarketPricer extends SecurableMarketPricer {
 
 /**
  * Adapter wiring `@pob4agents/importers` `priceSingleItem` into `@pob4agents/analyzer`'s
- * `SecurableMarketPricer` for `#23` Buy-vs-Craft and `#18` `craft for-slot`.
+ * `SecurableMarketPricer` for `#23` Buy-vs-Craft, `craft plan-v2`, and `#18` `craft for-slot`.
  */
 export function createCliSecurableMarketPricer(
   ctx: CliCommandContext,
@@ -349,8 +379,16 @@ export function createCliSecurableMarketPricer(
   const session = createCliTrade2Session(ctx);
   const collectedWarnings: string[] = [];
   const seenWarnings = new Set<string>();
+  const pushWarning = (w: string): void => {
+    const trimmed = w.trim();
+    if (trimmed.length > 0 && !seenWarnings.has(trimmed)) {
+      seenWarnings.add(trimmed);
+      collectedWarnings.push(trimmed);
+    }
+  };
   let priceBookPromise: Promise<CxPriceBook> | undefined =
     preResolvedPriceBook !== undefined ? Promise.resolve(preResolvedPriceBook) : undefined;
+  let statIndexPromise: Promise<Trade2ExplicitStatIndex | null> | undefined;
 
   const getPriceBook = (): Promise<CxPriceBook> => {
     if (priceBookPromise === undefined) {
@@ -359,16 +397,38 @@ export function createCliSecurableMarketPricer(
     return priceBookPromise;
   };
 
-  const runQuote = async (
-    baseName: string,
-    ilvl: number,
-    fracturedOnly: boolean,
-  ): Promise<SecurablePriceQuote> => {
+  const getStatIndex = (): Promise<Trade2ExplicitStatIndex | null> => {
+    if (statIndexPromise === undefined) {
+      const envCacheDir = ctx.env.POB2_CACHE_DIR?.trim();
+      const cacheDir =
+        envCacheDir !== undefined && envCacheDir.length > 0
+          ? envCacheDir
+          : path.join(ctx.runtimeDir, "cache");
+      statIndexPromise = loadLiveTrade2MetaBundle(realm, {
+        offline: session.offline,
+        env: ctx.env,
+        cacheDir,
+      })
+        .then((bundle) => buildExplicitStatIndex(bundle.intlStatTextById))
+        .catch(() => null);
+    }
+    return statIndexPromise;
+  };
+
+  const runQuote = async (params: {
+    readonly baseName: string;
+    readonly ilvl: number;
+    readonly fracturedOnly: boolean;
+    readonly rarityOption?: "normal" | "magic" | "nonunique" | undefined;
+    readonly excludeCorruptedAndMirrored?: boolean | undefined;
+    readonly stats?: readonly Trade2StatGroup[] | undefined;
+    readonly statsFilterApplied?: boolean | undefined;
+  }): Promise<SecurablePriceQuote> => {
     const priceBook = await getPriceBook();
     const res = await priceSingleItem({
       realm,
       league,
-      queryBody: buildItemPricerQuery(baseName, ilvl, fracturedOnly),
+      queryBody: buildItemPricerQuery(params),
       currency: "exalted",
       offline: session.offline,
       priceBook,
@@ -380,10 +440,7 @@ export function createCliSecurableMarketPricer(
       note: res.note,
     });
     for (const w of safeWarnings) {
-      if (!seenWarnings.has(w)) {
-        seenWarnings.add(w);
-        collectedWarnings.push(w);
-      }
+      pushWarning(w);
     }
     return {
       statusOption: TRADE2_LOCKED_STATUS,
@@ -391,15 +448,93 @@ export function createCliSecurableMarketPricer(
       medianEx: res.medianPrice ?? null,
       lowEx: res.minPrice ?? null,
       sampleCount: res.sampleCount ?? 0,
+      totalListings: res.totalListings ?? null,
+      ...(params.statsFilterApplied !== undefined
+        ? { statsFilterApplied: params.statsFilterApplied }
+        : {}),
       tradeUrl: res.tradeUrl,
       ...(res.degradedReason !== undefined ? { degradedReason: res.degradedReason } : {}),
     };
   };
 
+  const quoteFinishedItem = async (req: SecurableQuoteRequest): Promise<SecurablePriceQuote> => {
+    // Preserve legacy v1 callers verbatim without loading Trade2 stat metadata or altering query shape
+    if (req.requireStatFilters !== true) {
+      return runQuote({
+        baseName: req.baseName,
+        ilvl: req.ilvl,
+        fracturedOnly: false,
+      });
+    }
+    const statIndex = await getStatIndex();
+    const compiled =
+      statIndex !== null
+        ? buildCraftTargetStatGroups(
+            statIndex,
+            req.targets,
+            req.flexibleGroups,
+            req.targetMinThresholds,
+          )
+        : { statGroups: [], allTargetsMapped: false, unmappedTargets: req.targets };
+    if (!compiled.allTargetsMapped || compiled.statGroups.length === 0) {
+      const fallbackQuery = buildItemPricerQuery({
+        baseName: req.baseName,
+        ilvl: req.ilvl,
+        fracturedOnly: false,
+        rarityOption: "nonunique",
+        excludeCorruptedAndMirrored: true,
+        stats: compiled.statGroups,
+      });
+      const unmappedText =
+        compiled.unmappedTargets.length > 0 ? compiled.unmappedTargets.join("; ") : "无目标词缀";
+      pushWarning(
+        `[finished-quote-skipped] 目标词缀未能全部映射至 Trade2 stat ID（${unmappedText}），已跳过自动成品估价以避免把裸底材价误当成品价；请手动传入 --buy-price。`,
+      );
+      return {
+        statusOption: TRADE2_LOCKED_STATUS,
+        authTier: session.client.getAuthTier(realm),
+        medianEx: null,
+        lowEx: null,
+        sampleCount: 0,
+        totalListings: null,
+        statsFilterApplied: false,
+        tradeUrl: buildTrade2Shortlink(realm, league, fallbackQuery).url,
+      };
+    }
+    return runQuote({
+      baseName: req.baseName,
+      ilvl: req.ilvl,
+      fracturedOnly: false,
+      rarityOption: "nonunique",
+      excludeCorruptedAndMirrored: true,
+      stats: compiled.statGroups,
+      statsFilterApplied: true,
+    });
+  };
+
   return {
-    quoteFinishedItem: (req) => runQuote(req.baseName, req.ilvl, false),
-    quoteFracturedBase: (req) => runQuote(req.baseName, req.ilvl, true),
-    quoteNormalBase: (req) => runQuote(req.baseName, req.ilvl, false),
+    quoteFinishedItem,
+    quoteFracturedBase: (req) =>
+      runQuote({
+        baseName: req.baseName,
+        ilvl: req.ilvl,
+        fracturedOnly: true,
+        ...(req.requireStatFilters === true
+          ? { rarityOption: "nonunique", excludeCorruptedAndMirrored: true }
+          : {}),
+      }),
+    quoteNormalBase: (req) =>
+      runQuote({
+        baseName: req.baseName,
+        ilvl: req.ilvl,
+        fracturedOnly: false,
+        ...(req.requireStatFilters === true
+          ? {
+              rarityOption: req.baseRarity === "any" ? "nonunique" : (req.baseRarity ?? "normal"),
+              excludeCorruptedAndMirrored: true,
+            }
+          : {}),
+      }),
     getTradeWarnings: () => [...collectedWarnings],
   };
 }

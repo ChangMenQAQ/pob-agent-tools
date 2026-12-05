@@ -37,6 +37,7 @@ import {
   runCraftForSlotCommand,
   runCraftSweetspotCommand,
 } from "./m2_m3.js";
+import { runCraftNextV2Command, runCraftPlanV2Command } from "./ssp_v2_cmd.js";
 
 function handleCraftInspect(ctx: CliCommandContext, args: readonly string[]): number {
   const parsed = parseSubFlags(
@@ -540,8 +541,12 @@ async function handleCraftGroup(ctx: CliCommandContext): Promise<number> {
       return handleCraftOdds(ctx, rest);
     case "plan":
       return handleCraftPlan(ctx, rest);
+    case "plan-v2":
+      return runCraftPlanV2Command(ctx, rest);
     case "next":
       return handleCraftNext(ctx, rest);
+    case "next-v2":
+      return runCraftNextV2Command(ctx, rest);
     case "sweetspot":
       return runCraftSweetspotCommand(ctx, rest);
     case "buy-vs-craft":
@@ -553,8 +558,8 @@ async function handleCraftGroup(ctx: CliCommandContext): Promise<number> {
         "POE2-INVALID-ARGS",
         "InvalidArgs",
         sub === undefined
-          ? "Missing craft subcommand. Expected one of: inspect, odds, plan, next, sweetspot, buy-vs-craft, for-slot."
-          : `Unknown craft subcommand '${echoArg(sub)}'. Expected one of: inspect, odds, plan, next, sweetspot, buy-vs-craft, for-slot.`,
+          ? "Missing craft subcommand. Expected one of: inspect, odds, plan, plan-v2, next, next-v2, sweetspot, buy-vs-craft, for-slot."
+          : `Unknown craft subcommand '${echoArg(sub)}'. Expected one of: inspect, odds, plan, plan-v2, next, next-v2, sweetspot, buy-vs-craft, for-slot.`,
         { exitCode: EXIT_CODES.INVALID_ARGS },
       );
   }
@@ -565,7 +570,7 @@ export function registerCraftCommands(registry: CliCommandRegistry): void {
     name: "craft",
     summary:
       "PoE2 0.5.5+ crafting inspector, odds, MDP planner, Buy-vs-Craft (#23), ilvl sweetspot, and craft for-slot M3 (#18).",
-    usage: "<inspect|odds|plan|next|sweetspot|buy-vs-craft|for-slot> [options]",
+    usage: "<inspect|odds|plan|plan-v2|next|next-v2|sweetspot|buy-vs-craft|for-slot> [options]",
     subcommands: [
       {
         name: "inspect",
@@ -587,10 +592,24 @@ export function registerCraftCommands(registry: CliCommandRegistry): void {
         summary: "Solve optimal Bellman MDP crafting route with P50/P80/P95 replay & Buy-vs-Craft.",
       },
       {
+        name: "plan-v2",
+        usage:
+          "--base <Base> [--ilvl 82] (--want <mod>... | --flex <a|b>...) [--base-rarity normal|magic|any] [--jackpot [--jackpot-resale <id>=<ex>]] [--compare-v1]",
+        summary:
+          "Standalone Hypergraph SSP v2 planner: bidirectional pruning, flexible goals, 2D ergonomic gates & multi-routes.",
+      },
+      {
         name: "next",
         usage:
           "(--text <txt> | --file <path> | --clipboard) --want <mod>... [--protect-existing] [--compare-market]",
         summary: "Evaluate optimal next step and stop-loss verdict on an in-progress item.",
+      },
+      {
+        name: "next-v2",
+        usage:
+          "(--text <txt> | --file <path> | --clipboard) (--want <mod>... | --flex <a|b>...) [--jackpot [--jackpot-resale <id>=<ex>]] [--compare-v1]",
+        summary:
+          "Standalone Hypergraph SSP v2 next-step & multi-route stop-loss evaluator on an in-progress item.",
       },
       {
         name: "sweetspot",

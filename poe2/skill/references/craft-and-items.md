@@ -10,7 +10,7 @@ pob2 item db --slot S [--sort CombinedDPS|TotalEHP] [--limit 15] [--no-sanctifie
 ```
 
 ## 2. PoE2 `0.5.5+` Crafting Solver (`pob2 craft`)
-> **Flag Contract**: Crafting target mods ALWAYS use repeatable `--want` (NEVER `--target`; `--target` selects the daemon build slot `main`/`ref`).
+> **Flag Contract**: Crafting target mods use repeatable `--want` (v2 `plan-v2`/`next-v2` accept `--want`, `--flex`, or both; NEVER `--target`, which selects the daemon build slot `main`/`ref`).
 
 ```powershell
 # Standalone base summary works via `--base` without clipboard text
@@ -24,6 +24,11 @@ pob2 craft plan --base "<Base>" --ilvl 82 --want "<mod>" [--want ...] [--base-co
 
 # Optimal next action on an existing rare/magic item (`--protect-existing` guards current keeper mods)
 pob2 craft next (--text "<txt>" | --file f) --want "<mod>" [--want ...] [--protect-existing] [--buy-price P]
+
+# Standalone Hypergraph SSP v2 alternative (accepts --want, --flex, or both; --base-rarity magic|any requires --compare-market and is reference-only—pass --base-cost <ex> manually or use craft next-v2 for an existing magic item)
+pob2 craft plan-v2 --base "<Base>" --ilvl 82 [--want "<mod>"]... [--flex "[K:]<a|b>"]... [--base-cost N] [--compare-market [--base-rarity normal|magic|any]] [--buy-price P] [--fractured-buyout P [--fractured-target "<mod>"]] [--jackpot] [--jackpot-resale <id>=<ex>] [--compare-v1]
+pob2 craft plan-v2 --base "<Base>" --ilvl 82 --want "T2 maximum Life" --flex "2:T1 Fire Resistance|T1 Cold Resistance|T1 Lightning Resistance"
+pob2 craft next-v2 (--text "<txt>" | --file f | --clipboard) [--want "<mod>"]... [--flex "[K:]<a|b>"]... [--buy-price P] [--jackpot] [--compare-v1]
 ```
 
 ## 3. PoE2 `0.5.5+` Crafting Legality & Clipboard Guardrails

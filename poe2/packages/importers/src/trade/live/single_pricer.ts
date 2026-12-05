@@ -35,6 +35,7 @@ export interface PriceSingleItemOptions {
 }
 
 export interface PriceSingleItemResult extends Trade2PriceResult {
+  readonly totalListings?: number | null | undefined;
   readonly band?: RobustPriceBand | undefined;
 }
 
@@ -131,6 +132,7 @@ export async function priceSingleItem(
     ...(band.floorEx !== null ? { minPrice: band.floorEx } : {}),
     ...(band.medianEx !== null ? { medianPrice: band.medianEx } : {}),
     sampleCount: band.sampleCount,
+    ...(searchRes.queryId !== null ? { totalListings: searchRes.total } : {}),
     note: `L1 securable pricing from ${band.distinctAccounts} distinct account(s).`,
     band,
   };

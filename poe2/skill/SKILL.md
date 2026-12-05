@@ -45,7 +45,7 @@ pob2 instill <rank|lookup|bridge> | pob2 rune <rank|inspect> --slot S
 pob2 fix-gaps [--overcap 20] [--chaos-target 0] [--apply] | pob2 spirit [--budget 220] [--apply]
 pob2 trade <link|recommend> --slot S [--league L] [--budget N] [--ehp-weight W]
 pob2 tablet <plan|inspect|regex> [--realm intl|tw|cn] | pob2 regex waystone --avoid "<词>" | --list # 无需 --target
-pob2 craft <inspect|odds|plan|next> --base "<Base>" --ilvl 82 --want "<mod>" [--buy-price P]
+pob2 craft <inspect|odds|plan|plan-v2> --base "<Base>" --ilvl 82 --want "<mod>" | pob2 craft <next|next-v2> --file f --want "<mod>"
 pob2 bootstrap [--proxy URL] [--mirror URL] | pob2 update [--check [--cli]] | pob2 status [--no-start] | pob2 lang [zh-CN|zh-TW|en] | pob2 stop
 ```
 

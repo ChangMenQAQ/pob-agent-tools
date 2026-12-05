@@ -33,12 +33,23 @@ import {
 // Injected Securable Market Pricer Interface (ZERO unmerged importer coupling)
 // ============================================================================
 
+export type CraftBaseQuoteRarity = "normal" | "magic" | "any";
+
+export interface SecurableQuoteFlexGroup {
+  readonly minCount: number;
+  readonly targets: readonly string[];
+  /** Explicit minimum Trade2 stat threshold per candidate (derived from lowest accepted tier). */
+  readonly minThresholds?: readonly (number | undefined)[] | undefined;
+}
+
 export interface SecurablePriceQuote {
   readonly statusOption: typeof TRADE2_LOCKED_STATUS;
   readonly authTier: Trade2AuthTier;
   readonly medianEx: number | null;
   readonly lowEx?: number | null | undefined;
   readonly sampleCount: number;
+  readonly totalListings?: number | null | undefined;
+  readonly statsFilterApplied?: boolean | undefined;
   readonly tradeUrl?: string | undefined;
   readonly degradedReason?: string | undefined;
 }
@@ -47,6 +58,11 @@ export interface SecurableQuoteRequest {
   readonly baseName: string;
   readonly ilvl: number;
   readonly targets: readonly string[];
+  /** Explicit minimum Trade2 stat threshold per target (derived from lowest accepted tier). */
+  readonly targetMinThresholds?: readonly (number | undefined)[] | undefined;
+  readonly flexibleGroups?: readonly SecurableQuoteFlexGroup[] | undefined;
+  readonly baseRarity?: CraftBaseQuoteRarity | undefined;
+  readonly requireStatFilters?: boolean | undefined;
   readonly realm?: Trade2Realm | undefined;
   readonly fracturedModId?: string | undefined;
   readonly statusOption: typeof TRADE2_LOCKED_STATUS;

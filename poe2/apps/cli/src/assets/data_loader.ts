@@ -3,7 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { AppError, EXIT_CODES, echoPath, POB2_ENV_KEYS } from "@pob4agents/core";
-import { CraftDataStore, ModPoolEngine, parseCraftingDataCatalog } from "@pob4agents/craft";
+import {
+  CraftDataStore,
+  type JackpotWhitelistDoc,
+  ModPoolEngine,
+  type ParseJackpotWhitelistOptions,
+  parseCraftingDataCatalog,
+  parseJackpotWhitelistDoc,
+} from "@pob4agents/craft";
 import { findRepoTrade2MetaDir, readTrade2RealmDocs } from "@pob4agents/importers";
 import { locatePoe2Assets } from "@pob4agents/lua-bridge";
 import {
@@ -39,6 +46,7 @@ export interface DataLoadOptions {
 
 const craftEngineCache = new Map<string, ModPoolEngine>();
 const runeCatalogCache = new Map<string, RuneInstillCatalog>();
+const jackpotWhitelistCache = new Map<string, JackpotWhitelistDoc>();
 
 function readJsonFile(filePath: string): unknown {
   const raw = fs.readFileSync(filePath, "utf8");
@@ -93,6 +101,71 @@ export function loadCraftEngine(options: DataLoadOptions = {}): ModPoolEngine {
   const engine = new ModPoolEngine(store);
   craftEngineCache.set(assets.dataDir, engine);
   return engine;
+}
+
+export function loadCraftJackpotWhitelist(
+  customPath?: string | undefined,
+  options: DataLoadOptions & ParseJackpotWhitelistOptions = {},
+): JackpotWhitelistDoc {
+  const isCustom = customPath !== undefined && customPath.trim().length > 0;
+  let filePath: string;
+  if (isCustom) {
+    filePath = path.resolve(options.cwd ?? process.cwd(), customPath.trim());
+    if (!fs.existsSync(filePath)) {
+      throw new AppError(
+        "POE2-INVALID-ARGS",
+        "InvalidArgs",
+        `Jackpot whitelist file not found: ${echoPath(filePath)}`,
+        { exitCode: EXIT_CODES.INVALID_ARGS },
+      );
+    }
+  } else {
+    const assets = locatePoe2Assets({
+      assetsDir: resolveEffectiveAssetsDir(options),
+      startDir: options.cwd,
+      env: options.env,
+    });
+    filePath = path.join(assets.dataDir, "craft_jackpot_whitelist.json");
+    if (!fs.existsSync(filePath)) {
+      throw new AppError(
+        "POE2-ASSET-NOT-FOUND",
+        "AssetMissing",
+        `Required PoE2 jackpot whitelist asset not found: ${echoPath(filePath)}`,
+        { exitCode: EXIT_CODES.ENGINE_UNAVAILABLE },
+      );
+    }
+  }
+
+  const cacheKey = `${filePath}|${options.expectedPatch ?? ""}|${options.knownFamiliesBySlug !== undefined ? "fam" : "nofam"}`;
+  if (!isCustom) {
+    const cached = jackpotWhitelistCache.get(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+  }
+  let rawJson: unknown;
+  try {
+    rawJson = readJsonFile(filePath);
+  } catch (err) {
+    throw new AppError(
+      "POE2-INVALID-ARGS",
+      "InvalidArgs",
+      `Failed to parse jackpot whitelist JSON (${echoPath(filePath)}): ${err instanceof Error ? err.message : String(err)}`,
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+    );
+  }
+  const parsed = parseJackpotWhitelistDoc(rawJson, {
+    expectedPatch: options.expectedPatch,
+    knownBaseSlugs: options.knownBaseSlugs,
+    knownFamiliesBySlug: options.knownFamiliesBySlug,
+  });
+  if (!parsed.ok) {
+    throw parsed.error;
+  }
+  if (!isCustom) {
+    jackpotWhitelistCache.set(cacheKey, parsed.value);
+  }
+  return parsed.value;
 }
 
 export function loadRuneInstillCatalog(options: DataLoadOptions = {}): RuneInstillCatalog {
