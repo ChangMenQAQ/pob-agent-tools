@@ -79,6 +79,22 @@ describe("@pob4agents/analyzer linear audit and XML attribute parsing", () => {
             isPermanent: true,
           },
           {
+            key: "questSecondPlusSameLineMultiline",
+            act: "Act 2",
+            area: "Valley",
+            stat: "+1 to Strength and +2\nto Skill Points",
+            useConfig: true,
+            isPermanent: true,
+          },
+          {
+            key: "questAdversarialNewlineRuns",
+            act: "Act 3",
+            area: "Canyon",
+            stat: `${"+0\n".repeat(20_000)}skill point`,
+            useConfig: true,
+            isPermanent: true,
+          },
+          {
             key: "questAdversarialSpaces",
             act: "Act 2",
             area: "Desert",
@@ -97,8 +113,8 @@ describe("@pob4agents/analyzer linear audit and XML attribute parsing", () => {
         ],
       },
     );
-    assert.equal(audit.missingSkillPointsTotal, 5);
-    assert.equal(audit.checkedCount, 6);
+    assert.equal(audit.missingSkillPointsTotal, 7);
+    assert.equal(audit.checkedCount, 8);
   });
 
   it("parses XML attributes linearly on normal headers and long unclosed identifier runs", () => {

@@ -91,8 +91,12 @@ function extractSkillPointBonus(statText: string): number | null {
   const passiveSkillRe = /passive\s+skill\s+point/gi;
   let nextSkillIdx: number | null = null;
   let nextPassiveIdx: number | null = null;
+  let cachedLineEnd = 0;
 
-  const advanceToAtLeast = (re: RegExp, cached: number | null, minPos: number): number | null => {
+  const advanceToAtLeast = (re: RegExp, cached: number | null, minPos: number): number => {
+    if (cached === -1) {
+      return -1;
+    }
     if (cached !== null && cached >= minPos) {
       return cached;
     }
@@ -100,7 +104,7 @@ function extractSkillPointBonus(statText: string): number | null {
       re.lastIndex = minPos;
     }
     const m = re.exec(statText);
-    return m !== null ? m.index : null;
+    return m !== null ? m.index : -1;
   };
 
   let pos = 0;
@@ -131,19 +135,22 @@ function extractSkillPointBonus(statText: string): number | null {
       pos = digitEnd;
       continue;
     }
-    const lineEnd = findLineEnd(statText, afterWs);
+    if (afterWs >= cachedLineEnd) {
+      cachedLineEnd = findLineEnd(statText, afterWs);
+    }
+    const lineEnd = cachedLineEnd;
     nextSkillIdx = advanceToAtLeast(skillRe, nextSkillIdx, afterWs);
     nextPassiveIdx = advanceToAtLeast(passiveSkillRe, nextPassiveIdx, afterWs);
     if (
-      (nextSkillIdx !== null && nextSkillIdx < lineEnd) ||
-      (nextPassiveIdx !== null && nextPassiveIdx < lineEnd)
+      (nextSkillIdx >= 0 && nextSkillIdx < lineEnd) ||
+      (nextPassiveIdx >= 0 && nextPassiveIdx < lineEnd)
     ) {
       return Number.parseInt(statText.slice(plus + 1, digitEnd), 10);
     }
-    if (nextSkillIdx === null && nextPassiveIdx === null) {
+    if (nextSkillIdx === -1 && nextPassiveIdx === -1) {
       return null;
     }
-    pos = lineEnd;
+    pos = afterWs;
   }
   return null;
 }

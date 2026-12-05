@@ -386,63 +386,69 @@ const ACTIVE_SPEC_ATTR_RE = /\bactiveSpec\s*=\s*["']\s*(\d+)\s*["']/i;
 const NODES_ATTR_RE = /\bnodes\s*=\s*["']([^"']*)["']/i;
 const FIRST_SPEC_NODES_RE = /<Spec\b[^>]*\bnodes\s*=\s*["']([^"']*)["']/i;
 
-/**
- * Strip `<!-- ... -->` XML comments in linear time, including comments re-formed
- * across splice boundaries (e.g. `<!<!--x-->--<!--y--><Spec/>-->`).
- */
-function stripXmlComments(xmlText: string): string {
-  if (!xmlText.includes("<!--")) {
-    return xmlText;
+function stripXmlCommentsOnce(text: string): string {
+  let out = "";
+  let cursor = 0;
+  let removed = false;
+  while (cursor < text.length) {
+    const open = text.indexOf("<!--", cursor);
+    if (open === -1) {
+      out += text.slice(cursor);
+      break;
+    }
+    const close = text.indexOf("-->", open + 4);
+    if (close === -1) {
+      out += text.slice(cursor);
+      break;
+    }
+    out += text.slice(cursor, open);
+    cursor = close + 3;
+    removed = true;
   }
+  return removed ? out : text;
+}
+
+function collapseDeepXmlCommentSplices(text: string): string {
   const out: number[] = [];
-  const openStack: Array<{ readonly pos: number; readonly fromSplice: boolean }> = [];
-  const len = xmlText.length;
-
-  for (let i = 0; i < len; i += 1) {
-    const ch = xmlText.charCodeAt(i);
+  let openPos = -1;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
     out.push(ch);
-    const outLen = out.length;
-
-    if (
-      ch === 45 &&
-      outLen >= 4 &&
-      out[outLen - 4] === 60 &&
-      out[outLen - 3] === 33 &&
-      out[outLen - 2] === 45
-    ) {
-      const top = openStack[openStack.length - 1];
-      const isLiteral =
-        i >= 3 &&
-        xmlText.charCodeAt(i - 3) === 60 &&
-        xmlText.charCodeAt(i - 2) === 33 &&
-        xmlText.charCodeAt(i - 1) === 45;
-      if (top === undefined || top.fromSplice) {
-        openStack.push({ pos: outLen - 4, fromSplice: !isLiteral });
+    const n = out.length;
+    if (openPos === -1) {
+      if (ch === 45 && n >= 4 && out[n - 4] === 60 && out[n - 3] === 33 && out[n - 2] === 45) {
+        openPos = n - 4;
       }
-      continue;
-    }
-
-    if (
-      ch === 62 &&
-      openStack.length > 0 &&
-      outLen >= 3 &&
-      out[outLen - 3] === 45 &&
-      out[outLen - 2] === 45
-    ) {
-      const top = openStack[openStack.length - 1];
-      if (top !== undefined && outLen - top.pos >= 7) {
-        openStack.pop();
-        out.length = top.pos;
-      }
+    } else if (ch === 62 && n - openPos >= 7 && out[n - 3] === 45 && out[n - 2] === 45) {
+      out.length = openPos;
+      openPos = -1;
     }
   }
-
   let result = "";
   const chunkSize = 8192;
   for (let start = 0; start < out.length; start += chunkSize) {
     result += String.fromCharCode(...out.slice(start, start + chunkSize));
   }
   return result;
+}
+
+/**
+ * Strip `<!-- ... -->` XML comments in linear time, matching fixed-point removal across
+ * nested splice boundaries while guaranteeing zero residual complete comments.
+ */
+function stripXmlComments(xmlText: string): string {
+  let cur = xmlText;
+  for (let pass = 0; pass < 8; pass += 1) {
+    if (!cur.includes("<!--")) {
+      return cur;
+    }
+    const next = stripXmlCommentsOnce(cur);
+    if (next === cur) {
+      return cur;
+    }
+    cur = next;
+  }
+  return cur.includes("<!--") ? collapseDeepXmlCommentSplices(cur) : cur;
 }
 
 /**

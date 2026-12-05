@@ -53,12 +53,23 @@ describe("@pob4agents/importers linear parsing and XML comment sanitization", ()
       '<Tree activeSpec="1"><!<!---->--><!--x--><Spec nodes="999"/>--><Spec nodes="1"/></Tree>';
     assert.equal(findActiveSpecAttrs(nestedEmptyComment), ' nodes="1"/');
 
+    const splicedShortCommentClose =
+      '<Tree activeSpec="1"><!<!-->-->--><Spec nodes="999"/><!--><Spec nodes="1"/></Tree>';
+    assert.equal(findActiveSpecAttrs(splicedShortCommentClose), ' nodes="1"/');
+
+    const threeLevelSplice =
+      '<Tree activeSpec="1"><!<!<!--1-->--a-->--<!<!--2-->--b--><Spec nodes="999"/>--><Spec nodes="1"/></Tree>';
+    assert.equal(findActiveSpecAttrs(threeLevelSplice), ' nodes="1"/');
+
     const literalInnerOpen =
       '<Tree activeSpec="1"><!-- outer <!-- inner --><Spec nodes="1"/></Tree>';
     assert.equal(findActiveSpecAttrs(literalInnerOpen), ' nodes="1"/');
 
     const deepSpliced50k = `<Tree activeSpec="1">${"<!".repeat(12_500)}<!--x-->${"--".repeat(12_500)}--><Spec nodes="7"/></Tree>`;
     assert.equal(findActiveSpecAttrs(deepSpliced50k), ' nodes="7"/');
+
+    const deepClosingBomb50k = `<Tree activeSpec="1">${"<!".repeat(10_000)}<!--x-->${"-->".repeat(10_000)}<Spec nodes="7"/></Tree>`;
+    assert.equal(findActiveSpecAttrs(deepClosingBomb50k), ' nodes="7"/');
 
     const unclosed = "<!--".repeat(12_500);
     assert.equal(findActiveSpecAttrs(unclosed), undefined);
