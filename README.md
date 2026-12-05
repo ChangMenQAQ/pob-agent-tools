@@ -108,8 +108,9 @@
 > [!CAUTION]
 > **安装防暴走红线（触发即停，严禁自行硬磕）**
 > - **禁逆向与拆包**：严禁逆向宿主客户端（如解包 Electron `app.asar`）翻找 Skill 目录，严禁拆解 `pob` / `pob2` 可执行文件或重写下载器；不确定客户端 Skill 路径时直接问用户。
-> - **网络失败快速熔断**：无代理直连 GitHub 失败超过 2 次立即停手——装 PoE2 先切下方官方 GitCode 安装源（`POB2_SOURCE=gitcode`）；若仍受阻或装 PoE1，询问用户配置 `POB_PROXY` / `POB_GITHUB_MIRROR`（PoE2 对应 `POB2_PROXY` / `POB2_GITHUB_MIRROR`），或让用户手动下载后走 `pob bootstrap --from-dir` / `pob2 bootstrap --from-dir`；严禁自写本地代理、分片续传或长轮询下载脚本。
-> - **权限被拒逃生路径**：写入 `%LOCALAPPDATA%\pob4agents`（PoE1）或 `%LOCALAPPDATA%\pob4agents2`（PoE2）报 `WinError 5` / `Errno 13` / `EACCES`（多为杀毒软件或客户端沙箱拦截）时，直接将 `POB_RUNTIME_DIR`（PoE1）或 `POB2_RUNTIME_DIR`（PoE2）设为当前工作区可写目录后重试，严禁尝试提权或绕过 `pob bootstrap` / `pob2 bootstrap`。
+> - **网络失败快速熔断**：中文 / 中国大陆环境装 PoE2（`pob2`）请直接优先走下方官方 GitCode 安装源（`POB2_SOURCE=gitcode`）；无代理直连 GitHub 失败或卡顿超过 2 次立即停手——装 PoE2 切 GitCode 源，若仍受阻或装 PoE1（`pob` 暂无 GitCode 源），询问用户配置 `POB_PROXY` / `POB_GITHUB_MIRROR`（PoE2 对应 `POB2_PROXY` / `POB2_GITHUB_MIRROR`），或让用户手动下载后走 `pob bootstrap --from-dir` / `pob2 bootstrap --from-dir`；严禁自写本地代理、分片续传或长轮询下载脚本。
+> - **权限被拒逃生路径**：仅在写入 `%LOCALAPPDATA%\pob4agents`（PoE1）或 `%LOCALAPPDATA%\pob4agents2`（PoE2）报 `WinError 5` / `Errno 13` / `EACCES`（多为杀毒软件或客户端沙箱拦截目录写权限）时，直接将 `POB_RUNTIME_DIR`（PoE1）或 `POB2_RUNTIME_DIR`（PoE2）设为当前工作区可写目录后重试，严禁尝试提权或绕过 `pob bootstrap` / `pob2 bootstrap`。
+> - **Windows 沙箱 TLS 拦截逃生路径**：若在受限 Windows 客户端沙箱（如 DeepSeek Harness）中执行 `irm` / `curl` 访问多个站点（含国内源）均报「接收时发生错误」（`The underlying connection was closed: An unexpected error occurred on a receive`）或 `SEC_E_NO_CREDENTIALS (0x8009030e)`，说明沙箱拦截了 Windows Schannel TLS 凭证，改设运行目录无效。切勿反复排查网络——直接申请完全访问权限完成安装与挂载 Skill，或请用户在系统普通 PowerShell 窗口执行一键安装命令后再回到客户端。
 
 ### 1. 安装 CLI（PoE1 与 PoE2 分开安装，均无需 Python / Node.js）
 
@@ -128,6 +129,8 @@
 
 #### 流放之路 2（命令 `pob2`，详见 [`poe2/README.md`](poe2/README.md)）
 
+中文 / 中国大陆环境请跳过下方 GitHub 直连命令，**直接优先使用下一节的 GitCode 官方安装源**（`$env:POB2_SOURCE="gitcode"` 搭配 `pob2 bootstrap --source gitcode`）；切勿因为能打开 GitHub 网页或 `raw.githubusercontent.com` 就推断 GitHub Release 大体积归档下载也会快。
+
 - **Windows x64**：
   ```powershell
   irm https://raw.githubusercontent.com/exilemoulei/pob4agents/main/install-poe2.ps1 | iex
@@ -142,7 +145,7 @@
 > [!WARNING]
 > 不要把 GitCode 仓库首页地址（`https://gitcode.com/exilemoulei/pob4agents`）填进 `POB_GITHUB_MIRROR` 或 `POB2_GITHUB_MIRROR`——这两个变量只接受 GitHub 反代前缀，填仓库主页会拼出无效 URL。
 
-- **PoE2（`pob2`，已支持官方 GitCode 安装源）**：直连 GitHub 不稳定时直接改用下面命令（同样强校验 Ed25519 签名与 SHA256）：
+- **PoE2（`pob2`，中文 / 中国大陆环境直接优先走官方 GitCode 安装源）**：直接运行下面命令安装 CLI，随后执行 `pob2 bootstrap --source gitcode` 初始化引擎（同样强校验 Ed25519 签名与 SHA256）：
   - **Windows x64**：
     ```powershell
     $env:POB2_SOURCE="gitcode"; irm https://raw.gitcode.com/exilemoulei/pob4agents/raw/main/install-poe2.ps1 | iex
@@ -171,10 +174,10 @@
   - 默认显示语言为简体中文（`zh-CN`）。请按用户语言顺手切换：繁体用户运行 `pob lang zh-TW`，英文用户运行 `pob lang en`（支持简繁英离线秒切，也可用 `POB_LANG` 覆盖；引擎未带的语言会被拒绝）。
 - **PoE2（`pob2`）**：
   ```powershell
-  pob2 bootstrap
+  pob2 bootstrap          # 中文 / 中国大陆环境优先跑：pob2 bootstrap --source gitcode
   pob2 status
   ```
-  - `pob2 bootstrap` 自动下载精简版 PoB2 计算引擎。国内直连在 `poe2-v0.1.3+` 上可直接运行 `pob2 bootstrap --source gitcode`（或 `POB2_SOURCE=gitcode pob2 bootstrap`）从 GitCode 拉取双归档；现网 `0.1.2` 或其他弱网环境配合 `--proxy http://127.0.0.1:<端口>`、`POB2_PROXY`、`--mirror <url>` / `POB2_GITHUB_MIRROR` 或 `--from-dir "<本地目录>"` 离线导入。
+  - `pob2 bootstrap` 自动下载精简版 PoB2 计算引擎。中文 / 中国大陆环境在 `poe2-v0.1.3+` 上请直接优先运行 `pob2 bootstrap --source gitcode`（或 `POB2_SOURCE=gitcode pob2 bootstrap`）从 GitCode 拉取双归档；现网 `0.1.2` 或其他弱网环境配合 `--proxy http://127.0.0.1:<端口>`、`POB2_PROXY`、`--mirror <url>` / `POB2_GITHUB_MIRROR` 或 `--from-dir "<本地目录>"` 离线导入。
   - 使用 `--mirror` 时默认自动探测 `raw.githubusercontent.com` 直连分流（直连通时不把大量 `raw` 请求打给公益镜像，防止 429），中断后 `.staging` 会按 SHA-1 自动断点续传；详见下方排障环境变量。
   - 默认显示语言为简体中文（`zh-CN`），按需切换运行 `pob2 lang zh-TW` 或 `pob2 lang en`。
 - 确认 `pob status` / `pob2 status` 返回版本与引擎就绪状态后再进入下一步。

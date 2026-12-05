@@ -109,7 +109,8 @@
 > **安装防暴走红线（触发即停，严禁自行硬磕）**
 > - **禁逆向与拆包**：严禁逆向宿主客户端（如解包 Electron `app.asar`）翻找 Skill 目录，严禁拆解 `pob` 可执行文件或重写下载器；不确定客户端 Skill 路径时直接问用户。
 > - **网络失败快速熔断**：无代理直连 GitHub 失败超过 2 次立即停手，询问用户配置 `POB_PROXY` / `POB_GITHUB_MIRROR`，或让用户手动下载后走 `pob bootstrap --from-dir`；严禁自写本地代理、分片续传或长轮询下载脚本。
-> - **权限被拒逃生路径**：写入 `%LOCALAPPDATA%\pob4agents` 报 `WinError 5` / `Errno 13`（多为杀毒软件或客户端沙箱拦截）时，直接将 `POB_RUNTIME_DIR` 设为当前工作区可写目录后重试，严禁尝试提权或绕过 `pob bootstrap`。
+> - **权限被拒逃生路径**：仅在写入 `%LOCALAPPDATA%\pob4agents` 报 `WinError 5` / `Errno 13` / `EACCES`（多为杀毒软件或客户端沙箱拦截目录写权限）时，直接将 `POB_RUNTIME_DIR` 设为当前工作区可写目录后重试，严禁尝试提权或绕过 `pob bootstrap`。
+> - **Windows 沙箱 TLS 拦截逃生路径**：若在受限 Windows 客户端沙箱（如 DeepSeek Harness）中执行 `irm` / `curl` 访问多个站点均报「接收时发生错误」（`The underlying connection was closed: An unexpected error occurred on a receive`）或 `SEC_E_NO_CREDENTIALS (0x8009030e)`，说明沙箱拦截了 Windows Schannel TLS 凭证，改设 `POB_RUNTIME_DIR` 无效。切勿反复排查网络——直接申请完全访问权限完成安装与挂载 Skill，或请用户在系统普通 PowerShell 窗口执行一键安装命令后再回到客户端。
 
 ### 1. 安装 `pob4agents`（命令 `pob`，无需 Python）
 

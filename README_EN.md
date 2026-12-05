@@ -119,8 +119,9 @@ Confirm whether the user wants PoE1, PoE2, or both (ask first if unspecified), t
 > [!CAUTION]
 > **Hard Stop Guardrails (Stop Immediately — Never Brute-Force)**
 > - **No reverse-engineering or unpacking**: NEVER unpack or inspect host clients (e.g., Electron `app.asar`) to hunt for a skills directory, and NEVER unpack the `pob` / `pob2` executable or build your own downloader. If you aren't sure where your client's skills folder is, ask the user directly.
-> - **Fail fast on GitHub network errors**: If direct (non-proxied) GitHub requests fail more than twice, STOP immediately. For PoE2, try the official GitCode source below (`POB2_SOURCE=gitcode`); if still blocked or installing PoE1, ask the user to configure `POB_PROXY` / `POB_GITHUB_MIRROR` (`POB2_PROXY` / `POB2_GITHUB_MIRROR` for PoE2), or have them download manually and run `pob bootstrap --from-dir` / `pob2 bootstrap --from-dir`. NEVER write custom local proxies, chunked resumers, or long-polling download scripts.
-> - **Escape hatch for permission denied**: If writing to `%LOCALAPPDATA%\pob4agents` (PoE1) or `%LOCALAPPDATA%\pob4agents2` (PoE2) fails with `WinError 5` / `Errno 13` / `EACCES` (commonly blocked by antivirus or a client sandbox), set `POB_RUNTIME_DIR` (PoE1) or `POB2_RUNTIME_DIR` (PoE2) to a writable directory inside the current workspace and retry. Do NOT attempt privilege escalation or try to bypass `pob bootstrap` / `pob2 bootstrap`.
+> - **Fail fast on GitHub network errors**: In Chinese / mainland China environments, install PoE2 (`pob2`) directly from the official GitCode source below (`POB2_SOURCE=gitcode`). If direct (non-proxied) GitHub requests fail or stall more than twice, STOP immediately: switch PoE2 to GitCode; if still blocked or installing PoE1 (`pob` has no GitCode source), ask the user to configure `POB_PROXY` / `POB_GITHUB_MIRROR` (`POB2_PROXY` / `POB2_GITHUB_MIRROR` for PoE2), or have them download manually and run `pob bootstrap --from-dir` / `pob2 bootstrap --from-dir`. NEVER write custom local proxies, chunked resumers, or long-polling download scripts.
+> - **Escape hatch for permission denied**: When *only* writing to `%LOCALAPPDATA%\pob4agents` (PoE1) or `%LOCALAPPDATA%\pob4agents2` (PoE2) fails with `WinError 5` / `Errno 13` / `EACCES` (commonly blocked by antivirus or a client directory sandbox), set `POB_RUNTIME_DIR` (PoE1) or `POB2_RUNTIME_DIR` (PoE2) to a writable directory inside the current workspace and retry. Do NOT attempt privilege escalation or try to bypass `pob bootstrap` / `pob2 bootstrap`.
+> - **Escape hatch for Windows sandbox TLS blocks**: If `irm` / `curl` inside a restricted Windows client sandbox (such as DeepSeek Harness) fails across multiple sites (including domestic sources) with `The underlying connection was closed: An unexpected error occurred on a receive` (「接收时发生错误」) or `SEC_E_NO_CREDENTIALS (0x8009030e)`, the sandbox is blocking Windows Schannel TLS credentials and changing the runtime directory will NOT help. Do NOT repeatedly troubleshoot the network — directly request full access permission to run installation and mount the Skill, or ask the user to run the one-line install command in a normal system PowerShell window and then return to the client.
 
 ### 1. Install the CLI (PoE1 & PoE2 Installed Separately; No Python / Node.js Required)
 
@@ -139,6 +140,8 @@ All official installers verify the release's Ed25519 signature and SHA-256 check
 
 #### Path of Exile 2 (command: `pob2`, see [`poe2/README_EN.md`](poe2/README_EN.md))
 
+In Chinese / mainland China environments, skip direct GitHub downloads and **prioritize the official GitCode source in the next section directly** (`$env:POB2_SOURCE="gitcode"` + `pob2 bootstrap --source gitcode`); never infer that GitHub Release large-archive downloads will be fast just because a GitHub web page or `raw.githubusercontent.com` loads.
+
 - **Windows x64**:
   ```powershell
   irm https://raw.githubusercontent.com/exilemoulei/pob4agents/main/install-poe2.ps1 | iex
@@ -153,7 +156,7 @@ All official installers verify the release's Ed25519 signature and SHA-256 check
 > [!WARNING]
 > Do NOT put the GitCode repository homepage (`https://gitcode.com/exilemoulei/pob4agents`) into `POB_GITHUB_MIRROR` or `POB2_GITHUB_MIRROR` — those variables expect a GitHub reverse-proxy prefix and will produce invalid URLs with a GitCode homepage.
 
-- **PoE2 (`pob2`, official GitCode source supported)**: if GitHub is unreachable, run the GitCode installer directly (still verifies Ed25519 signature and SHA-256):
+- **PoE2 (`pob2`, prioritize official GitCode source in Chinese / mainland China environments)**: run the GitCode installer directly and pair it with `pob2 bootstrap --source gitcode` (still verifies Ed25519 signature and SHA-256):
   - **Windows x64**:
     ```powershell
     $env:POB2_SOURCE="gitcode"; irm https://raw.gitcode.com/exilemoulei/pob4agents/raw/main/install-poe2.ps1 | iex
@@ -183,11 +186,11 @@ Run for the installed track(s):
   - `pob` defaults to Simplified Chinese (`zh-CN`), so **run `pob lang en` for English users** (or `pob lang zh-TW` for Traditional Chinese; `POB_LANG` overrides with instant hot-reload).
 - **PoE2 (`pob2`)**:
   ```powershell
-  pob2 bootstrap
+  pob2 bootstrap          # In Chinese / mainland China environments, prioritize: pob2 bootstrap --source gitcode
   pob2 lang en
   pob2 status
   ```
-  - `pob2 bootstrap` downloads the slim PoB2 engine. On `poe2-v0.1.3+`, use `pob2 bootstrap --source gitcode` (or `POB2_SOURCE=gitcode pob2 bootstrap`) for zero-GitHub dual-archive installs; on `0.1.2` or restricted networks, pass `--proxy`, `POB2_PROXY`, `--mirror <url>` / `POB2_GITHUB_MIRROR`, or `--from-dir "<local-path>"`.
+  - `pob2 bootstrap` downloads the slim PoB2 engine. In Chinese / mainland China environments on `poe2-v0.1.3+`, prioritize `pob2 bootstrap --source gitcode` (or `POB2_SOURCE=gitcode pob2 bootstrap`) directly for zero-GitHub dual-archive installs; on `0.1.2` or restricted networks, pass `--proxy`, `POB2_PROXY`, `--mirror <url>` / `POB2_GITHUB_MIRROR`, or `--from-dir "<local-path>"`.
   - When `--mirror` is set, `pob2` automatically probes direct `raw.githubusercontent.com` reachability so raw engine files skip public mirrors when direct access works (preventing HTTP 429), and `.staging` resumes interrupted downloads by SHA-1. See the troubleshooting env vars below for tuning flags.
   - Switch display language with `pob2 lang en` / `pob2 lang zh-TW` / `pob2 lang zh-CN`.
 - Verify that `pob status` / `pob2 status` reports the version and a ready engine before continuing.
