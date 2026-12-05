@@ -1,5 +1,23 @@
 # Changelog (`pob4agents2` / `pob2`)
 
+## v0.1.6
+
+### 中文
+
+- 做装求解器升级到 CraftSolver v2：新增独立超图 SSP v2 引擎与 jackpot 单一真值源，`pob2 craft plan-v2` / `next-v2` 按阶段编排多步制作路径并接 Trade2 实时查价（含 `securable` 定价），旧版 `craft` 查询行为零回归。
+- WeGame 导入修复：自带技能（granted skills）正确绑定 `source` 并与 `questRewards` 对齐，补齐 `customMods` 空集回退、复合余项占位符与多行任务点累计/分层取消，护符禁用与 `what-if` 非派生字段不再丢失，charm/state/jewel 元数据保留。
+- 安全与只读加固：清零 65 条历史 TypeScript CodeQL 告警（多项式 ReDoS 改为 O(n) 线性扫描器、读写原型污染守卫），Lua 探针与 CoW 刷新增加守卫，`update --check` 与引擎检查严格零写盘。
+- 引擎与 CI：新增 Linux 真实 PoB2 引擎 CI 作业，强化 Spirit RPC 与精简清单路径校验，CI 引擎缓存未命中时强制 bootstrap，窗口/护符状态陷阱修正。
+- 发布通道：正式版 `poe2-v*` Release 发布后自动接管仓库 `/releases/latest`（预发布与草稿仍保持 `--latest=false`），PoE1 安装脚本与自更新链路改为读取 `bucket/pob.json`，两轨发布互不干扰。
+
+### English
+
+- CraftSolver v2: a standalone hypergraph SSP v2 engine with a jackpot SSOT now backs `pob2 craft plan-v2` / `next-v2`, which orchestrate multi-step crafting paths by stage and price them live through Trade2 (`securable` included); legacy `craft` queries behave exactly as before.
+- WeGame import fixes: granted skills bind their `source` correctly and line up with `questRewards`; empty `customMods` fallbacks, composite remainder placeholders, and multi-line quest point accumulation/cancellation are fixed, charm disabling and non-derived `what-if` fields are preserved, and charm/state/jewel metadata survives the round trip.
+- Security and read-only hardening: all 65 historical TypeScript CodeQL alerts are cleared (polynomial ReDoS replaced with O(n) linear scanners, prototype-pollution guards on read and write); Lua probes and CoW flushing gained guards; `update --check` and engine checks are strictly zero-write.
+- Engine and CI: a new Linux live PoB2 engine CI job, stricter Spirit RPC and slim-manifest path validation, forced bootstrap when the CI engine cache misses, and window/charm state trap fixes.
+- Release channel: stable `poe2-v*` releases now take over the repository's `/releases/latest` after publishing (prereleases and drafts stay `--latest=false`), while the PoE1 installers and self-updater read `bucket/pob.json`, so the two tracks no longer compete.
+
 ## v0.1.5
 
 ### 中文
