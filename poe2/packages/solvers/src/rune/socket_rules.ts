@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { AppError, EXIT_CODES, err, ok, type Result } from "@pob4agents/core";
+import {
+  AppError,
+  EXIT_CODES,
+  err,
+  ok,
+  parseAllocatesLine,
+  parseColonHeaderValue,
+  type Result,
+} from "@pob4agents/core";
 import {
   lookupRune,
   type RuneEntry,
@@ -8,13 +16,47 @@ import {
 } from "./catalog.js";
 
 const OVERRIDE_RE = /^this item gains bonuses from socketed items as though it was a? ?(.+)$/i;
-const AUGMENT_EFFECT_RE = /(\d+)% increased effect of socketed items\b/gi;
-const RUNE_EFFECT_RE = /(\d+)% increased effect of socketed runes\b/gi;
-const SOUL_CORE_EFFECT_RE = /(\d+)% increased effect of socketed soul cores\b/gi;
-const IMPLICITS_RE = /^Implicits:\s*(\d+)\s*$/i;
-const SOCKETS_RE = /^Sockets:\s*(.+)$/i;
-const RUNE_HEADER_RE = /^Rune:\s*(.+)$/i;
-const ALLOCATES_RE = /^(?:\{[^}]+\})*allocates\s+(.+)$/i;
+const IMPLICITS_RE = /^Implicits:\s*(\d+)$/i;
+
+function isWordCharCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95
+  );
+}
+
+function sumPrecedingIntegers(text: string, suffixLower: string): number {
+  const low = text.toLowerCase();
+  let sum = 0.0;
+  let pos = 0;
+  while (pos < low.length) {
+    const idx = low.indexOf(suffixLower, pos);
+    if (idx === -1) {
+      break;
+    }
+    const endIdx = idx + suffixLower.length;
+    if (endIdx < low.length && isWordCharCode(low.charCodeAt(endIdx))) {
+      pos = endIdx;
+      continue;
+    }
+    let start = idx;
+    while (start > 0) {
+      const code = low.charCodeAt(start - 1);
+      if (code >= 48 && code <= 57) {
+        start -= 1;
+      } else {
+        break;
+      }
+    }
+    if (start < idx) {
+      sum += Number.parseFloat(text.slice(start, idx));
+    }
+    pos = endIdx;
+  }
+  return sum;
+}
 
 const CASTER_TYPES: ReadonlySet<string> = new Set(["wand", "staff", "sceptre"]);
 const MARTIAL_WEAPON_TYPES: ReadonlySet<string> = new Set([
@@ -101,21 +143,9 @@ export function parseSocketedEffectModifiers(rawText: string): readonly [number,
   let corePct = 0.0;
   for (const line of rawText.split(/\r?\n/)) {
     const cleaned = line.trim().replace(/^\{[^}]+\}/, "");
-    for (const m of cleaned.matchAll(AUGMENT_EFFECT_RE)) {
-      if (m[1] !== undefined) {
-        itemPct += Number.parseFloat(m[1]);
-      }
-    }
-    for (const m of cleaned.matchAll(RUNE_EFFECT_RE)) {
-      if (m[1] !== undefined) {
-        runePct += Number.parseFloat(m[1]);
-      }
-    }
-    for (const m of cleaned.matchAll(SOUL_CORE_EFFECT_RE)) {
-      if (m[1] !== undefined) {
-        corePct += Number.parseFloat(m[1]);
-      }
-    }
+    itemPct += sumPrecedingIntegers(cleaned, "% increased effect of socketed items");
+    runePct += sumPrecedingIntegers(cleaned, "% increased effect of socketed runes");
+    corePct += sumPrecedingIntegers(cleaned, "% increased effect of socketed soul cores");
   }
   return [itemPct, runePct, corePct];
 }
@@ -241,21 +271,18 @@ export function resolveItemAugmentTypes(opts: ResolveAugmentTypesOptions): Socke
       continue;
     }
     if (inHeader) {
-      const sm = SOCKETS_RE.exec(st);
-      if (sm !== null && sm[1] !== undefined) {
-        const toks = sm[1]
+      const socketsVal = parseColonHeaderValue(st, "Sockets");
+      if (socketsVal !== null) {
+        const toks = socketsVal
           .split(/[\s-]+/)
           .map((t) => t.trim().toUpperCase())
           .filter((t) => t.length > 0);
         runeSockets = toks.filter((t) => t === "S").length;
         jewelSockets = toks.filter((t) => t === "J").length;
       }
-      const rm = RUNE_HEADER_RE.exec(st);
-      if (rm !== null && rm[1] !== undefined) {
-        const rname = rm[1].trim();
-        if (rname.length > 0 && rname.toLowerCase() !== "none") {
-          existingRunes.push(rname);
-        }
+      const rname = parseColonHeaderValue(st, "Rune");
+      if (rname !== null && rname.toLowerCase() !== "none") {
+        existingRunes.push(rname);
       }
     }
   }
@@ -476,7 +503,7 @@ export function applyRunesToItemRaw(
 
   const outHeader: string[] = [];
   for (const ln of rawText.split(/\r?\n/)) {
-    if (!RUNE_HEADER_RE.test(ln.trim())) {
+    if (parseColonHeaderValue(ln, "Rune") === null) {
       outHeader.push(ln);
     }
   }
@@ -499,7 +526,7 @@ export function applyRunesToItemRaw(
   let insertHdrAt: number | null = null;
   for (let i = 0; i < outHeader.length; i += 1) {
     const ln = outHeader[i];
-    if (ln !== undefined && SOCKETS_RE.test(ln.trim())) {
+    if (ln !== undefined && parseColonHeaderValue(ln, "Sockets") !== null) {
       insertHdrAt = i + 1;
       break;
     }
@@ -528,7 +555,11 @@ export function applyRunesToItemRaw(
   const impEnd = Math.min(outHeader.length, impStart + origImplicitCount);
   const keepModLine = (ln: string): boolean => {
     const st = ln.trim();
-    return !st.toLowerCase().includes("{rune}") && !SOCKETS_RE.test(st) && !IMPLICITS_RE.test(st);
+    return (
+      !st.toLowerCase().includes("{rune}") &&
+      parseColonHeaderValue(st, "Sockets") === null &&
+      !IMPLICITS_RE.test(st)
+    );
   };
   const keptImplicits = outHeader.slice(impStart, impEnd).filter(keepModLine);
   const tailAfter = outHeader.slice(impEnd).filter(keepModLine);
@@ -540,9 +571,9 @@ export function applyRunesToItemRaw(
 
 export function extractExistingAnoint(rawText: string): string | null {
   for (const ln of rawText.split(/\r?\n/)) {
-    const m = ALLOCATES_RE.exec(ln.trim());
-    if (m !== null && m[1] !== undefined) {
-      return m[1].trim();
+    const notable = parseAllocatesLine(ln);
+    if (notable !== null) {
+      return notable;
     }
   }
   return null;
@@ -563,7 +594,7 @@ export function applyAnointToAmuletRaw(rawText: string, notableName: string): Re
   const allocLine = `{enchant}Allocates ${notableName.trim()}`;
   const impIdx = lines.findIndex((ln) => IMPLICITS_RE.test(ln.trim()));
   if (impIdx < 0) {
-    const cleaned = lines.filter((ln) => !ALLOCATES_RE.test(ln.trim()));
+    const cleaned = lines.filter((ln) => parseAllocatesLine(ln) === null);
     cleaned.push("Implicits: 1", allocLine);
     return ok(cleaned.join("\n"));
   }
@@ -571,8 +602,8 @@ export function applyAnointToAmuletRaw(rawText: string, notableName: string): Re
   const origCount = m !== null && m[1] !== undefined ? Number.parseInt(m[1], 10) : 0;
   const impStart = impIdx + 1;
   const impEnd = Math.min(lines.length, impStart + origCount);
-  const kept = lines.slice(impStart, impEnd).filter((ln) => !ALLOCATES_RE.test(ln.trim()));
-  const tail = lines.slice(impEnd).filter((ln) => !ALLOCATES_RE.test(ln.trim()));
+  const kept = lines.slice(impStart, impEnd).filter((ln) => parseAllocatesLine(ln) === null);
+  const tail = lines.slice(impEnd).filter((ln) => parseAllocatesLine(ln) === null);
   const newImps = [allocLine, ...kept];
   lines[impIdx] = `Implicits: ${newImps.length}`;
   lines.splice(impStart, lines.length - impStart, ...newImps, ...tail);

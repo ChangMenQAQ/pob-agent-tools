@@ -293,10 +293,25 @@ export interface ExcludedSpiritOption {
 }
 
 function normalizeSpiritOptionBaseName(label: string): string {
-  return label
-    .replace(/\s*\(\d+\s*Spirit\)\s*$/i, "")
-    .trim()
-    .toLowerCase();
+  const trimmed = label.trim();
+  if (trimmed.endsWith(")")) {
+    const open = trimmed.lastIndexOf("(");
+    if (open >= 0) {
+      const inner = trimmed.slice(open + 1, -1);
+      if (
+        inner.length > "spirit".length &&
+        inner.charCodeAt(0) >= 48 &&
+        inner.charCodeAt(0) <= 57 &&
+        inner.toLowerCase().endsWith("spirit")
+      ) {
+        const digits = inner.slice(0, inner.length - "spirit".length).trimEnd();
+        if (digits.length > 0 && /^\d+$/.test(digits)) {
+          return trimmed.slice(0, open).trim().toLowerCase();
+        }
+      }
+    }
+  }
+  return trimmed.toLowerCase();
 }
 
 /**

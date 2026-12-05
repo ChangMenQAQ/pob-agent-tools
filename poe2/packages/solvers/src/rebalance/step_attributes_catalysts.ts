@@ -185,6 +185,33 @@ export function solveAttributeRespec(
   };
 }
 
+function stripBraceTags(text: string): string {
+  if (!text.includes("{")) {
+    return text;
+  }
+  let out = "";
+  let cursor = 0;
+  while (cursor < text.length) {
+    const open = text.indexOf("{", cursor);
+    if (open === -1) {
+      out += text.slice(cursor);
+      break;
+    }
+    const close = text.indexOf("}", open + 1);
+    if (close === -1) {
+      out += text.slice(cursor);
+      break;
+    }
+    if (close === open + 1) {
+      out += text.slice(cursor, close + 1);
+    } else {
+      out += text.slice(cursor, open);
+    }
+    cursor = close + 1;
+  }
+  return out;
+}
+
 export function estimateCatalystGains(
   rawText: string,
   catalystName: string,
@@ -217,7 +244,7 @@ export function estimateCatalystGains(
     if (low.includes("{enchant}") || low.includes("{rune}")) {
       continue;
     }
-    const cleaned = st.replace(/\{[^}]+\}/g, "").trim();
+    const cleaned = stripBraceTags(st).trim();
     for (const [pat, keys] of matchers) {
       for (const m of cleaned.matchAll(pat)) {
         if (m[1] === undefined) {
