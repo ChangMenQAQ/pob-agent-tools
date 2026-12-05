@@ -178,7 +178,7 @@ export function assetUrl(
 
 /**
  * Resolve latest stable `poe2-vX.Y.Z` tag via static `bucket/pob2.json`
- * (GitHub or GitCode; never `/releases/latest` so PoE1 releases remain isolated).
+ * (GitHub or GitCode channel discovery; does not rely on `/releases/latest` redirects).
  */
 export async function latestReleaseTag(options: ReleaseFetchOptions = {}): Promise<string | null> {
   const fetcher = resolveHttpFetcher(options);

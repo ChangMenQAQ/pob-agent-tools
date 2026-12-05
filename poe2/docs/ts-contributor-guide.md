@@ -251,6 +251,6 @@ PoE2 发版由 `.github/workflows/release-poe2.yml` 驱动（触发条件为匹�
 
 1. **前置门禁**：跑通 `check_layout.py`、`lint`、`arch-lint`、`typecheck`、`test` 与全量 Python-free `golden-parity`。
 2. **5 平台独立 SEA 矩阵**：在 `windows-x64`、`macos-arm64`、`macos-x64`、`linux-x64`、`linux-arm64` 上由 `apps/cli/scripts/build-sea.mjs` 打包单文件 `pob2` / `pob2.exe` + `cpu_worker.cjs` + `assets/ssot/` + `LICENSE` + `ATTRIBUTION.md`（Windows 附 `koffi.node`；macOS 自动执行 `codesign --remove-signature` -> `NODE_SEA` 注入 -> ad-hoc 签名；Linux/macOS 由 `apps/cli/scripts/build-posix-runtime.sh` 编译并随包附带固定版本 LuaJIT `2460b3f` + `luautf8 0.1.6` 至 `runtime/bin/`，同时产出 4 份独立 POSIX runtime 压缩包供 `updater` 使用）。
-3. **签名与发布保护**：由纯 Node 脚本 `apps/cli/scripts/release-tools.mjs` 生成 `SHA256SUMS.txt` 并进行 Ed25519 签名（`SHA256SUMS.txt.sig`），使用 `--latest=false` 发布 GitHub Release 并执行 `/releases/latest` 防劫持检查（确保 `/releases/latest` 始终归 PoE1），自动更新 `bucket/pob2.json`（Scoop），随后由 `mirror-gitcode.yml` 同步至官方 GitCode 镜像（`https://gitcode.com/exilemoulei/pob4agents`）。
+3. **签名与发布校验**：由纯 Node 脚本 `apps/cli/scripts/release-tools.mjs` 生成 `SHA256SUMS.txt` 并进行 Ed25519 签名（`SHA256SUMS.txt.sig`），正式 `poe2-v*` 发版使用 `--latest` 接管 GitHub `/releases/latest`（draft 与 prerelease 仍保持 `--latest=false`），并通过 `latest-check` 校验 `/releases/latest` 指向 `poe2-v[0-9]*`；客户端更新仍以 `bucket/pob2.json` 为渠道发现真源。发版后自动更新 `bucket/pob2.json`（Scoop），并由 `mirror-gitcode.yml` 同步至官方 GitCode 镜像（`https://gitcode.com/exilemoulei/pob4agents`）。
 
 [^1]: `poe2/apps/cli/scripts/build-sea.mjs` 仅在 esbuild 打包配置中声明 `external: ["koffi"]`，CLI 源码本身不直接依赖或导入 `koffi`。

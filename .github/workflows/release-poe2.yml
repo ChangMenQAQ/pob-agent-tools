@@ -4,10 +4,10 @@ name: Release (PoE2 Pure SEA)
 #   + 5-platform SEA builds (windows-x64, macos-arm64, macos-x64, linux-x64, linux-arm64; zero Python/PyPI)
 #   -> assemble (SHA256SUMS.txt; dry runs sign with a throwaway key and verify all 18 assets)
 #   -> sign (tag runs only, environment "release-poe2": sign with POE2_RELEASE_SIGNING_KEY and verify)
-#   -> publish (draft, attest, upload, verify uploaded, publish with --latest=false so PoE1 /releases/latest
-#      is never hijacked)
+#   -> publish (draft, attest, upload, verify uploaded; promote stable poe2-v* to /releases/latest,
+#      keeping prereleases and drafts --latest=false)
 #   -> mirror-gitcode (dispatch the GitCode mirror: a GITHUB_TOKEN-published release never triggers it)
-#   -> latest-check (verify /releases/latest still names a PoE1 v* release) + installer tests
+#   -> latest-check (verify /releases/latest names a PoE2 poe2-v* release) + installer tests
 #   -> Scoop PR (bucket/pob2.json).
 on:
   push:
@@ -591,13 +591,13 @@ jobs:
           gh release download "$TAG" --dir "$RUNNER_TEMP/uploaded"
           node poe2/apps/cli/scripts/release-tools.mjs verify --dir "$RUNNER_TEMP/uploaded" --version "$VERSION"
 
-      - name: Publish (never hijack /releases/latest)
-        # PoE2 releases ALWAYS pass --latest=false so PoE1's /releases/latest channel stays isolated.
+      - name: Publish
+        # Stable PoE2 releases promote /releases/latest; prereleases and drafts stay --latest=false.
         run: |
           if [ "$PRERELEASE" = true ]; then
             gh release edit "$TAG" --draft=false --prerelease --latest=false
           else
-            gh release edit "$TAG" --draft=false --latest=false
+            gh release edit "$TAG" --draft=false --latest
           fi
 
   mirror-gitcode:
@@ -665,7 +665,7 @@ jobs:
           fi
 
   latest-check:
-    name: Check /releases/latest still names a PoE1 release
+    name: Check /releases/latest names a PoE2 release
     needs: [prepare, publish]
     runs-on: ubuntu-latest
     permissions:
@@ -682,9 +682,9 @@ jobs:
             exit 1
           fi
           case "$latest" in
-            v[0-9]*) echo "/releases/latest is $latest (PoE1)." ;;
+            poe2-v[0-9]*) echo "/releases/latest is $latest (PoE2)." ;;
             *)
-              echo "::error::/releases/latest is $latest, not a PoE1 v* release. Mark the newest v* release as latest: gh release edit <v-tag> --latest"
+              echo "::error::/releases/latest is $latest, not a PoE2 poe2-v* release. Mark the newest stable poe2-v* release as latest: gh release edit <poe2-v-tag> --latest"
               exit 1
               ;;
           esac
