@@ -275,9 +275,15 @@ local function check_weapon_set_swap_gaps(build)
 				end
 			end
 		end
+		local populated
+		if use_second then
+			populated = ws2_pop
+		else
+			populated = ws1_pop
+		end
 		return {
 			weaponSet = use_second and 2 or 1,
-			populated = use_second and ws2_pop or ws1_pop,
+			populated = populated,
 			spirit = sp_tot,
 			spiritUnreserved = sp_unres,
 			spiritReserved = sp_tot - sp_unres,
@@ -295,7 +301,12 @@ local function check_weapon_set_swap_gaps(build)
 	if not ok then return { checked = false, error = tostring(ws1) } end
 	local cur_ws = orig_sw and ws2 or ws1
 	local oth_ws = orig_sw and ws1 or ws2
-	local oth_pop = orig_sw and ws1_pop or ws2_pop
+	local oth_pop
+	if orig_sw then
+		oth_pop = ws1_pop
+	else
+		oth_pop = ws2_pop
+	end
 	local new_attr = false
 	if oth_pop then
 		for _, a in ipairs(ATTRS) do

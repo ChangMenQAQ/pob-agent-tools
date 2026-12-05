@@ -359,4 +359,88 @@ describe("@pob4agents/updater GitCode cold-cache HEAD guard, empty-body retry, a
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it("keeps checkOnly strictly read-only with read-only runtimeDir, offline mode, and pending .bak state", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-checkonly-ro-"));
+    try {
+      const readOnlyFsOps = {
+        mkdirSync: () => {
+          throw Object.assign(new Error("EACCES: read-only fs"), { code: "EACCES" });
+        },
+        writeFileSync: () => {
+          throw Object.assign(new Error("EACCES: read-only fs"), { code: "EACCES" });
+        },
+        unlinkSync: () => {
+          throw Object.assign(new Error("EACCES: read-only fs"), { code: "EACCES" });
+        },
+      };
+
+      // 1. Missing runtimeDir + read-only fsOps under checkOnly (online & offline): zero disk writes/dirs.
+      const nonExistentRt = path.join(tmpRoot, "never-created-rt");
+      const missingOnline = await checkAndApplyUpdates({
+        runtimeDir: nonExistentRt,
+        checkOnly: true,
+        runtimeDirFsOps: readOnlyFsOps,
+        platform: "win32",
+        env: {},
+      });
+      assert.equal(missingOnline.state, STATE_BOOTSTRAP_MISSING);
+      assert.equal(fs.existsSync(nonExistentRt), false);
+
+      const missingOffline = await checkAndApplyUpdates({
+        runtimeDir: nonExistentRt,
+        checkOnly: true,
+        offline: true,
+        runtimeDirFsOps: readOnlyFsOps,
+        platform: "win32",
+        env: {},
+      });
+      assert.equal(missingOffline.state, STATE_BOOTSTRAP_MISSING);
+      assert.equal(missingOffline.offline, true);
+      assert.equal(fs.existsSync(nonExistentRt), false);
+
+      // 2. Valid engine with pre-existing update_state.json and interrupted .bak: checkOnly + offline
+      // must leave update_state.json byte-identical, leave .bak untouched, and create zero lock files.
+      const rt = path.join(tmpRoot, "rt-valid");
+      const eng = path.join(rt, "engine");
+      fs.mkdirSync(path.join(eng, "PoE2"), { recursive: true });
+      fs.mkdirSync(path.join(eng, "Data", "bridge"), { recursive: true });
+      fs.mkdirSync(path.join(eng, ".bak", "PoE2"), { recursive: true });
+      fs.writeFileSync(path.join(eng, "PoE2", "Launch.lua"), "-- current\n", "utf8");
+      fs.writeFileSync(path.join(eng, "PoE2", "lua51.dll"), "MZ", "utf8");
+      fs.writeFileSync(path.join(eng, "PoE2", "zlib1.dll"), "MZ", "utf8");
+      fs.writeFileSync(path.join(eng, "Data", "bridge", "bridge.lua"), "-- bridge\n", "utf8");
+      fs.writeFileSync(
+        path.join(eng, ".bak", "PoE2", "Launch.lua"),
+        "-- backup sentinel\n",
+        "utf8",
+      );
+
+      const stateFile = path.join(rt, "update_state.json");
+      const sentinelState = `${JSON.stringify({ game: "poe2", state: STATE_UP_TO_DATE, releaseTag: "poe2-v0.1.5" })}\n`;
+      fs.writeFileSync(stateFile, sentinelState, "utf8");
+
+      const offlineCheck = await checkAndApplyUpdates({
+        runtimeDir: rt,
+        engineDir: eng,
+        checkOnly: true,
+        offline: true,
+        runtimeDirFsOps: readOnlyFsOps,
+        platform: "win32",
+        env: {},
+      });
+      assert.equal(offlineCheck.state, STATE_UP_TO_DATE);
+      assert.equal(offlineCheck.offline, true);
+      assert.equal(fs.readFileSync(stateFile, "utf8"), sentinelState);
+      assert.equal(
+        fs.readFileSync(path.join(eng, "PoE2", "Launch.lua"), "utf8"),
+        "-- current\n",
+        "checkOnly must not run recoverIdleEngine to move .bak files",
+      );
+      assert.equal(fs.existsSync(path.join(eng, ".bak", "PoE2", "Launch.lua")), true);
+      assert.equal(fs.existsSync(path.join(eng, ".update_poe2.lock")), false);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

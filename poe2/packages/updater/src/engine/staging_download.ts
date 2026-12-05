@@ -2,8 +2,12 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { EXIT_CODES } from "@pob4agents/core";
-import { LARGE_DOWNLOAD_IDLE_TIMEOUT_MS, resolveDownloadConcurrency } from "../constants.js";
+import { ENGINE_SUBDIR, EXIT_CODES } from "@pob4agents/core";
+import {
+  LARGE_DOWNLOAD_IDLE_TIMEOUT_MS,
+  POB2_BUNDLE_MAX_BYTES,
+  resolveDownloadConcurrency,
+} from "../constants.js";
 import { UpdateAppError } from "../errors.js";
 import { atomicWriteFile } from "../json_io.js";
 import {
@@ -30,6 +34,7 @@ export interface DownloadStagingOptions {
   readonly limiter?: AdaptiveConcurrencyLimiter | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly idleTimeoutMs?: number | undefined;
+  readonly maxFileBytes?: number | undefined;
   readonly maxAttempts?: number | undefined;
   readonly baseBackoffMs?: number | undefined;
   readonly maxBackoffMs?: number | undefined;
@@ -80,19 +85,29 @@ function resolveSafeStagingPath(rootDir: string, localRel: string): string {
 }
 
 /**
- * Prepare `.staging` for resumable download: preserve real directory `PoE2/`
- * so SHA-1-valid engine files are reused across retries, while removing symlinks,
- * stale `_extract/`, and stray top-level orphans left by interrupted runs.
+ * Prepare `.staging` for resumable download: preserve the active game subtree
+ * (`PoE2/` or flat root when `gameSubdir === ""`) so SHA-1-valid engine files
+ * are reused across retries, while removing symlinks, stale `_extract/`, and
+ * stray top-level orphans left by interrupted runs.
  */
-export function prepareResumableStagingDir(stagingDir: string): void {
+export function prepareResumableStagingDir(
+  stagingDir: string,
+  gameSubdir: string = ENGINE_SUBDIR,
+): void {
   const resolved = path.resolve(stagingDir);
   removeIfNonDirectory(resolved);
   fs.mkdirSync(resolved, { recursive: true });
   for (const entry of fs.readdirSync(resolved, { withFileTypes: true })) {
-    if (entry.name === "PoE2" && entry.isDirectory() && !entry.isSymbolicLink()) {
+    if (gameSubdir.length > 0) {
+      if (entry.name === gameSubdir && entry.isDirectory() && !entry.isSymbolicLink()) {
+        continue;
+      }
+      fs.rmSync(path.join(resolved, entry.name), { recursive: true, force: true });
       continue;
     }
-    fs.rmSync(path.join(resolved, entry.name), { recursive: true, force: true });
+    if (entry.isSymbolicLink() || entry.name === "_extract" || entry.name.startsWith("_gitcode_")) {
+      fs.rmSync(path.join(resolved, entry.name), { recursive: true, force: true });
+    }
   }
 }
 
@@ -168,11 +183,14 @@ export async function downloadManifestEntriesToStaging(
   const platform = options.platform ?? process.platform;
   const resolvedStaging = path.resolve(stagingDir);
   removeIfNonDirectory(resolvedStaging);
-  const poe2StagingDir = path.join(resolvedStaging, "PoE2");
-  removeIfNonDirectory(poe2StagingDir);
-  fs.mkdirSync(poe2StagingDir, { recursive: true });
+  const gameSubdir = options.gameSubdir ?? ENGINE_SUBDIR;
+  const targetStagingDir =
+    gameSubdir.length > 0 ? path.join(resolvedStaging, gameSubdir) : resolvedStaging;
+  if (gameSubdir.length > 0) {
+    removeIfNonDirectory(targetStagingDir);
+  }
+  fs.mkdirSync(targetStagingDir, { recursive: true });
 
-  const gameSubdir = options.gameSubdir ?? "PoE2";
   const resolvedTargets: Array<{
     readonly entry: ManifestFileEntry;
     readonly rel: string;
@@ -180,14 +198,14 @@ export async function downloadManifestEntriesToStaging(
   }> = [];
   const expectedPathKeys = new Set<string>();
   for (const entry of entries) {
-    const outPath = resolveSafeStagingPath(poe2StagingDir, entry.localRel);
+    const outPath = resolveSafeStagingPath(targetStagingDir, entry.localRel);
     const normRel = entry.localRel.replaceAll("\\", "/");
     const rel = gameSubdir.length > 0 ? path.posix.join(gameSubdir, normRel) : normRel;
     expectedPathKeys.add(normalizePathKey(outPath, platform));
     resolvedTargets.push({ entry, rel, outPath });
   }
 
-  pruneStagingOrphans(poe2StagingDir, expectedPathKeys, platform);
+  pruneStagingOrphans(targetStagingDir, expectedPathKeys, platform);
 
   const pending: typeof resolvedTargets = [];
   for (const item of resolvedTargets) {
@@ -222,6 +240,10 @@ export async function downloadManifestEntriesToStaging(
       now: options.now,
     });
   const idleTimeoutMs = options.idleTimeoutMs ?? LARGE_DOWNLOAD_IDLE_TIMEOUT_MS;
+  const maxFileBytes =
+    options.maxFileBytes !== undefined && Number.isFinite(options.maxFileBytes)
+      ? Math.max(0, Math.floor(options.maxFileBytes))
+      : POB2_BUNDLE_MAX_BYTES;
   const maxWorkers = Math.max(1, Math.min(initialConcurrency, pending.length));
   let nextIdx = 0;
   let hasError = false;
@@ -250,7 +272,7 @@ export async function downloadManifestEntriesToStaging(
     });
     const resp = await fetchWithRetry(
       url,
-      { idleTimeoutMs, signal: batchController.signal },
+      { idleTimeoutMs, maxBytes: maxFileBytes, signal: batchController.signal },
       {
         fetcher: options.fetcher,
         label: item.entry.localRel,
@@ -267,6 +289,21 @@ export async function downloadManifestEntriesToStaging(
     );
     if (batchController.signal.aborted) {
       return null;
+    }
+    if (resp.body.byteLength > maxFileBytes) {
+      throw new UpdateAppError(
+        "POE2-UPDATE-ERROR",
+        `Downloaded file '${item.entry.localRel}' exceeds maximum allowed size (${resp.body.byteLength} > ${maxFileBytes} bytes).`,
+        {
+          exitCode: EXIT_CODES.INVALID_ARGS,
+          details: {
+            file: item.entry.localRel,
+            bytes: resp.body.byteLength,
+            maxBytes: maxFileBytes,
+            reason: "max_bytes_exceeded",
+          },
+        },
+      );
     }
     if (!verifyPobSha1(resp.body, item.entry.sha1)) {
       const got = crypto.createHash("sha1").update(resp.body).digest("hex");

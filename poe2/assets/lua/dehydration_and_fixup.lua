@@ -6,6 +6,14 @@ local H = require("pob_host")
 local now_ms, get_build = H.now_ms, H.get_build
 local M = {}
 
+local function get_shields()
+	local loaded = package.loaded.poe2_shields
+	if type(loaded) == "table" then return loaded end
+	local ok, mod = pcall(require, "poe2_shields")
+	if ok and type(mod) == "table" then return mod end
+	return nil
+end
+
 local function tr_zh(s)
 	if type(s) ~= "string" or s == "" or type(PobToolsTranslateDisplay) ~= "function" then return nil end
 	local zh = PobToolsTranslateDisplay(s)
@@ -55,7 +63,13 @@ local function handle_eval_honest_dehydration(_params)
 		end
 		for i = 1, 3 do
 			local sl = items_tab and items_tab.slots and items_tab.slots["Charm " .. i]
-			if sl then sl.active = disable_charms and false or saved_charms[i] end
+			if sl then
+				if disable_charms then
+					sl.active = false
+				else
+					sl.active = saved_charms[i]
+				end
+			end
 		end
 	end
 
@@ -237,8 +251,25 @@ local function collect_spirit_breakdown(build)
 	local env = (ct and ct.calcsEnv) or (ct and ct.mainEnv)
 	if not env or not env.player or not env.player.breakdown or not env.player.breakdown.SpiritReserved then
 		local ok_c, built = pcall(calcs.buildOutput, build, "CALCS")
-		if ok_c and type(built) == "table" and built.player then
+		local has_output = ok_c and type(built) == "table" and type(built.player) == "table" and type(built.player.output) == "table"
+		if has_output then
 			env = built
+		else
+			local shields = get_shields()
+			if shields and type(shields.record_main_output_fault) == "function" then
+				local reason
+				if not ok_c then
+					reason = "collect_spirit_breakdown CALCS buildOutput failed: " .. tostring(built)
+				else
+					reason = "collect_spirit_breakdown CALCS buildOutput returned nil player.output (#2529)"
+				end
+				shields.record_main_output_fault(ct, reason)
+			end
+			if ok_c and type(built) == "table" and type(built.player) == "table" then
+				env = built
+			elseif ct then
+				env = ct.calcsEnv or ct.mainEnv
+			end
 		end
 	end
 	local player = env and env.player or {}

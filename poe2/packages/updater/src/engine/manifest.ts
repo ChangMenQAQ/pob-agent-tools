@@ -2,7 +2,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { EXIT_CODES, ownValue } from "@pob4agents/core";
+import { ENGINE_SUBDIR, EXIT_CODES, ownValue } from "@pob4agents/core";
 import { POB2_DEFAULT_BRANCH, rewriteGithubUrl } from "../constants.js";
 import { UpdateAppError } from "../errors.js";
 
@@ -344,6 +344,14 @@ export function buildManifestFileUrl(
   });
 }
 
+function joinManifestRel(rootDir: string, localRel: string): string {
+  const parts = localRel
+    .replaceAll("\\", "/")
+    .split("/")
+    .filter((seg) => seg.length > 0);
+  return path.join(rootDir, ...parts);
+}
+
 export function diffPobManifest(
   poe2Dir: string,
   remoteManifest: PobManifest,
@@ -357,7 +365,7 @@ export function diffPobManifest(
   const poe2 = path.resolve(poe2Dir);
   const verifyLocalSha1 = options.verifyLocalSha1 ?? true;
   const slim = options.slim ?? false;
-  const gameSubdir = options.gameSubdir ?? "PoE2";
+  const gameSubdir = options.gameSubdir ?? ENGINE_SUBDIR;
 
   let localManifest: PobManifest | null = null;
   const localManifestPath = path.join(poe2, "manifest.xml");
@@ -374,7 +382,7 @@ export function diffPobManifest(
 
   const toDownload: ManifestFileEntry[] = [];
   for (const entry of Object.values(remoteManifest.files)) {
-    const localPath = path.join(poe2, entry.localRel);
+    const localPath = joinManifestRel(poe2, entry.localRel);
     let stat: fs.Stats;
     try {
       stat = fs.statSync(localPath);
@@ -408,7 +416,9 @@ export function diffPobManifest(
   const toDelete: string[] = [];
   if (localManifest !== null) {
     const remoteRels = new Set(
-      Object.values(remoteManifest.files).map((e) => e.localRel.toLowerCase()),
+      Object.values(remoteManifest.files).map((e) =>
+        e.localRel.replaceAll("\\", "/").toLowerCase(),
+      ),
     );
     if (slim && remoteManifest.rawXml.length > 0) {
       try {
@@ -417,24 +427,32 @@ export function diffPobManifest(
           includeWin32Runtime: options.includeWin32Runtime,
         });
         for (const e of Object.values(full.files)) {
-          remoteRels.add(e.localRel.toLowerCase());
+          remoteRels.add(e.localRel.replaceAll("\\", "/").toLowerCase());
         }
       } catch {
         // Ignore full manifest re-parse error.
       }
     }
     for (const oldEntry of Object.values(localManifest.files)) {
+      const normRel = oldEntry.localRel.replaceAll("\\", "/");
       if (
-        !remoteRels.has(oldEntry.localRel.toLowerCase()) &&
-        fs.existsSync(path.join(poe2, oldEntry.localRel))
+        !remoteRels.has(normRel.toLowerCase()) &&
+        fs.existsSync(joinManifestRel(poe2, oldEntry.localRel))
       ) {
-        const normRel = oldEntry.localRel.replaceAll("\\", "/");
         toDelete.push(gameSubdir.length > 0 ? path.posix.join(gameSubdir, normRel) : normRel);
       }
     }
   }
 
   return { toDownload, toDelete };
+}
+
+function isRegularFile(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
 }
 
 function isNonEmptyRegularFile(filePath: string): boolean {
@@ -446,14 +464,18 @@ function isNonEmptyRegularFile(filePath: string): boolean {
   }
 }
 
+function isTreeDataRel(localRel: string): boolean {
+  return localRel.replaceAll("\\", "/").toLowerCase().startsWith("treedata/");
+}
+
 function isTreeDataLuaRel(localRel: string): boolean {
   return TREE_DATA_LUA_RE.test(localRel.replaceAll("\\", "/").toLowerCase());
 }
 
 /**
- * Returns true when `manifest.xml` is missing/corrupt/truncated, any slim file
- * listed in the local manifest is missing or empty, or any `TreeData/<ver>/*.lua`
- * file fails its SHA-1 check.
+ * Returns true when `manifest.xml` is missing/empty/corrupt/truncated, any slim
+ * file listed in the local manifest is missing, any `TreeData/` file is empty,
+ * or any `TreeData/<ver>/*.lua` file fails its SHA-1 check.
  */
 export function hasIncompleteLocalSlimFiles(
   poe2Dir: string,
@@ -470,15 +492,19 @@ export function hasIncompleteLocalSlimFiles(
       slim: true,
     });
     for (const entry of Object.values(localManifest.files)) {
-      const localPath = path.join(poe2, entry.localRel);
-      if (!isNonEmptyRegularFile(localPath)) {
-        return true;
-      }
-      if (
-        isTreeDataLuaRel(entry.localRel) &&
-        entry.sha1.length > 0 &&
-        !verifyPobSha1(fs.readFileSync(localPath), entry.sha1)
-      ) {
+      const localPath = joinManifestRel(poe2, entry.localRel);
+      if (isTreeDataRel(entry.localRel)) {
+        if (!isNonEmptyRegularFile(localPath)) {
+          return true;
+        }
+        if (
+          isTreeDataLuaRel(entry.localRel) &&
+          entry.sha1.length > 0 &&
+          !verifyPobSha1(fs.readFileSync(localPath), entry.sha1)
+        ) {
+          return true;
+        }
+      } else if (!isRegularFile(localPath)) {
         return true;
       }
     }
