@@ -3,12 +3,41 @@
 // Worker Adapter & Version Stamp
 // ============================================================================
 
+export {
+  createBridgeClientWorkerAdapter,
+  createBuildSourceResolver,
+  ensureCodeAndXml,
+  extractNotesFromXmlFallback,
+  parseBuildInfoFromXml,
+  resolveFullPoe2BuildSource,
+} from "./bridge_adapter.js";
+export {
+  augmentPostLoadFixups,
+  type BridgeLoadClient,
+  type BridgeLoadWithFixupsResult,
+  buildLoadFixupExtras,
+  computeTreeDisconnectedFixup,
+  detectNonShamanBondedFromXml,
+  mergeUniqueWarnings,
+  runBridgeLoadWithFixups,
+} from "./load_fixups.js";
+export {
+  cxToCraftPriceBook,
+  findRepoSsotFile,
+  loadCraftEngineFromDir,
+  loadCraftJackpotWhitelistFromFile,
+  loadRelicPoolFromFile,
+  loadRuneInstillCatalogFromDir,
+  loadTrade2MetaBundleFromDir,
+  loadWaystoneBricksFromFile,
+  resolveDefaultLeagueFromMetaDir,
+  type SsotFixtureFile,
+} from "./ssot_loaders.js";
 export { buildVersionStamp, TARGET_GAME_PATCH } from "./version_stamp.js";
 export {
   type AnalyzerWorker,
   createInMemorySlotHistory,
   createTransportWorkerAdapter,
-  type InMemorySlotHistory,
   makeNoOpError,
   roundTo,
   type SlotHistoryAdapter,
@@ -44,6 +73,19 @@ export {
   evaluateManaSustainabilityCurve,
 } from "./audit/mana_limbs.js";
 export { probeAndTriageRedText, triageRedTextProbe } from "./audit/red_text.js";
+export {
+  appendRedTextGateWarningIfNeeded,
+  clearSlotRedTextGate,
+  ensureSlotRedTextGate,
+  markSlotRedTextProbeDegraded,
+  RED_TEXT_PROBE_DEGRADED_PREFIX,
+  RED_TEXT_PROBE_DEGRADED_WARNING,
+  type RedTextGateSlotState,
+  recordSlotRedTextAck,
+  refreshSlotRedTextGate,
+  resolveSlotRedTextGateWarning,
+  updateSlotRedTextGate,
+} from "./audit/red_text_gate.js";
 export { detectWorkerResOverrideLines } from "./audit/res_override.js";
 export {
   auditDirtyConfigAttribution,
@@ -57,7 +99,6 @@ export {
 // ============================================================================
 
 export {
-  type BuildSourceResolver,
   compareBuilds,
   diffBuilds,
   diffBuildXmls,
@@ -79,6 +120,7 @@ export {
 // CoW `what-if` (`equip | tree | skill | config | apply`) + #TG-TS3 `POE2-NO-OP`
 // ============================================================================
 
+export type { WhatIfMutationSpec } from "./what_if/spec.js";
 export {
   parseConfigValue,
   runWhatIf,
