@@ -26,6 +26,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Repo = "exilemoulei/pob4agents"
@@ -315,7 +316,8 @@ if ($SelfTest) {
     if ($MetadataTimeoutSec -le 0 -or $ArchiveTimeoutSec -lt $MetadataTimeoutSec -or -not (Get-Command Download-File).Parameters.ContainsKey("TimeoutSec") -or -not (Get-Command Resolve-LatestTag).Parameters.ContainsKey("TimeoutSec")) {
         throw "Timeout self-test failed"
     }
-    Write-Host "Ed25519 + mirror + source + pure-SEA + timeout self-test passed (RFC 8032 vectors, PowerShell $($PSVersionTable.PSVersion))."
+    if ($ProgressPreference -ne "SilentlyContinue") { throw "ProgressPreference self-test failed" }
+    Write-Host "Ed25519 + mirror + source + pure-SEA + timeout + progress self-test passed (RFC 8032 vectors, PowerShell $($PSVersionTable.PSVersion))."
     return
 }
 

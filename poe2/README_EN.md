@@ -27,14 +27,18 @@ Every official install path verifies `SHA256SUMS.txt` and its Ed25519 signature 
   ```
 
 > [!TIP]
-> **Official GitCode Mirror (`https://gitcode.com/exilemoulei/pob4agents`)**
-> If GitHub downloads are slow or blocked, switch to the official GitCode mirror (same Ed25519 `.sig` + `SHA256SUMS.txt` verification):
-> - Windows: `$env:POB2_SOURCE="gitcode"; irm https://raw.gitcode.com/exilemoulei/pob4agents/raw/main/install-poe2.ps1 | iex`
-> - macOS / Linux: `POB2_SOURCE=gitcode curl -fsSL https://raw.gitcode.com/exilemoulei/pob4agents/raw/main/install-poe2.sh | bash`
+> **China Mainland Users: Use the Official GitCode Mirror First (`https://gitcode.com/exilemoulei/pob4agents`)**
+> In mainland China, prefer installing and bootstrapping `pob2` directly from the official GitCode mirror (same Ed25519 `.sig` + `SHA256SUMS.txt` verification):
+> - Windows: `$env:POB2_SOURCE="gitcode"; irm https://raw.gitcode.com/exilemoulei/pob4agents/raw/main/install-poe2.ps1 | iex`, then run `pob2 bootstrap --source gitcode`
+> - macOS / Linux: `POB2_SOURCE=gitcode curl -fsSL https://raw.gitcode.com/exilemoulei/pob4agents/raw/main/install-poe2.sh | bash`, then run `pob2 bootstrap --source gitcode`
+>
+> **Do not judge GitHub Release archive speed by whether GitHub web pages or `raw` links load**: small manifests may return instantly while large Release archives still stall or time out; switching to GitCode usually takes only tens of seconds.
 >
 > Starting with **`poe2-v0.1.3+`**, every `poe2-v*` release mirrors two slim archives to GitCode Releases — `pob2-engine.zip` (~5.0 MB, headless PoB2 engine) and `pob2-zh-pack.zip` (~4.3 MB, PobTools-zh bridge & localization) — enabling zero-GitHub engine bootstrap and updates. **Release boundary**: `poe2-v0.1.2` does **not** include those two archives yet; on `0.1.2`, if direct GitHub engine downloads fail, use `--proxy` / `POB2_PROXY`, `--mirror` / `POB2_GITHUB_MIRROR`, or `--from-dir`.
 >
 > For proxies or GitHub reverse-proxy prefixes, set `POB2_PROXY` (e.g. `http://127.0.0.1:7890`) or `POB2_GITHUB_MIRROR` (never put the GitCode repository homepage URL into `POB2_GITHUB_MIRROR`).
+
+**Windows restricted client sandboxes (e.g. DSH)**: if `irm` or `curl` fails even against GitCode with a receive error or `SEC_E_NO_CREDENTIALS (0x8009030e)`, the sandbox is blocking Windows Schannel TLS credentials and changing `POB2_RUNTIME_DIR` will not help — switch the client to full permissions, or complete the one-line install in a normal system PowerShell window before returning to the client.
 
 ## 2. Bootstrap the Engine & Install the Skill
 

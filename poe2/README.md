@@ -27,14 +27,18 @@
   ```
 
 > [!TIP]
-> **国内直连加速（官方 GitCode 镜像：`https://gitcode.com/exilemoulei/pob4agents`）**
-> 访问 GitHub 不稳定时，无需配代理也能直接切到官方镜像（同样强校验 Ed25519 `.sig` 签名与 `SHA256SUMS.txt`）：
-> - Windows：`$env:POB2_SOURCE="gitcode"; irm https://raw.gitcode.com/exilemoulei/pob4agents/raw/main/install-poe2.ps1 | iex`
-> - macOS / Linux：`POB2_SOURCE=gitcode curl -fsSL https://raw.gitcode.com/exilemoulei/pob4agents/raw/main/install-poe2.sh | bash`
+> **国内环境优先走官方 GitCode 源（`https://gitcode.com/exilemoulei/pob4agents`）**
+> 国内环境安装与初始化 `pob2` 建议直接优先使用 GitCode 源（同样强校验 Ed25519 `.sig` 签名与 `SHA256SUMS.txt`）：
+> - Windows：`$env:POB2_SOURCE="gitcode"; irm https://raw.gitcode.com/exilemoulei/pob4agents/raw/main/install-poe2.ps1 | iex`，装完执行 `pob2 bootstrap --source gitcode`
+> - macOS / Linux：`POB2_SOURCE=gitcode curl -fsSL https://raw.gitcode.com/exilemoulei/pob4agents/raw/main/install-poe2.sh | bash`，装完执行 `pob2 bootstrap --source gitcode`
+>
+> **不要以「能打开 GitHub 网页或 raw 链接」去推断 GitHub Release 大包的下载速度**：小清单文件可能秒过，但几十 MB 的 Release 压缩包容易卡死超时，切到 GitCode 源通常数十秒内即可完成。
 >
 > 自 **`poe2-v0.1.3+`** 起，每次 `poe2-v*` 发版都会同步两个瘦身归档到 GitCode Release——`pob2-engine.zip`（约 5.0 MB，无头 PoB2 引擎）与 `pob2-zh-pack.zip`（约 4.3 MB，PobTools-zh 桥接与汉化）——引擎初始化与更新也可全程不请求 GitHub。**注意版本边界**：现网 `poe2-v0.1.2` 尚未包含这两个归档，在 `0.1.2` 上初始化引擎若直连 GitHub 受阻，仍需配合 `--proxy` / `POB2_PROXY`、`--mirror` / `POB2_GITHUB_MIRROR` 或 `--from-dir`。
 >
 > 若使用本地代理或 GitHub 反代前缀，运行前设置 `POB2_PROXY`（如 `http://127.0.0.1:7890`）或 `POB2_GITHUB_MIRROR`（切勿填入 GitCode 仓库首页地址）。
+
+**Windows 客户端受限沙箱（如 DSH）排障**：若执行 `irm`/`curl` 连国内源也报「接收时发生错误」或 `SEC_E_NO_CREDENTIALS (0x8009030e)`，系沙箱拦截了系统 Schannel TLS 凭据，修改 `POB2_RUNTIME_DIR` 无效；直接切换为完整权限，或在系统普通 PowerShell 中完成一键安装后再回到客户端继续使用。
 
 ## 2. 初始化引擎并挂载 Agent Skill
 
