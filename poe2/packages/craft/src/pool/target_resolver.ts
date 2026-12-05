@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { AppError, EXIT_CODES, echoText, ownValue } from "@pob4agents/core";
+import { AppError, EXIT_CODES, echoText, ownValue, trimTrailingChars } from "@pob4agents/core";
 /**
  * Lever alias resolution (with PoE1 & 0.4/0.5 removed lever guards),
  * roll-bound extraction, and fuzzy crafting target query matching.
@@ -289,6 +289,49 @@ function includeSpecialPoolEquivalents(
   }
 }
 
+const LINE_BREAK_RE = /[\r\n\u2028\u2029]/;
+
+function parseTargetTierQuery(
+  query: string,
+): { readonly tier: number; readonly rest: string } | null {
+  if (query.length < 3) {
+    return null;
+  }
+  const first = query.charCodeAt(0);
+  if (first !== 84 && first !== 116) {
+    return null;
+  }
+  let i = 1;
+  if (query.startsWith("ier", i)) {
+    i += 3;
+    while (i < query.length && /\s/.test(query.charAt(i))) {
+      i += 1;
+    }
+  }
+  const dStart = i;
+  while (i < query.length) {
+    const code = query.charCodeAt(i);
+    if (code >= 48 && code <= 57) {
+      i += 1;
+    } else {
+      break;
+    }
+  }
+  if (i === dStart) {
+    return null;
+  }
+  const tier = Number(query.slice(dStart, i));
+  if (i < query.length && query.charCodeAt(i) === 43) {
+    i += 1;
+  }
+  const after = query.slice(i);
+  const rest = after.trimStart();
+  if (rest.length === after.length || rest.length === 0 || LINE_BREAK_RE.test(rest)) {
+    return null;
+  }
+  return { tier, rest: rest.trim() };
+}
+
 export function resolveTargetSpec(
   modTiers: readonly ModEntry[],
   baseSlug: string,
@@ -308,11 +351,11 @@ export function resolveTargetSpec(
   if (typeof target === "string") {
     rawQuery = target.trim();
     query = translateZhTarget(rawQuery);
-    const tm = /^[Tt](?:ier\s*)?(\d+)\+?\s+(.+)$/.exec(query);
+    const tm = parseTargetTierQuery(query);
     if (tm !== null) {
       explicitTier = true;
-      maxTier = Number(tm[1]);
-      query = (tm[2] ?? "").trim();
+      maxTier = tm.tier;
+      query = tm.rest;
     }
   } else {
     rawQuery = (target.query ?? target.mod ?? target.modId ?? "").trim();
@@ -348,9 +391,10 @@ export function resolveTargetSpec(
   }
 
   const qLow = query.toLowerCase();
-  const qStrip = qLow.replace(/_+$/, "");
+  const qStrip = trimTrailingChars(qLow, "_");
   const exactId = candidates.filter(
-    (m) => m.modId.toLowerCase() === qLow || m.modId.replace(/_+$/, "").toLowerCase() === qStrip,
+    (m) =>
+      m.modId.toLowerCase() === qLow || trimTrailingChars(m.modId, "_").toLowerCase() === qStrip,
   );
   if (exactId.length > 0 && exactId[0] !== undefined) {
     const hit = exactId[0];

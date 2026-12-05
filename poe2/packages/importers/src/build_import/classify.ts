@@ -8,6 +8,7 @@ import {
   ownValue,
   redactSecrets,
   shareCodeToXml,
+  trimOuterChars,
   validateBuildXml,
   validateUrl,
   xmlToShareCode,
@@ -259,7 +260,7 @@ export function parseShareUrl(rawUrl: string): {
   if (uriMatch?.[1] !== undefined && uriMatch[2] !== undefined) {
     const entry = ownValue(URI_DOWNLOAD_TEMPLATES, uriMatch[1].toLowerCase());
     if (entry !== undefined) {
-      const id = uriMatch[2].replace(/^\/+|\/+$/g, "");
+      const id = trimOuterChars(uriMatch[2], "/");
       return {
         kind: entry.kind,
         id,
@@ -378,7 +379,6 @@ export function classifyImportInput(rawInput: string): ParsedImportSource {
   return { kind: "unknown", normalized: trimmed };
 }
 
-const XML_COMMENT_RE = /<!--[\s\S]*?-->/g;
 const TREE_BLOCK_RE = /<Tree\b([^>]*)>([\s\S]*?)<\/Tree\s*>/i;
 const EMPTY_TREE_RE = /<Tree\b[^>]*\/>/i;
 const SPEC_ATTRS_RE = /<Spec\b([^>]*)>/gi;
@@ -386,12 +386,51 @@ const ACTIVE_SPEC_ATTR_RE = /\bactiveSpec\s*=\s*["']\s*(\d+)\s*["']/i;
 const NODES_ATTR_RE = /\bnodes\s*=\s*["']([^"']*)["']/i;
 const FIRST_SPEC_NODES_RE = /<Spec\b[^>]*\bnodes\s*=\s*["']([^"']*)["']/i;
 
+/** Strip `<!-- ... -->` XML comments in linear time, including comments re-formed across splices. */
+function stripXmlComments(xmlText: string): string {
+  if (!xmlText.includes("<!--")) {
+    return xmlText;
+  }
+  let out = "";
+  let cursor = 0;
+  while (cursor < xmlText.length) {
+    const open = xmlText.indexOf("<!--", cursor);
+    if (open === -1) {
+      out += xmlText.slice(cursor);
+      break;
+    }
+    const close = xmlText.indexOf("-->", open + 4);
+    if (close === -1) {
+      out += xmlText.slice(cursor);
+      break;
+    }
+    out += xmlText.slice(cursor, open);
+    cursor = close + 3;
+    while (out.length > 0 && cursor < xmlText.length) {
+      const tailLen = Math.min(3, out.length);
+      const bridge = out.slice(out.length - tailLen) + xmlText.slice(cursor, cursor + 3);
+      const bIdx = bridge.indexOf("<!--");
+      if (bIdx === -1 || bIdx >= tailLen) {
+        break;
+      }
+      const consumedFromCursor = 4 - (tailLen - bIdx);
+      const nextClose = xmlText.indexOf("-->", cursor + consumedFromCursor);
+      if (nextClose === -1) {
+        break;
+      }
+      out = out.slice(0, out.length - (tailLen - bIdx));
+      cursor = nextClose + 3;
+    }
+  }
+  return out;
+}
+
 /**
  * Attributes of the active `<Spec>`: the `<Tree activeSpec>`-th of all specs
  * in the tree (the first when out of range), as PoB and the oracle pick it.
  */
 export function findActiveSpecAttrs(xmlText: string): string | undefined {
-  const xml = xmlText.replace(XML_COMMENT_RE, "");
+  const xml = stripXmlComments(xmlText);
   const tree = TREE_BLOCK_RE.exec(xml);
   if (tree === null) {
     // `<Tree/>` has no specs; undefined means there is no complete <Tree> at all.

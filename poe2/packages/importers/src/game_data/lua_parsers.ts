@@ -280,10 +280,17 @@ export function parseQuestRewardsLuaText(source: string): QuestRewardRecord[] {
  */
 export function parseUniquesLuaText(source: string, itemClassHint = "Unknown"): UniqueItemRecord[] {
   const out: UniqueItemRecord[] = [];
-  const blockRe = /\[\[([\s\S]*?)\]\]/g;
-  let m = blockRe.exec(source);
-  while (m !== null) {
-    const raw = m[1] ?? "";
+  let pos = 0;
+  while (pos < source.length) {
+    const open = source.indexOf("[[", pos);
+    if (open === -1) {
+      break;
+    }
+    const close = source.indexOf("]]", open + 2);
+    if (close === -1) {
+      break;
+    }
+    const raw = source.slice(open + 2, close);
     const lines = raw
       .split(/\r?\n/)
       .map((ln) => ln.trim())
@@ -331,7 +338,7 @@ export function parseUniquesLuaText(source: string, itemClassHint = "Unknown"): 
         mods,
       });
     }
-    m = blockRe.exec(source);
+    pos = close + 2;
   }
   return out;
 }

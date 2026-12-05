@@ -14,6 +14,8 @@ import {
   readOptionalNumber,
   readOptionalString,
   redactSecrets,
+  trimOuterChars,
+  trimTrailingChars,
 } from "@pob4agents/core";
 import { isLoopbackUrl } from "@pob4agents/updater";
 import {
@@ -407,7 +409,7 @@ export async function resolvePoeNinjaCharacterBuild(
   parsed: ParsedPoeNinjaCharacterUrl,
   options: ResolvePoeNinjaCharacterOptions = {},
 ): Promise<ResolvedPoeNinjaCharacterBuild> {
-  const baseUrl = (options.poeNinjaBaseUrl ?? DEFAULT_POE_NINJA_BASE_URL).replace(/\/+$/, "");
+  const baseUrl = trimTrailingChars(options.poeNinjaBaseUrl ?? DEFAULT_POE_NINJA_BASE_URL, "/");
   const timeoutMs = options.timeoutMs ?? 15_000;
   const guardOptions: UrlGuardOptions = {
     allowLoopbackForTest: options.allowLoopbackForTest,
@@ -491,10 +493,7 @@ export async function resolvePoeNinjaCharacterBuild(
       throw buildPoeNinjaBlockedError(rawUrl, resp, client);
     }
 
-    const code = rawBody
-      .trim()
-      .replace(/^"+|"+$/g, "")
-      .trim();
+    const code = trimOuterChars(rawBody.trim(), '"').trim();
     const decoded = decodeBuildPayloadPure(code, "poe_ninja", rawUrl);
     return {
       xml: decoded.xml,
