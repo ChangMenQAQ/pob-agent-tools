@@ -514,7 +514,8 @@ export function registerCraftCommands(registry: CliCommandRegistry): void {
     name: "craft",
     summary:
       "PoE2 0.5.5+ crafting inspector, odds, MDP planner, Buy-vs-Craft (#23), ilvl sweetspot, and craft for-slot M3 (#18).",
-    usage: "<inspect|odds|plan|plan-v2|next|next-v2|sweetspot|buy-vs-craft|for-slot|omens|base-price> [options]",
+    usage:
+      "<inspect|odds|plan|plan-v2|next|next-v2|sweetspot|buy-vs-craft|for-slot|omens|base-price> [options]",
     subcommands: [
       {
         name: "inspect",

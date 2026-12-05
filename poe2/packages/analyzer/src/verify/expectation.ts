@@ -113,11 +113,32 @@ export function evaluateExpectation(
       reason: "No comparable stat was reported before or after the change.",
     };
   }
-  const before = numeric(input.before[metric]) ?? 0;
-  const after = numeric(input.after[metric]) ?? 0;
+  const rawBefore = numeric(input.before[metric]);
+  const rawAfter = numeric(input.after[metric]);
+  const flatTolerance = options.tolerance ?? DEFAULT_FLAT_TOLERANCE;
+  if (rawBefore === null || rawAfter === null) {
+    const missingSide =
+      rawBefore === null && rawAfter === null
+        ? "before and after"
+        : rawBefore === null
+          ? "before"
+          : "after";
+    return {
+      expect,
+      metric,
+      before: rawBefore ?? 0,
+      after: rawAfter ?? 0,
+      delta: 0,
+      deltaPct: null,
+      tolerance: flatTolerance,
+      met: false,
+      reason: `${metric} was not reported ${missingSide} the change; cannot verify '${expect}'.`,
+    };
+  }
+  const before = rawBefore;
+  const after = rawAfter;
   const delta = after - before;
   const deltaPct = before === 0 ? null : (delta / Math.abs(before)) * 100;
-  const flatTolerance = options.tolerance ?? DEFAULT_FLAT_TOLERANCE;
   const tolerance = expect === "flat" ? flatTolerance : relativeTolerance(before);
 
   let met: boolean;

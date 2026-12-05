@@ -115,6 +115,29 @@ describe("verify expectation", () => {
     assert.match(res.reason ?? "", /No comparable stat/);
   });
 
+  it("fails closed when a metric is missing on either side instead of treating it as zero", () => {
+    const missingAfter = evaluateExpectation(
+      { before: { Spirit: 160 }, after: {}, metric: "Spirit" },
+      "down",
+    );
+    assert.equal(missingAfter.metric, "Spirit");
+    assert.equal(missingAfter.met, false);
+    assert.match(missingAfter.reason ?? "", /not reported after/);
+
+    const missingBefore = evaluateExpectation(
+      { before: {}, after: { Spirit: 160 }, metric: "Spirit" },
+      "up",
+    );
+    assert.equal(missingBefore.metric, "Spirit");
+    assert.equal(missingBefore.met, false);
+    assert.match(missingBefore.reason ?? "", /not reported before/);
+
+    const missingFlat = evaluateExpectation({ before: { CombinedDPS: 100 }, after: {} }, "flat");
+    assert.equal(missingFlat.metric, "CombinedDPS");
+    assert.equal(missingFlat.met, false);
+    assert.match(missingFlat.reason ?? "", /not reported after/);
+  });
+
   it("parses only the three known expectations", () => {
     assert.equal(parseExpectation("UP"), "up");
     assert.equal(parseExpectation("down"), "down");

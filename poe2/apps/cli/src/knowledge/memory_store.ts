@@ -22,7 +22,8 @@ import { atomicWriteJson, releaseFileLock, tryAcquireFileLock } from "@pob4agent
 
 export const MEMORY_STORE_SCHEMA = 1;
 const STORE_FILE = "memory.json";
-const MAX_ENTRIES = 2_000;
+export const MAX_MEMORY_ENTRIES = 2_000;
+const MAX_ENTRIES = MAX_MEMORY_ENTRIES;
 /** A lock older than this belongs to a process that died holding it. */
 const LOCK_STALE_SEC = 30;
 const LOCK_WAIT_MS = 2_000;

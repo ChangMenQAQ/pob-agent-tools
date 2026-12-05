@@ -44,7 +44,7 @@ export interface BasePriceOptions {
   readonly ctx: CliCommandContext;
 }
 
-function statusFromDegraded(reason: string | undefined): BasePriceStatus {
+export function statusFromDegraded(reason: string | undefined): BasePriceStatus {
   switch (reason) {
     case "missing_cookie":
       return "no-cookie";
