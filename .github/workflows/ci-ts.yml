@@ -451,33 +451,42 @@ jobs:
           eng_dir="$rt_dir/engine"
           luajit_bin="$HOME/.cache/pob2-live-ci/runtime/bin/luajit"
           chmod +x "$luajit_bin" "$(dirname "$luajit_bin")/lua-utf8.so"
-          has_engine=false
-          if [ -f "$eng_dir/PoE2/Launch.lua" ] \
-            && [ -f "$eng_dir/Data/bridge/bridge.lua" ] \
-            && [ -d "$eng_dir/Data/poe2/zh-rCN" ] \
-            && [ -d "$eng_dir/Data/poe2/zh-rTW" ]; then
-            has_engine=true
-          fi
-          if [ "$ENGINE_CACHE_HIT" = "true" ] && [ "$has_engine" = "true" ]; then
+          has_complete_engine() {
+            [ -f "$eng_dir/PoE2/Launch.lua" ] \
+              && [ -f "$eng_dir/Data/bridge/bridge.lua" ] \
+              && [ -d "$eng_dir/Data/poe2/zh-rCN" ] \
+              && [ -d "$eng_dir/Data/poe2/zh-rTW" ]
+          }
+          if [ "$ENGINE_CACHE_HIT" = "true" ] && has_complete_engine; then
             echo "Reusing exact cached slim PoB2 engine at $eng_dir."
             exit 0
           fi
           mkdir -p "$rt_dir"
-          cmd="bootstrap"
-          if [ "$has_engine" = "true" ]; then
-            cmd="update"
-          fi
+          boot_json="$RUNNER_TEMP/pob2-live-bootstrap.json"
           for attempt in 1 2 3; do
             if env -u POB2_ENGINE_DIR -u POB2_ROOT -u POB2_OFFLINE \
               POB2_RUNTIME_DIR="$rt_dir" POB2_LUAJIT="$luajit_bin" \
-              node apps/cli/dist/src/cli/index.js "$cmd" --json; then
+              node apps/cli/dist/src/cli/index.js bootstrap --force --json > "$boot_json" \
+              && node -e '
+                const fs = require("node:fs");
+                const raw = fs.readFileSync(process.argv[1], "utf8").trim();
+                const d = JSON.parse(raw);
+                const okState = d.state === "updated" || d.state === "up_to_date";
+                if (d.ok !== true || !okState || d.networkError || d.rolledBack) {
+                  console.error(`Unexpected bootstrap JSON payload: ${raw}`);
+                  process.exit(1);
+                }
+              ' "$boot_json" \
+              && has_complete_engine; then
+              cat "$boot_json"
               break
             fi
             if [ "$attempt" -eq 3 ]; then
-              echo "::error::PoB2 live engine $cmd failed after $attempt attempts"
+              echo "::error::PoB2 live engine bootstrap --force failed after $attempt attempts"
+              [ -f "$boot_json" ] && cat "$boot_json"
               exit 1
             fi
-            echo "::warning::PoB2 $cmd attempt $attempt failed; retrying in $((attempt * 20))s"
+            echo "::warning::PoB2 bootstrap --force attempt $attempt failed; retrying in $((attempt * 20))s"
             sleep $((attempt * 20))
           done
 

@@ -63,7 +63,13 @@ local function handle_eval_honest_dehydration(_params)
 		end
 		for i = 1, 3 do
 			local sl = items_tab and items_tab.slots and items_tab.slots["Charm " .. i]
-			if sl then sl.active = disable_charms and false or saved_charms[i] end
+			if sl then
+				if disable_charms then
+					sl.active = false
+				else
+					sl.active = saved_charms[i]
+				end
+			end
 		end
 	end
 

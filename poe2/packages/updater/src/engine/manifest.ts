@@ -344,6 +344,14 @@ export function buildManifestFileUrl(
   });
 }
 
+function joinManifestRel(rootDir: string, localRel: string): string {
+  const parts = localRel
+    .replaceAll("\\", "/")
+    .split("/")
+    .filter((seg) => seg.length > 0);
+  return path.join(rootDir, ...parts);
+}
+
 export function diffPobManifest(
   poe2Dir: string,
   remoteManifest: PobManifest,
@@ -374,7 +382,7 @@ export function diffPobManifest(
 
   const toDownload: ManifestFileEntry[] = [];
   for (const entry of Object.values(remoteManifest.files)) {
-    const localPath = path.join(poe2, entry.localRel);
+    const localPath = joinManifestRel(poe2, entry.localRel);
     let stat: fs.Stats;
     try {
       stat = fs.statSync(localPath);
@@ -408,7 +416,9 @@ export function diffPobManifest(
   const toDelete: string[] = [];
   if (localManifest !== null) {
     const remoteRels = new Set(
-      Object.values(remoteManifest.files).map((e) => e.localRel.toLowerCase()),
+      Object.values(remoteManifest.files).map((e) =>
+        e.localRel.replaceAll("\\", "/").toLowerCase(),
+      ),
     );
     if (slim && remoteManifest.rawXml.length > 0) {
       try {
@@ -417,18 +427,18 @@ export function diffPobManifest(
           includeWin32Runtime: options.includeWin32Runtime,
         });
         for (const e of Object.values(full.files)) {
-          remoteRels.add(e.localRel.toLowerCase());
+          remoteRels.add(e.localRel.replaceAll("\\", "/").toLowerCase());
         }
       } catch {
         // Ignore full manifest re-parse error.
       }
     }
     for (const oldEntry of Object.values(localManifest.files)) {
+      const normRel = oldEntry.localRel.replaceAll("\\", "/");
       if (
-        !remoteRels.has(oldEntry.localRel.toLowerCase()) &&
-        fs.existsSync(path.join(poe2, oldEntry.localRel))
+        !remoteRels.has(normRel.toLowerCase()) &&
+        fs.existsSync(joinManifestRel(poe2, oldEntry.localRel))
       ) {
-        const normRel = oldEntry.localRel.replaceAll("\\", "/");
         toDelete.push(gameSubdir.length > 0 ? path.posix.join(gameSubdir, normRel) : normRel);
       }
     }
@@ -482,7 +492,7 @@ export function hasIncompleteLocalSlimFiles(
       slim: true,
     });
     for (const entry of Object.values(localManifest.files)) {
-      const localPath = path.join(poe2, entry.localRel);
+      const localPath = joinManifestRel(poe2, entry.localRel);
       if (isTreeDataRel(entry.localRel)) {
         if (!isNonEmptyRegularFile(localPath)) {
           return true;

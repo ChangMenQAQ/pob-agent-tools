@@ -367,6 +367,50 @@ io.stdout:flush()
   assert.equal(ownValue(shieldNil, "spiritTotal"), 0);
   assert.equal(ownValue(shieldNil, "shieldTriggered"), true);
   assert.equal(ownValue(shieldNil, "mainOutputIsTable"), true);
+
+  // dehydration_and_fixup.lua eval_honest_dehydration: disables active charms during dehydrated scenarios and restores them afterward.
+  const dehydrationCharmBody = `
+local observed = {}
+local charm1 = { active = true }
+local charm2 = { active = false }
+local fake_build = {
+  configTab = { input = {}, BuildModList = function() end },
+  itemsTab = { slots = { ["Charm 1"] = charm1, ["Charm 2"] = charm2 } },
+  calcsTab = { BuildOutput = function() end },
+}
+package.loaded["Modules.Calcs"] = {
+  buildOutput = function()
+    observed[#observed + 1] = { c1 = charm1.active, c2 = charm2.active }
+    return { player = { output = { FullDPS = charm1.active and 200 or 100, TotalEHP = 5000 } } }
+  end,
+}
+package.loaded.pob_host = {
+  now_ms = function() return 1 end,
+  json_obj = function(t) return t or {} end,
+  get_build = function() return fake_build end,
+}
+local mod = dofile(${JSON.stringify(`${luaDir}/dehydration_and_fixup.lua`)})
+local res = mod.rpc_handlers.eval_honest_dehydration({})
+io.stdout:write(dkjson.encode({
+  observed = observed,
+  restoredC1 = charm1.active,
+  restoredC2 = charm2.active,
+  rawDps = res.scenarios.Raw.dps,
+  pinDps = res.scenarios.PinnacleSustained.dps,
+}), "\\n")
+io.stdout:flush()
+`;
+  const charmRes = runLuajitHarness(engineDir, runtimeDir, "dehyd-charms", dehydrationCharmBody);
+  assert.deepEqual(ownValue(charmRes, "observed"), [
+    { c1: true, c2: false },
+    { c1: false, c2: false },
+    { c1: false, c2: false },
+    { c1: false, c2: false },
+  ]);
+  assert.equal(ownValue(charmRes, "restoredC1"), true);
+  assert.equal(ownValue(charmRes, "restoredC2"), false);
+  assert.equal(ownValue(charmRes, "rawDps"), 200);
+  assert.equal(ownValue(charmRes, "pinDps"), 100);
 }
 
 export function verifyIsolatedLuaEdgeCases(engineDir: string, runtimeDir: string): void {
