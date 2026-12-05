@@ -160,11 +160,8 @@ export interface DetectQualityBreakpointsOptions {
 }
 
 function normalizeGemLookupKey(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/\s+support$/i, "")
-    .replace(/\s+/g, " ");
+  const collapsed = raw.trim().toLowerCase().replace(/\s+/g, " ");
+  return collapsed.endsWith(" support") ? collapsed.slice(0, -" support".length) : collapsed;
 }
 
 function isFractionalBreakpointValue(val: number): boolean {

@@ -61,6 +61,15 @@ export interface LineageSupportAudit {
   readonly standardSupportsRepeatedAcrossGroupsAllowed: true;
 }
 
+function stripTrailingSupportSuffix(lowerTrimmed: string): string {
+  if (!lowerTrimmed.endsWith("support")) {
+    return lowerTrimmed;
+  }
+  const before = lowerTrimmed.slice(0, lowerTrimmed.length - "support".length);
+  const trimmedBefore = before.trimEnd();
+  return trimmedBefore.length < before.length ? trimmedBefore : lowerTrimmed;
+}
+
 function isLineageGemRecord(
   gem: Readonly<Record<string, unknown>>,
   extraLineageNames?: ReadonlySet<string>,
@@ -73,7 +82,7 @@ function isLineageGemRecord(
     return true;
   }
   const rawName = (readStringOr(gem, "nameSpec") || readStringOr(gem, "name")).trim().toLowerCase();
-  const stripped = rawName.replace(/\s+support$/i, "").trim();
+  const stripped = stripTrailingSupportSuffix(rawName);
   return (
     KNOWN_LINEAGE_SUPPORTS.has(stripped) ||
     KNOWN_LINEAGE_SUPPORTS.has(rawName) ||
@@ -109,10 +118,7 @@ export function auditLineageSupportConflicts(
       if (displayName.length === 0) {
         continue;
       }
-      const normName = displayName
-        .toLowerCase()
-        .replace(/\s+support$/i, "")
-        .trim();
+      const normName = stripTrailingSupportSuffix(displayName.toLowerCase());
 
       if (isLineageGemRecord(gem, options.extraLineageNames)) {
         const rec = lineageOccurrences.get(normName) ?? { displayName, groups: [] };

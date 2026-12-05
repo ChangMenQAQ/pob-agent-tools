@@ -188,21 +188,41 @@ function writePath(
   let cursor = target;
   for (let i = 0; i < segments.length - 1; i += 1) {
     const segment = segments[i];
-    if (segment === undefined || FORBIDDEN_SEGMENTS.has(segment)) {
+    if (
+      segment === undefined ||
+      segment === "__proto__" ||
+      segment === "constructor" ||
+      segment === "prototype"
+    ) {
       return;
     }
-    const existing = cursor[segment];
+    const existing = Object.hasOwn(cursor, segment) ? cursor[segment] : undefined;
     if (isPlainRecord(existing)) {
       cursor = existing;
     } else {
       const next: Record<string, unknown> = {};
-      cursor[segment] = next;
+      Object.defineProperty(cursor, segment, {
+        value: next,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
       cursor = next;
     }
   }
   const leaf = segments[segments.length - 1];
-  if (leaf !== undefined && !FORBIDDEN_SEGMENTS.has(leaf)) {
-    cursor[leaf] = value;
+  if (
+    leaf !== undefined &&
+    leaf !== "__proto__" &&
+    leaf !== "constructor" &&
+    leaf !== "prototype"
+  ) {
+    Object.defineProperty(cursor, leaf, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
   }
 }
 

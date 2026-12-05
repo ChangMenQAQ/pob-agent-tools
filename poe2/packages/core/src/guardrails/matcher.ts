@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { escapeRegExp, POB_COLOR_CODE_RE } from "../text.js";
+import { escapeRegExp, POB_COLOR_CODE_RE, stripRichLinks, trimOuterChars } from "../text.js";
 export const GUARDRAIL_SCOPES = [
   "slot",
   "category",
@@ -17,10 +17,9 @@ export type GuardrailScope = (typeof GUARDRAIL_SCOPES)[number];
 
 export { POB_COLOR_CODE_RE };
 
-const POE2_LINK_RE = /\[[^\]|]+\|([^\]]+)\]|\[([^\]]+)\]/g;
 const COMBINING_MARK_RE = /\p{Mn}/gu;
 const GEM_LEVEL_SUFFIX_RE = /:\d+(?::\d+)?$/;
-const STAT_THRESHOLD_SUFFIX_RE = /\s*(?:>=|<=|=|>|<)\s*[-+]?\d+(?:\.\d+)?\s*$/;
+const STAT_THRESHOLD_SUFFIX_RE = /(?:>=|<=|=|>|<)\s*[-+]?\d+(?:\.\d+)?$/;
 const ZH_COMPACT_STRIP_RE = /[\s·・.．:：()（）]/g;
 
 const FOLD_MAP: Readonly<Record<string, string>> = {
@@ -104,10 +103,7 @@ export function normalizeGuardrailText(text: string | null | undefined): string 
     return "";
   }
   const noColor = text.replace(POB_COLOR_CODE_RE, "");
-  const unlinked = noColor.replace(
-    POE2_LINK_RE,
-    (_full: string, g1: string | undefined, g2: string | undefined) => g1 ?? g2 ?? "",
-  );
+  const unlinked = stripRichLinks(noColor);
   const stripped = unlinked.normalize("NFKD").replace(COMBINING_MARK_RE, "");
   let folded = "";
   for (const ch of stripped) {
@@ -124,10 +120,7 @@ export function normalizeZhCompact(text: string | null | undefined): string {
 }
 
 export function stripScopeSuffix(text: string, scope: GuardrailScope): string {
-  let cleaned = text
-    .trim()
-    .replace(/^["']+|["']+$/g, "")
-    .trim();
+  let cleaned = trimOuterChars(text.trim(), "\"'").trim();
   if (scope === "gem_name") {
     cleaned = cleaned.replace(GEM_LEVEL_SUFFIX_RE, "").trim();
   } else if (scope === "stat_query") {

@@ -76,6 +76,20 @@ function exactLineRegex(text: string): RegExp {
   return new RegExp(`^\\s*${escapeRegExp(text.trim())}\\s*$`, "i");
 }
 
+function extractSkillPointBonus(statText: string): number | null {
+  for (const line of statText.split(/\r?\n/)) {
+    const plusMatch = /\+(\d+)(?=\s)/.exec(line);
+    if (plusMatch?.[1] === undefined) {
+      continue;
+    }
+    const tail = line.slice(plusMatch.index + plusMatch[0].length + 1);
+    if (/skill\s+point/i.test(tail)) {
+      return Number.parseInt(plusMatch[1], 10);
+    }
+  }
+  return null;
+}
+
 function parseStructuredQuestSpec(meta: StructuredQuestRewardMetadata): CampaignQuestRewardSpec {
   const actLabel = (meta.description?.trim() || meta.act.trim() || "Campaign").trim();
   const area = meta.area.trim();
@@ -95,16 +109,16 @@ function parseStructuredQuestSpec(meta: StructuredQuestRewardMetadata): Campaign
     category = "skill_points";
     skillPointsBonus = meta.questPoints;
   } else {
-    const spMatch = /\+(\d+)\s+.*(?:passive\s+)?skill\s+point/i.exec(statText);
+    const spBonus = extractSkillPointBonus(statText);
     const spiritMatch = /\+(\d+)\s+to\s+spirit/i.exec(statText);
     const allResMatch = /\+(\d+)%\s+to\s+all\s+elemental\s+resistances/i.exec(statText);
     const singleResMatch = /\+(\d+)%\s+to\s+(fire|cold|lightning|chaos)\s+resistance/i.exec(
       statText,
     );
 
-    if (spMatch?.[1] !== undefined) {
+    if (spBonus !== null) {
       category = "skill_points";
-      skillPointsBonus = Number.parseInt(spMatch[1], 10);
+      skillPointsBonus = spBonus;
     } else if (spiritMatch?.[1] !== undefined) {
       category = "spirit";
       spiritBonus = Number.parseInt(spiritMatch[1], 10);

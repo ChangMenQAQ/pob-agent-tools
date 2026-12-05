@@ -106,3 +106,131 @@ const LONG_TOKEN_RE = new RegExp(`\\S{${MAX_ECHOED_PATH_CHARS + 1},}`, "gu");
 export function boundLongTokens(text: string): string {
   return text.replace(LONG_TOKEN_RE, (tok) => `<${countCodepoints(tok)}-char argument>`);
 }
+
+/** Remove every trailing character present in `chars` in linear time (avoids `/x+$/` ReDoS). */
+export function trimTrailingChars(text: string, chars: string): string {
+  let end = text.length;
+  while (end > 0 && chars.includes(text.charAt(end - 1))) {
+    end -= 1;
+  }
+  return end === text.length ? text : text.slice(0, end);
+}
+
+/** Remove every leading and trailing character present in `chars` in linear time. */
+export function trimOuterChars(text: string, chars: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && chars.includes(text.charAt(start))) {
+    start += 1;
+  }
+  while (end > start && chars.includes(text.charAt(end - 1))) {
+    end -= 1;
+  }
+  return start === 0 && end === text.length ? text : text.slice(start, end);
+}
+
+/**
+ * Strip PoE2 rich-link markup (`[Tag|Label]` -> `Label`, `[Label]` -> `Label`) in linear time.
+ * When `strictPipe` is true, malformed brackets starting/ending with `|` (`[|a]`, `[a|]`) stay literal.
+ */
+export function stripRichLinks(
+  text: string,
+  options?: { readonly strictPipe?: boolean | undefined },
+): string {
+  if (!text.includes("[")) {
+    return text;
+  }
+  const strictPipe = options?.strictPipe === true;
+  let out = "";
+  let cursor = 0;
+  let close = -1;
+  let pipe = -1;
+
+  while (cursor < text.length) {
+    const open = text.indexOf("[", cursor);
+    if (open === -1) {
+      out += text.slice(cursor);
+      break;
+    }
+    if (close <= open) {
+      close = text.indexOf("]", open + 1);
+      if (close === -1) {
+        out += text.slice(cursor);
+        break;
+      }
+    }
+    if (close === open + 1) {
+      out += text.slice(cursor, close + 1);
+      cursor = close + 1;
+      continue;
+    }
+    if (pipe <= open && pipe !== -2) {
+      const nextPipe = text.indexOf("|", open + 1);
+      pipe = nextPipe === -1 ? -2 : nextPipe;
+    }
+    const hasPipe = pipe > open && pipe < close;
+    if (!hasPipe) {
+      out += text.slice(cursor, open) + text.slice(open + 1, close);
+      cursor = close + 1;
+      continue;
+    }
+    if (pipe > open + 1 && pipe < close - 1) {
+      out += text.slice(cursor, open) + text.slice(pipe + 1, close);
+      cursor = close + 1;
+      continue;
+    }
+    if (!strictPipe) {
+      out += text.slice(cursor, open) + text.slice(open + 1, close);
+      cursor = close + 1;
+      continue;
+    }
+    if (pipe === open + 1) {
+      out += text.slice(cursor, open + 2);
+      cursor = open + 2;
+    } else {
+      out += text.slice(cursor, close + 1);
+      cursor = close + 1;
+    }
+  }
+  return out;
+}
+
+/** Parse `<prefix>:<optional spaces><value>` on a single trimmed line in linear time. */
+export function parseColonHeaderValue(line: string, prefix: string): string | null {
+  const trimmed = line.trim();
+  const plen = prefix.length;
+  if (trimmed.length <= plen + 1 || trimmed.charCodeAt(plen) !== 58) {
+    return null;
+  }
+  if (trimmed.slice(0, plen).toLowerCase() !== prefix.toLowerCase()) {
+    return null;
+  }
+  const rest = trimmed.slice(plen + 1).trim();
+  if (rest.length === 0 || LINE_BREAK_RE.test(rest)) {
+    return null;
+  }
+  return rest;
+}
+
+/** Parse `[{tag}...]Allocates <Notable>` on a single line in linear time. */
+export function parseAllocatesLine(line: string): string | null {
+  const trimmed = line.trim();
+  let pos = 0;
+  while (pos < trimmed.length && trimmed.charCodeAt(pos) === 123) {
+    const close = trimmed.indexOf("}", pos + 1);
+    if (close <= pos + 1) {
+      break;
+    }
+    pos = close + 1;
+  }
+  const stripped = pos === 0 ? trimmed : trimmed.slice(pos);
+  if (stripped.length <= 9 || stripped.slice(0, 9).toLowerCase() !== "allocates") {
+    return null;
+  }
+  const after = stripped.slice(9);
+  const notable = after.trimStart();
+  if (notable.length === after.length || notable.length === 0 || LINE_BREAK_RE.test(notable)) {
+    return null;
+  }
+  return notable;
+}

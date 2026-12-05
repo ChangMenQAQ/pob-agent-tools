@@ -146,7 +146,12 @@ export {
   escapeRegExp,
   normalizeLookupKey,
   normalizeZhPunct,
+  parseAllocatesLine,
+  parseColonHeaderValue,
   roundDecimals,
+  stripRichLinks,
+  trimOuterChars,
+  trimTrailingChars,
 } from "./text.js";
 export type {
   BridgeHealth,

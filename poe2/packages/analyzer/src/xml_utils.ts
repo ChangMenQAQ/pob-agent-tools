@@ -3,8 +3,15 @@ import { isRecord } from "@pob4agents/core";
 import { decodeXmlEntities } from "@pob4agents/importers";
 
 const INT_TOKEN_RE = /\d+/g;
-const ATTR_RE = /([A-Za-z_][A-Za-z0-9_:-]*)\s*=\s*"([^"]*)"/g;
 const FORBIDDEN_MAP_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+
+function isXmlAttrNameStart(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;
+}
+
+function isXmlAttrNameCont(code: number): boolean {
+  return isXmlAttrNameStart(code) || (code >= 48 && code <= 57) || code === 58 || code === 45;
+}
 
 export interface ParsedXmlTreeSpec {
   readonly level: number | null;
@@ -31,12 +38,45 @@ export function parseIntCsvSet(raw: string | undefined): Set<number> {
 export function parseXmlAttributes(openTagHeader: string): Record<string, string> {
   const attrs: Record<string, string> = {};
   Object.setPrototypeOf(attrs, null);
-  for (const m of openTagHeader.matchAll(ATTR_RE)) {
-    const key = m[1];
-    const val = m[2];
-    if (key !== undefined && val !== undefined && !FORBIDDEN_MAP_KEYS.has(key)) {
+  let i = 0;
+  const len = openTagHeader.length;
+  while (i < len) {
+    if (!isXmlAttrNameStart(openTagHeader.charCodeAt(i))) {
+      i += 1;
+      continue;
+    }
+    const keyStart = i;
+    i += 1;
+    while (i < len && isXmlAttrNameCont(openTagHeader.charCodeAt(i))) {
+      i += 1;
+    }
+    const keyEnd = i;
+    let j = i;
+    while (j < len && /\s/.test(openTagHeader.charAt(j))) {
+      j += 1;
+    }
+    if (j >= len || openTagHeader.charCodeAt(j) !== 61) {
+      i = j;
+      continue;
+    }
+    j += 1;
+    while (j < len && /\s/.test(openTagHeader.charAt(j))) {
+      j += 1;
+    }
+    if (j >= len || openTagHeader.charCodeAt(j) !== 34) {
+      i = j;
+      continue;
+    }
+    const qEnd = openTagHeader.indexOf('"', j + 1);
+    if (qEnd < 0) {
+      break;
+    }
+    const key = openTagHeader.slice(keyStart, keyEnd);
+    const val = openTagHeader.slice(j + 1, qEnd);
+    if (!FORBIDDEN_MAP_KEYS.has(key)) {
       attrs[key] = val;
     }
+    i = qEnd + 1;
   }
   return attrs;
 }
