@@ -278,6 +278,72 @@ describe("WeGame stat template index collision, polarity, slot separation, and d
     idx.register("测试歧义持久化 {0}%", "{0}% reduced Damage", { priority: 20 });
     idx.register("测试歧义持久化 {0}%", "{0}% increased Critical Hit Chance", { priority: 20 });
     assert.equal(idx.translate("测试歧义持久化 10%"), null);
+
+    // Total-preorder transitivity: 3 distinct constraintKeys forming a pairwise cycle (A > B > C > A)
+    // must select the exact same winner across every registration permutation.
+    const runOrder = (order: readonly ("A" | "B" | "C")[]): string | null => {
+      const t = new WeGameStatTemplateIndex();
+      for (const k of order) {
+        if (k === "A") {
+          t.register("测试传递性 +{0}% 与 {1}%", "+{0}% A-ExplicitLow {1}%", { priority: 10 });
+        } else if (k === "B") {
+          t.register("测试传递性 {0}% 与 {1}%", "{0}% increased B-Ambig {1}%", { priority: 30 });
+          t.register("测试传递性 {0}% 与 {1}%", "{0}% reduced B-Ambig {1}%", { priority: 30 });
+        } else {
+          t.register("测试传递性 {0}% 与 +{1}%", "{0}% C-CleanMid +{1}%", { priority: 20 });
+        }
+      }
+      return t.translate("测试传递性 +10% 与 20%");
+    };
+    for (const perm of [
+      ["A", "B", "C"],
+      ["C", "A", "B"],
+      ["B", "C", "A"],
+      ["B", "A", "C"],
+    ] as const) {
+      assert.equal(runOrder(perm), "+10% C-CleanMid +20%", `order ${perm.join(",")}`);
+    }
+
+    // Neutral `#` hash template preserves explicit negative sign while keeping `+` for unsigned
+    idx.register("测试混沌抗性 #%", "+#% to Chaos Resistance", { priority: 20 });
+    assert.equal(idx.translate("测试混沌抗性 -9%"), "-9% to Chaos Resistance");
+    assert.equal(idx.translate("测试混沌抗性 9%"), "+9% to Chaos Resistance");
+
+    // Literal number polarity must not match opposite sign
+    idx.register("测试 10%", "10% increased Test Damage", { priority: 20 });
+    assert.equal(idx.translate("测试 10%"), "10% increased Test Damage");
+    assert.equal(idx.translate("测试 -10%"), null);
+
+    // 1-slot higher-priority hash beats lower-priority indexed; 2-slot indexed beats hash
+    idx.register("单槽测试 {0}%", "{0}% IndexedLow", { priority: 20 });
+    idx.register("单槽测试 #%", "#% HashHigh", { priority: 30 });
+    assert.equal(idx.translate("单槽测试 12%"), "12% HashHigh");
+    idx.register("双槽测试 # 与 #", "Hash # and #", { priority: 30 });
+    idx.register("双槽测试 {1} 与 {0}", "Indexed {0} and {1}", { priority: 20 });
+    assert.equal(idx.translate("双槽测试 5 与 9"), "Indexed 9 and 5");
+
+    // Legitimate English hyphenated modifiers & arbitrary hyphenated parens are NOT stripped
+    idx.register("测试双手武器提高 {0}%", "{0}% increased Damage (Two-Handed Weapons)", {
+      priority: 20,
+    });
+    assert.equal(
+      idx.translate("测试双手武器提高 25%"),
+      "25% increased Damage (Two-Handed Weapons)",
+    );
+    assert.equal(cleanWeGameText("测试物品（普通-保留）"), "测试物品（普通-保留）");
+    assert.equal(
+      cleanWeGameText("10% increased Damage (Two-Handed Weapons)"),
+      "10% increased Damage (Two-Handed Weapons)",
+    );
+
+    // Linear O(N) guard against adversarial ReDoS payloads (`{{0:`, spaces, `（`)
+    const evilSlots = "{{0:".repeat(15_000);
+    idx.register(`{0} ${evilSlots}`, `{0} ${evilSlots}`, { priority: 10 });
+    assert.equal(idx.translate(`5 ${evilSlots}`), `5 ${evilSlots}`);
+    const evilSpaces = `${" ".repeat(15_000)}(1-5)`;
+    assert.equal(cleanWeGameText(evilSpaces), "");
+    const evilFullParens = `${"（".repeat(10_000)}${"（'-".repeat(5_000)}`;
+    assert.equal(cleanWeGameText(evilFullParens).length, evilFullParens.length);
   });
 
   it("loads full parameterized stats.json + passives.json + instills from runtime l10n dir with CN > TW priority and clean range stripping", () => {
@@ -296,6 +362,8 @@ describe("WeGame stat template index collision, polarity, slot separation, and d
               "每個鑲嵌的插槽使所有[Attributes|能力值] {0}",
             "{0}% to [Resistances|Chaos Resistance] per Socket filled":
               "每個鑲嵌的插槽使[Resistances|混沌抗性] {0}%",
+            "TW Override Test {0}%": "繁简优先测试 {0}%",
+            "Runtime Zero Placeholder TW": "运行期零占位符台服",
             "Passives in Radius of {} can be Allocated\\nwithout being connected to your tree":
               "範圍{0}內的天賦可以在沒有連結你的天賦樹下被配置",
           },
@@ -310,6 +378,8 @@ describe("WeGame stat template index collision, polarity, slot separation, and d
               "每个镶嵌的插槽使所有元素抗性 {0}%",
             "{0} to all Attributes per Socket filled": "每个镶嵌的插槽使所有属性 {0}",
             "{0} to maximum Life per Socket filled": "每个镶嵌的插槽使生命上限 {0}",
+            "CN Override Test {0}%": "繁简优先测试 {0}%",
+            "Runtime Zero Placeholder CN": "运行期零占位符国服",
             "Glorifying the defilement of {0} souls in tribute to Amanamu(Amanamu-Ulaman)":
               "赞颂以阿曼娜姆之名（阿曼娜姆-乌拉曼）亵渎的 {0} 个灵魂",
             "Remembrancing {0} songworthy deeds by the line of Vorana(Vorana-Olroth)":
@@ -341,7 +411,7 @@ describe("WeGame stat template index collision, polarity, slot separation, and d
           entries: {
             "Zealot's Oath": "狂热者誓言",
             "Chaos Inoculation": "异灵之体",
-            Huntress: "猎手",
+            Huntress: "猎 手",
           },
         }),
         "utf8",
@@ -393,6 +463,53 @@ describe("WeGame stat template index collision, polarity, slot separation, and d
         "{enchant}Allocates Adaptable Assault",
       );
       assert.equal(tr.translateStatLine("配置 猎手").translated, "Allocates Hunter");
+      assert.equal(tr.translateStatLine("配置 猎 手").translated, "Allocates Hunter");
+      // CN overrides TW with distinct English output, and runtime-only zero-placeholder lines load
+      assert.equal(tr.translateStatLine("繁简优先测试 18%").translated, "CN Override Test 18%");
+      assert.equal(
+        tr.translateStatLine("运行期零占位符国服").translated,
+        "Runtime Zero Placeholder CN",
+      );
+      assert.equal(
+        tr.translateStatLine("运行期零占位符台服").translated,
+        "Runtime Zero Placeholder TW",
+      );
+
+      // Explicit zhStatsExact takes precedence over translateAllocatedPassive ASCII passthrough
+      const explicitTr = new WeGameTranslator({
+        zhStatsExact: { "配置 CustomExact": "Explicit Override Result" },
+      });
+      assert.equal(
+        explicitTr.translateStatLine("配置 CustomExact").translated,
+        "Explicit Override Result",
+      );
+
+      // Independent CN/TW root discovery: DATA_DIR has only zh-rTW, L10N_DIR has only zh-rCN
+      const splitTwRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-split-tw-"));
+      const splitCnRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-split-cn-"));
+      try {
+        fs.mkdirSync(path.join(splitTwRoot, "zh-rTW"), { recursive: true });
+        fs.mkdirSync(path.join(splitCnRoot, "zh-rCN"), { recursive: true });
+        fs.writeFileSync(
+          path.join(splitTwRoot, "zh-rTW", "stats.json"),
+          JSON.stringify({ entries: { "Split TW Only {0}%": "独立台服测试 {0}%" } }),
+          "utf8",
+        );
+        fs.writeFileSync(
+          path.join(splitCnRoot, "zh-rCN", "stats.json"),
+          JSON.stringify({ entries: { "Split CN Only {0}%": "独立国服测试 {0}%" } }),
+          "utf8",
+        );
+        const splitTr = createWeGameTranslatorFromStore(store, undefined, {
+          POB2_DATA_DIR: splitTwRoot,
+          POB2_L10N_DIR: splitCnRoot,
+        });
+        assert.equal(splitTr.translateStatLine("独立台服测试 7%").translated, "Split TW Only 7%");
+        assert.equal(splitTr.translateStatLine("独立国服测试 8%").translated, "Split CN Only 8%");
+      } finally {
+        fs.rmSync(splitTwRoot, { recursive: true, force: true });
+        fs.rmSync(splitCnRoot, { recursive: true, force: true });
+      }
 
       // From Nothing (CN full, CN truncated, TW full)
       assert.equal(

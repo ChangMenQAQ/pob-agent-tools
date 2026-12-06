@@ -1,17 +1,52 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { foldHan, normalizeZhPunct, stripRichLinks } from "@pob4agents/core";
 
-export const SLOT_RE = /\{(\d+)(?::[^}]*)?\}/g;
 /** The CN local-mod prefixes WeGame stat lines carry (the oracle's `_LOCAL_PREFIX_RE`). */
 export const LOCAL_PREFIX_RE = /^(?:该装备的|此物品的|此装备的|该物品的)/;
 
-const HALF_ROLL_RANGE_RE = / \(([0-9.+-]+)\)/g;
-const FULL_RANGE_PAREN_RE = /\s*（([^（）()，。：；、]+?)\s*[-–]\s*([^（）()，。：；、]+?)）/g;
-const HALF_CJK_RANGE_PAREN_RE =
-  /\s*\(([^()，。：；、\s]*[\u4e00-\u9fff][^()，。：；、]*?)\s*[-–]\s*([^()，。：；、]*[\u4e00-\u9fff][^()，。：；、\s]*?)\)/g;
-const EN_NAMED_RANGE_PAREN_RE = /\s*\([A-Z][A-Za-z' ]*-[A-Z][A-Za-z' ]*\)/g;
 const RANGE_SEPARATORS = "-–~至到";
-const CJK_OR_NUM_SIDE_RE = /^[\u4e00-\u9fff]|^[+-]?\d+(?:\.\d+)?%?$/;
+
+/**
+ * Exhaustive set of known GGG variant-range parentheticals from `Data/poe2/{zh-rCN,zh-rTW}/stats.json`
+ * (Timeless Jewel conquerors, Controlled Metamorphosis ring range, Shaper Memory, Animated Weapons).
+ * Explicitly allowlisted so general hyphenated parentheticals like `(Two-Handed Weapons)` are never stripped.
+ */
+const KNOWN_ZH_VARIANT_RANGES: ReadonlySet<string> = new Set([
+  "阿华纳-夏巴夸亚",
+  "阿呼阿娜-赛巴昆",
+  "阿克雅-拉凯尔塔",
+  "艾古亚-莱基亚塔",
+  "安赛娜丝-娜斯玛",
+  "安赛娜丝-纳西玛",
+  "神主阿瓦留斯-玛萨留斯",
+  "伊尔莉斯-玛萨里欧斯",
+  "卡迪罗-维多里奥",
+  "卡迪罗-维多利奥",
+  "沃拉娜-欧罗什",
+  "沃拉娜-奥尔罗斯",
+  "阿曼娜姆-乌拉曼",
+  "阿姆纳姆-乌拉曼",
+  "极小-巨大环形范围",
+  "极小-巨大范围",
+  "塑界者的绝望-塑界者的怒火",
+  "塑界者的绝望-塑界者的愤怒",
+  "幻化武器-幽狼",
+  "幻化武器-活体闪电",
+]);
+
+const KNOWN_EN_VARIANT_RANGES: ReadonlySet<string> = new Set([
+  "ahuana-xibaqua",
+  "akoya-rakiata",
+  "asenath-nasima",
+  "avarius-maxarius",
+  "cadiro-victario",
+  "vorana-olroth",
+  "amanamu-ulaman",
+  "very small-massive ring",
+  "shaper's despair-shaper's ire",
+  "animated weapons-summoned spectral wolves",
+  "animated weapons-living lightning",
+]);
 
 export type SignKind = "" | "+" | "-";
 
@@ -65,9 +100,14 @@ function scanUnsignedNumberEnd(text: string, start: number): number {
   return i;
 }
 
-function scanSlotEnd(
+interface CloseCursor {
+  nextClose: number;
+}
+
+function scanSlotEndLinear(
   text: string,
   start: number,
+  cursor: CloseCursor,
 ): { readonly end: number; readonly index: number } | null {
   if (text.charCodeAt(start) !== 123) {
     return null;
@@ -81,20 +121,91 @@ function scanSlotEnd(
     return null;
   }
   const index = Number.parseInt(text.slice(numStart, i), 10);
-  if (text.charCodeAt(i) === 58) {
-    const close = text.indexOf("}", i + 1);
-    if (close < 0) {
-      return null;
-    }
-    return { end: close + 1, index };
-  }
-  if (text.charCodeAt(i) === 125) {
+  const sep = text.charCodeAt(i);
+  if (sep === 125) {
     return { end: i + 1, index };
+  }
+  if (sep === 58) {
+    if (cursor.nextClose !== -2 && cursor.nextClose <= i) {
+      const found = text.indexOf("}", i + 1);
+      cursor.nextClose = found === -1 ? -2 : found;
+    }
+    if (cursor.nextClose > i) {
+      return { end: cursor.nextClose + 1, index };
+    }
   }
   return null;
 }
 
-function startsTokenAt(text: string, pos: number, isTemplate: boolean): boolean {
+/** Linear O(N) check whether `text` contains any `{N}` or `{N:fmt}` placeholder. */
+export function hasIndexedSlot(text: string): boolean {
+  if (!text.includes("{")) {
+    return false;
+  }
+  const cursor: CloseCursor = { nextClose: -1 };
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 123 && scanSlotEndLinear(text, i, cursor) !== null) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Linear O(N) extraction of all `{N}` / `{N:fmt}` slot indices in `text`. */
+export function extractIndexedSlotIndices(text: string): readonly number[] {
+  if (!text.includes("{")) {
+    return [];
+  }
+  const out: number[] = [];
+  const cursor: CloseCursor = { nextClose: -1 };
+  let i = 0;
+  while (i < text.length) {
+    if (text.charCodeAt(i) === 123) {
+      const slot = scanSlotEndLinear(text, i, cursor);
+      if (slot !== null) {
+        out.push(slot.index);
+        i = slot.end;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return out;
+}
+
+/** Linear O(N) replacement of every `{N}` / `{N:fmt}` placeholder in `text`. */
+export function replaceIndexedSlots(
+  text: string,
+  replacer: (slotIndex: number, offset: number) => string,
+): string {
+  if (!text.includes("{")) {
+    return text;
+  }
+  let out = "";
+  let last = 0;
+  const cursor: CloseCursor = { nextClose: -1 };
+  let i = 0;
+  while (i < text.length) {
+    if (text.charCodeAt(i) === 123) {
+      const slot = scanSlotEndLinear(text, i, cursor);
+      if (slot !== null) {
+        out += text.slice(last, i) + replacer(slot.index, i);
+        i = slot.end;
+        last = i;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return last === 0 ? text : out + text.slice(last);
+}
+
+function startsTokenAt(
+  text: string,
+  pos: number,
+  isTemplate: boolean,
+  cursor: CloseCursor,
+): boolean {
   if (pos >= text.length) {
     return false;
   }
@@ -106,50 +217,166 @@ function startsTokenAt(text: string, pos: number, isTemplate: boolean): boolean 
     if (ch === 35) {
       return true;
     }
-    if (ch === 123 && scanSlotEnd(text, pos) !== null) {
+    if (ch === 123 && scanSlotEndLinear(text, pos, cursor) !== null) {
       return true;
     }
   }
   return false;
 }
 
+function isNumericRollRange(inner: string): boolean {
+  const s = inner.trim();
+  if (s.length < 3) {
+    return false;
+  }
+  let i = 0;
+  if (s.charAt(i) === "+" || s.charAt(i) === "-") {
+    i += 1;
+  }
+  const aEnd = scanUnsignedNumberEnd(s, i);
+  if (aEnd === i) {
+    return false;
+  }
+  i = aEnd;
+  if (s.charAt(i) === "%" || s.charAt(i) === "％") {
+    i += 1;
+  }
+  while (i < s.length && isWhitespace(s.charAt(i))) {
+    i += 1;
+  }
+  const sep = s.charAt(i);
+  if (sep !== "-" && sep !== "–" && sep !== "~") {
+    return false;
+  }
+  i += 1;
+  while (i < s.length && isWhitespace(s.charAt(i))) {
+    i += 1;
+  }
+  if (s.charAt(i) === "+" || s.charAt(i) === "-") {
+    i += 1;
+  }
+  const bEnd = scanUnsignedNumberEnd(s, i);
+  if (bEnd === i) {
+    return false;
+  }
+  i = bEnd;
+  if (s.charAt(i) === "%" || s.charAt(i) === "％") {
+    i += 1;
+  }
+  return i === s.length;
+}
+
+function trimTrailingSpaces(text: string): string {
+  let end = text.length;
+  while (end > 0 && isWhitespace(text.charAt(end - 1))) {
+    end -= 1;
+  }
+  return end === text.length ? text : text.slice(0, end);
+}
+
+function normalizeZhVariantInner(inner: string): string {
+  const folded = foldHan(inner);
+  let out = "";
+  for (let i = 0; i < folded.length; i += 1) {
+    const ch = folded.charAt(i);
+    if (isWhitespace(ch)) {
+      continue;
+    }
+    out += ch === "–" ? "-" : ch;
+  }
+  return out;
+}
+
+function stripParensLinear(
+  text: string,
+  shouldStrip: (inner: string, isFullWidth: boolean, precededBySpace: boolean) => boolean,
+): string {
+  if (!text.includes("(") && !text.includes("（")) {
+    return text.trim();
+  }
+  let out = "";
+  let cursor = 0;
+  let nextHalfClose = -1;
+  let nextFullClose = -1;
+  let i = 0;
+  const len = text.length;
+
+  while (i < len) {
+    const code = text.charCodeAt(i);
+    if (code !== 40 && code !== 0xff08) {
+      i += 1;
+      continue;
+    }
+    const isFull = code === 0xff08;
+    let close: number;
+    if (isFull) {
+      if (nextFullClose !== -2 && nextFullClose <= i) {
+        const found = text.indexOf("）", i + 1);
+        nextFullClose = found === -1 ? -2 : found;
+      }
+      close = nextFullClose;
+    } else {
+      if (nextHalfClose !== -2 && nextHalfClose <= i) {
+        const found = text.indexOf(")", i + 1);
+        nextHalfClose = found === -1 ? -2 : found;
+      }
+      close = nextHalfClose;
+    }
+    if (close <= i) {
+      i += 1;
+      continue;
+    }
+    const inner = text.slice(i + 1, close);
+    const precededBySpace = i > 0 && text.charCodeAt(i - 1) === 32;
+    if (
+      !inner.includes("(") &&
+      !inner.includes("（") &&
+      shouldStrip(inner, isFull, precededBySpace)
+    ) {
+      const before = text.slice(cursor, i);
+      out = out.length === 0 ? trimTrailingSpaces(before) : trimTrailingSpaces(out + before);
+      cursor = close + 1;
+      i = close + 1;
+      continue;
+    }
+    i += 1;
+  }
+  return (cursor === 0 ? text : out + text.slice(cursor)).trim();
+}
+
 /**
- * Strip GGG roll-range parentheses ` (10-20)` and full-width/half-width named range
- * annotations such as `（阿曼娜姆-乌拉曼）` or `（沃拉娜-欧罗什）` without touching
- * meaningful non-range parentheticals like `（火焰词缀）` or `(local)`.
+ * Linear O(N) stripper for GGG numeric roll-range parentheses ` (10-20)` / `（100-8000）`
+ * and known GGG variant-range annotations (e.g. `（阿曼娜姆-乌拉曼）`, `（沃拉娜-欧罗什）`)
+ * without touching meaningful parentheticals like `（火焰词缀）`, `(local)`, or `(Two-Handed Weapons)`.
  */
 export function stripWeGameRangeParens(text: string): string {
   if (text.length === 0) {
     return "";
   }
-  let out = text;
-  if (out.includes(" (")) {
-    out = out.replace(HALF_ROLL_RANGE_RE, (full, inner: string) =>
-      inner.includes("-") ? "" : full,
-    );
-  }
-  if (out.includes("（")) {
-    out = out.replace(FULL_RANGE_PAREN_RE, (full, left: string, right: string) =>
-      CJK_OR_NUM_SIDE_RE.test(left.trim()) && CJK_OR_NUM_SIDE_RE.test(right.trim()) ? "" : full,
-    );
-  }
-  if (out.includes("(")) {
-    out = out.replace(HALF_CJK_RANGE_PAREN_RE, "");
-  }
-  return out.trim();
+  return stripParensLinear(text, (inner, isFull, precededBySpace) => {
+    if (isNumericRollRange(inner)) {
+      return isFull || precededBySpace;
+    }
+    return KNOWN_ZH_VARIANT_RANGES.has(normalizeZhVariantInner(inner));
+  });
 }
 
 /**
  * Clean English template text from `stats.json` by unwrapping `[Key|Display]` rich links
- * and stripping GGG variant-range annotations like `(Amanamu-Ulaman)` / `(Vorana-Olroth)`.
+ * and stripping known GGG variant-range annotations like `(Amanamu-Ulaman)` / `(Vorana-Olroth)`
+ * without touching legitimate modifiers such as `(Two-Handed Weapons)`.
  */
 export function stripEnRangeParens(text: string): string {
   if (text.length === 0) {
     return "";
   }
   const unlinked = stripRichLinks(text);
-  const cleaned = unlinked.includes("(") ? unlinked.replace(EN_NAMED_RANGE_PAREN_RE, "") : unlinked;
-  return cleaned.trim();
+  return stripParensLinear(unlinked, (inner, isFull) => {
+    if (isFull) {
+      return false;
+    }
+    return KNOWN_EN_VARIANT_RANGES.has(inner.trim().toLowerCase());
+  });
 }
 
 /**
@@ -201,6 +428,7 @@ export function tokenizeStatText(raw: string, isTemplate: boolean): TokenizedSta
   const folded = foldHan(cleanMarkupForPattern(raw)).trim();
   const tokens: TemplateToken[] = [];
   const vals: ParsedNumberVal[] = [];
+  const closeCursor: CloseCursor = { nextClose: -1 };
   let unsignedOut = "";
   let signedOut = "";
   let i = 0;
@@ -226,7 +454,7 @@ export function tokenizeStatText(raw: string, isTemplate: boolean): TokenizedSta
           probe += 1;
         }
       }
-      if (startsTokenAt(folded, probe, isTemplate)) {
+      if (startsTokenAt(folded, probe, isTemplate, closeCursor)) {
         unsignedOut += "-";
         signedOut += "-";
         i = next;
@@ -242,14 +470,14 @@ export function tokenizeStatText(raw: string, isTemplate: boolean): TokenizedSta
       while (probe < len && isWhitespace(folded.charAt(probe))) {
         probe += 1;
       }
-      if (startsTokenAt(folded, probe, isTemplate)) {
+      if (startsTokenAt(folded, probe, isTemplate, closeCursor)) {
         sign = ch === "+" ? "+" : "-";
         tokenStart = probe;
       }
     }
 
     if (isTemplate && folded.charCodeAt(tokenStart) === 123) {
-      const slot = scanSlotEnd(folded, tokenStart);
+      const slot = scanSlotEndLinear(folded, tokenStart, closeCursor);
       if (slot !== null) {
         tokens.push({ kind: "slot", slotIndex: slot.index, sign });
         unsignedOut += "#";
@@ -300,9 +528,7 @@ export function buildStatSkeleton(text: string): {
   readonly pat: string;
   readonly vals: readonly string[];
 } {
-  SLOT_RE.lastIndex = 0;
-  const isTemplate = text.includes("{") && SLOT_RE.test(text);
-  const parsed = tokenizeStatText(text, isTemplate);
+  const parsed = tokenizeStatText(text, hasIndexedSlot(text));
   return {
     pat: parsed.signedPat,
     vals: parsed.vals.map((v) => v.signed),

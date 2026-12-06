@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import {
   buildStatSkeleton,
+  extractIndexedSlotIndices,
+  hasIndexedSlot,
   LOCAL_PREFIX_RE,
   type ParsedNumberVal,
+  replaceIndexedSlots,
   type SignKind,
-  SLOT_RE,
   type SplitTagsResult,
   splitLeadingModTags,
   stripDupSign,
@@ -63,10 +65,9 @@ function canonicalizeEnForCompare(en: string, tokens: readonly TemplateToken[]):
       pos += 1;
     }
   }
-  SLOT_RE.lastIndex = 0;
-  const canonical = en.replace(SLOT_RE, (_m, g1: string) => {
-    const p = slotPos.get(Number.parseInt(g1, 10));
-    return p !== undefined ? `$${p}` : `{${g1}}`;
+  const canonical = replaceIndexedSlots(en, (slotIdx) => {
+    const p = slotPos.get(slotIdx);
+    return p !== undefined ? `$${p}` : `{${slotIdx}}`;
   });
   return canonical.replace(/\s+/g, " ").trim().toLowerCase();
 }
@@ -280,18 +281,16 @@ function validateIndexedSlots(tokens: readonly TemplateToken[], enTmpl: string):
       available.add(t.slotIndex);
     }
   }
-  SLOT_RE.lastIndex = 0;
-  let m = SLOT_RE.exec(enTmpl);
-  let foundInEn = false;
-  while (m !== null) {
-    foundInEn = true;
-    const idx = Number.parseInt(m[1] ?? "-1", 10);
+  const indices = extractIndexedSlotIndices(enTmpl);
+  if (indices.length === 0) {
+    return false;
+  }
+  for (const idx of indices) {
     if (!available.has(idx)) {
       return false;
     }
-    m = SLOT_RE.exec(enTmpl);
   }
-  return foundInEn;
+  return true;
 }
 
 function countHashes(text: string): number {
@@ -320,7 +319,12 @@ function shouldReplaceEntry(
   if (incoming.mode === "indexed" && existing.mode === "hash" && incomingSlots >= 2) {
     return "replace";
   }
-  if (existing.mode === "indexed" && incoming.mode === "hash" && incomingSlots >= 2) {
+  if (
+    existing.mode === "indexed" &&
+    !existing.ambiguous &&
+    incoming.mode === "hash" &&
+    incomingSlots >= 2
+  ) {
     return "keep";
   }
   if (incoming.priority > existing.priority) {
@@ -369,30 +373,45 @@ interface MatchCandidate {
   readonly exactPlusMatches: number;
 }
 
-function isBetterMatchCandidate(cand: MatchCandidate, best: MatchCandidate): boolean {
-  if (cand.exactMinusMatches !== best.exactMinusMatches) {
-    return cand.exactMinusMatches > best.exactMinusMatches;
+function selectBestMatchCandidate(candidates: readonly MatchCandidate[]): MatchCandidate | null {
+  if (candidates.length === 0) {
+    return null;
   }
-  if (cand.entry.literalCount !== best.entry.literalCount) {
-    return cand.entry.literalCount > best.entry.literalCount;
+  let maxMinus = -1;
+  let maxLiteral = -1;
+  for (const c of candidates) {
+    if (
+      c.exactMinusMatches > maxMinus ||
+      (c.exactMinusMatches === maxMinus && c.entry.literalCount > maxLiteral)
+    ) {
+      maxMinus = c.exactMinusMatches;
+      maxLiteral = c.entry.literalCount;
+    }
   }
-  // An unambiguous explicit-sign match (`S:+`) must not be shadowed by an ambiguous neutral `S:`
-  // from a higher-priority source, while unsigned inputs still respect the higher-priority ambiguity.
-  const candExplicitClean = cand.exactPlusMatches > 0 && !cand.entry.ambiguous;
-  const bestExplicitClean = best.exactPlusMatches > 0 && !best.entry.ambiguous;
-  if (candExplicitClean && best.entry.ambiguous) {
-    return true;
+  const topTier = candidates.filter(
+    (c) => c.exactMinusMatches === maxMinus && c.entry.literalCount === maxLiteral,
+  );
+  // If any top-tier candidate is an unambiguous explicit `+` match, drop ambiguous candidates
+  // from the tier so an ambiguous neutral `S:` never shadows an unambiguous explicit `S:+`,
+  // while remaining strictly transitive (order-independent) over the full candidate set.
+  const hasExplicitClean = topTier.some((c) => !c.entry.ambiguous && c.exactPlusMatches > 0);
+  const eligible = hasExplicitClean ? topTier.filter((c) => !c.entry.ambiguous) : topTier;
+
+  let best = eligible[0] ?? null;
+  for (let i = 1; i < eligible.length; i += 1) {
+    const c = eligible[i];
+    if (c === undefined || best === null) {
+      continue;
+    }
+    if (c.entry.priority !== best.entry.priority) {
+      if (c.entry.priority > best.entry.priority) best = c;
+    } else if (c.exactPlusMatches !== best.exactPlusMatches) {
+      if (c.exactPlusMatches > best.exactPlusMatches) best = c;
+    } else if (!c.entry.ambiguous && best.entry.ambiguous) {
+      best = c;
+    }
   }
-  if (bestExplicitClean && cand.entry.ambiguous) {
-    return false;
-  }
-  if (cand.entry.priority !== best.entry.priority) {
-    return cand.entry.priority > best.entry.priority;
-  }
-  if (cand.exactPlusMatches !== best.exactPlusMatches) {
-    return cand.exactPlusMatches > best.exactPlusMatches;
-  }
-  return !cand.entry.ambiguous && best.entry.ambiguous;
+  return best;
 }
 
 /**
@@ -452,8 +471,7 @@ export class WeGameStatTemplateIndex {
       }
       mode = "hash";
     } else {
-      SLOT_RE.lastIndex = 0;
-      if (SLOT_RE.test(cleanedEn) || cleanedEn.includes("#")) {
+      if (hasIndexedSlot(cleanedEn) || cleanedEn.includes("#")) {
         return;
       }
       mode = "literal";
@@ -512,9 +530,8 @@ export class WeGameStatTemplateIndex {
           bySlot.set(tok.slotIndex, { val: v, tmplSign: tok.sign });
         }
       }
-      SLOT_RE.lastIndex = 0;
-      out = entry.enTmpl.replace(SLOT_RE, (_m, g1: string, offset: number) => {
-        const bound = bySlot.get(Number.parseInt(g1, 10));
+      out = replaceIndexedSlots(entry.enTmpl, (slotIdx, offset) => {
+        const bound = bySlot.get(slotIdx);
         if (bound === undefined) {
           return "0";
         }
@@ -525,23 +542,26 @@ export class WeGameStatTemplateIndex {
         return bound.val.signed;
       });
     } else if (entry.mode === "hash") {
-      const hashVals: ParsedNumberVal[] = [];
+      const hashVals: Array<{ readonly val: ParsedNumberVal; readonly tmplSign: SignKind }> = [];
       for (let i = 0; i < entry.tokens.length; i += 1) {
         const tok = entry.tokens[i];
         const v = vals[i];
         if (tok?.kind === "hash" && v !== undefined) {
-          hashVals.push(v);
+          hashVals.push({ val: v, tmplSign: tok.sign });
         }
       }
       let cur = 0;
       out = entry.enTmpl.replace(/#/g, (_m, offset: number) => {
-        const v = hashVals[cur];
+        const bound = hashVals[cur];
         cur += 1;
-        if (v === undefined) {
+        if (bound === undefined) {
           return "#";
         }
         const prevChar = offset > 0 ? entry.enTmpl.charAt(offset - 1) : "";
-        return prevChar === "+" || prevChar === "-" ? v.unsigned : v.signed;
+        if (bound.tmplSign !== "" && (prevChar === "+" || prevChar === "-")) {
+          return bound.val.unsigned;
+        }
+        return bound.val.signed;
       });
     } else {
       out = entry.enTmpl;
@@ -559,11 +579,7 @@ export class WeGameStatTemplateIndex {
     if (bucket === undefined) {
       return null;
     }
-    let best: {
-      readonly entry: StatTemplateEntry;
-      readonly exactMinusMatches: number;
-      readonly exactPlusMatches: number;
-    } | null = null;
+    const candidates: MatchCandidate[] = [];
 
     for (const entry of bucket.values()) {
       if (entry.tokens.length !== parsed.vals.length) {
@@ -579,11 +595,13 @@ export class WeGameStatTemplateIndex {
           ok = false;
           break;
         }
-        if (!isCompatibleSign(tok.sign, v.sign)) {
-          ok = false;
-          break;
-        }
-        if (tok.kind === "literal" && tok.value !== v.unsigned) {
+        if (tok.kind === "literal") {
+          const literalSignOk = tok.sign === "-" ? v.sign === "-" : v.sign !== "-";
+          if (!literalSignOk || tok.value !== v.unsigned) {
+            ok = false;
+            break;
+          }
+        } else if (!isCompatibleSign(tok.sign, v.sign)) {
           ok = false;
           break;
         }
@@ -593,15 +611,12 @@ export class WeGameStatTemplateIndex {
           exactPlusMatches += 1;
         }
       }
-      if (!ok) {
-        continue;
-      }
-      const cand = { entry, exactMinusMatches, exactPlusMatches };
-      if (best === null || isBetterMatchCandidate(cand, best)) {
-        best = cand;
+      if (ok) {
+        candidates.push({ entry, exactMinusMatches, exactPlusMatches });
       }
     }
 
+    const best = selectBestMatchCandidate(candidates);
     if (best === null) {
       return null;
     }

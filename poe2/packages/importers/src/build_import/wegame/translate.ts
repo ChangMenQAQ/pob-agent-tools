@@ -191,14 +191,9 @@ export class WeGameTranslator {
       this.uniquesByZh.set(normWeGameKey(zh), en);
     }
     for (const [zh, en] of Object.entries(catalog.zhToPassive ?? {})) {
-      const normKey = normWeGameKey(zh);
-      if (normKey.length > 0 && en.trim().length > 0) {
-        const trimmedEn = en.trim();
-        this.passivesByZh.set(normKey, trimmedEn);
-        const compactKey = normKey.replace(/\s+/g, "");
-        if (compactKey !== normKey && compactKey.length > 0 && !this.passivesByZh.has(compactKey)) {
-          this.passivesByZh.set(compactKey, trimmedEn);
-        }
+      const compactKey = normWeGameKey(zh).replace(/\s+/g, "");
+      if (compactKey.length > 0 && en.trim().length > 0) {
+        this.passivesByZh.set(compactKey, en.trim());
       }
     }
     for (const [zh, en] of Object.entries(catalog.zhStatsExact ?? {})) {
@@ -396,8 +391,8 @@ export class WeGameTranslator {
     if (!HAS_CJK_RE.test(cleaned)) {
       return cleaned;
     }
-    const key = normWeGameKey(cleaned);
-    return this.passivesByZh.get(key) ?? this.passivesByZh.get(key.replace(/\s+/g, "")) ?? null;
+    const compactKey = normWeGameKey(cleaned).replace(/\s+/g, "");
+    return this.passivesByZh.get(compactKey) ?? null;
   }
 
   private translateAllocatedPassive(foldedKey: string): string | null {
@@ -456,6 +451,10 @@ export class WeGameTranslator {
       return { translated: `${tags}${cleaned}`, matched: true };
     }
     const key = normWeGameKey(cleaned);
+    const exact = this.statsExact.get(key);
+    if (exact !== undefined) {
+      return { translated: `${tags}${exact}`, matched: true };
+    }
     const fromNothingHit = this.translateFromNothing(key);
     if (fromNothingHit !== null) {
       return { translated: `${tags}${fromNothingHit}`, matched: true };
@@ -463,10 +462,6 @@ export class WeGameTranslator {
     const allocatedHit = this.translateAllocatedPassive(key);
     if (allocatedHit !== null) {
       return { translated: `${tags}${allocatedHit}`, matched: true };
-    }
-    const exact = this.statsExact.get(key);
-    if (exact !== undefined) {
-      return { translated: `${tags}${exact}`, matched: true };
     }
     const patternHit = matchBuiltinStatPattern(key);
     if (patternHit !== null) {

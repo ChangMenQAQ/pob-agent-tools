@@ -28,7 +28,12 @@ import {
 } from "./sanitize.js";
 import type { ClassSpec } from "./tables.js";
 import { stripEnRangeParens } from "./template_tokens.js";
-import { cleanWeGameText, type WeGameStatTemplateLayer, WeGameTranslator } from "./translate.js";
+import {
+  cleanWeGameText,
+  normWeGameKey,
+  type WeGameStatTemplateLayer,
+  WeGameTranslator,
+} from "./translate.js";
 
 export const WEGAME_API_BASE =
   "https://www.wegame.com.cn/api/v1/wegame.pallas.poe2.Profile/" as const;
@@ -179,34 +184,47 @@ export async function fetchWeGameShare(
   return sanitizeWeGameResponses(responses);
 }
 
-function hasLocaleDir(dir: string): boolean {
-  return fs.existsSync(path.join(dir, "zh-rCN")) || fs.existsSync(path.join(dir, "zh-rTW"));
+interface DiscoveredL10nLocaleDirs {
+  readonly cnDir: string | null;
+  readonly twDir: string | null;
 }
 
-function discoverOptionalL10nDir(
+function discoverOptionalL10nLocaleDirs(
   engineDir: string | undefined,
   env: Readonly<NodeJS.ProcessEnv>,
-): string | null {
+): DiscoveredL10nLocaleDirs {
+  const roots: string[] = [];
   for (const envKey of [POB2_ENV_KEYS.DATA_DIR, POB2_ENV_KEYS.L10N_DIR]) {
     const raw = (env[envKey] ?? "").trim();
     if (raw.length > 0) {
-      if (hasLocaleDir(raw)) {
-        return raw;
-      }
-      const nested = path.join(raw, "Data", "poe2");
-      if (hasLocaleDir(nested)) {
-        return nested;
-      }
+      roots.push(raw, path.join(raw, "Data", "poe2"));
     }
   }
   const effEngine = engineDir?.trim() || (env[POB2_ENV_KEYS.ENGINE_DIR] ?? "").trim();
   if (effEngine.length > 0) {
-    const cand = path.join(path.dirname(effEngine), "Data", "poe2");
-    if (hasLocaleDir(cand)) {
-      return cand;
+    roots.push(path.join(path.dirname(effEngine), "Data", "poe2"));
+  }
+
+  let cnDir: string | null = null;
+  let twDir: string | null = null;
+  for (const root of roots) {
+    if (cnDir === null) {
+      const candCn = path.join(root, "zh-rCN");
+      if (fs.existsSync(candCn)) {
+        cnDir = candCn;
+      }
+    }
+    if (twDir === null) {
+      const candTw = path.join(root, "zh-rTW");
+      if (fs.existsSync(candTw)) {
+        twDir = candTw;
+      }
+    }
+    if (cnDir !== null && twDir !== null) {
+      break;
     }
   }
-  return null;
+  return { cnDir, twDir };
 }
 
 function readL10nEntries(filePath: string): ReadonlyArray<readonly [string, string]> {
@@ -320,63 +338,63 @@ export function createWeGameTranslatorFromStore(
   }> = [...runes];
   const knownRuneNames = new Set(runes.map((r) => r.name));
 
-  const l10nDir = discoverOptionalL10nDir(engineDir ?? s.engineDir, env);
-  if (l10nDir !== null) {
-    for (const loc of ["zh-rTW", "zh-rCN"] as const) {
-      const locDir = path.join(l10nDir, loc);
-      if (!fs.existsSync(locDir)) {
+  const { twDir, cnDir } = discoverOptionalL10nLocaleDirs(engineDir ?? s.engineDir, env);
+  const localeSources: ReadonlyArray<readonly [string | null, boolean]> = [
+    [twDir, false],
+    [cnDir, true],
+  ];
+  for (const [locDir, isCn] of localeSources) {
+    if (locDir === null) {
+      continue;
+    }
+    for (const [en, zh] of readL10nEntries(path.join(locDir, "items.json"))) {
+      if ((validSet.size === 0 || validSet.has(en)) && (isCn || !zhToBaseMap.has(zh))) {
+        zhToBaseMap.set(zh, en);
+      }
+      if (knownRuneNames.has(en)) {
+        extraRunes.push(isCn ? { name: en, zhCn: zh } : { name: en, zhTw: zh });
+      }
+    }
+    for (const [en, zh] of readL10nEntries(path.join(locDir, "uniques.json"))) {
+      if (isCn || !zhToUniqueMap.has(zh)) {
+        zhToUniqueMap.set(zh, en);
+      }
+    }
+    for (const [en, zh] of readL10nEntries(path.join(locDir, "passives.json"))) {
+      const compactZh = normWeGameKey(cleanWeGameText(zh)).replace(/\s+/g, "");
+      const cleanEn = en.trim();
+      if (compactZh.length > 0 && cleanEn.length > 0 && (isCn || !zhToPassiveMap.has(compactZh))) {
+        zhToPassiveMap.set(compactZh, cleanEn);
+      }
+    }
+    const targetTemplates = isCn ? cnTemplates : twTemplates;
+    for (const [en, zh] of readL10nEntries(path.join(locDir, "stats.json"))) {
+      const cleanZh = cleanWeGameText(zh);
+      const cleanEn = stripEnRangeParens(en);
+      if (isBrokenTruncatedStat(cleanZh, cleanEn)) {
         continue;
       }
-      const isCn = loc === "zh-rCN";
-      for (const [en, zh] of readL10nEntries(path.join(locDir, "items.json"))) {
-        if ((validSet.size === 0 || validSet.has(en)) && (isCn || !zhToBaseMap.has(zh))) {
-          zhToBaseMap.set(zh, en);
-        }
-        if (knownRuneNames.has(en)) {
-          extraRunes.push(isCn ? { name: en, zhCn: zh } : { name: en, zhTw: zh });
-        }
-      }
-      for (const [en, zh] of readL10nEntries(path.join(locDir, "uniques.json"))) {
-        if (isCn || !zhToUniqueMap.has(zh)) {
-          zhToUniqueMap.set(zh, en);
-        }
-      }
-      for (const [en, zh] of readL10nEntries(path.join(locDir, "passives.json"))) {
-        const cleanZh = cleanWeGameText(zh);
-        const cleanEn = en.trim();
-        if (cleanZh.length > 0 && cleanEn.length > 0 && (isCn || !zhToPassiveMap.has(cleanZh))) {
-          zhToPassiveMap.set(cleanZh, cleanEn);
-        }
-      }
-      const targetTemplates = isCn ? cnTemplates : twTemplates;
-      for (const [en, zh] of readL10nEntries(path.join(locDir, "stats.json"))) {
-        const cleanZh = cleanWeGameText(zh);
-        const cleanEn = stripEnRangeParens(en);
-        if (isBrokenTruncatedStat(cleanZh, cleanEn)) {
+      const hasBrace = cleanZh.includes("{") || cleanEn.includes("{");
+      if (!hasBrace && (cleanZh.includes("#") || cleanEn.includes("#"))) {
+        // Red line: never blindly register >=2 `#` positional templates (reversed CN slot risk).
+        if (countHashChars(cleanZh) > 1 || countHashChars(cleanEn) > 1) {
           continue;
         }
-        const hasBrace = cleanZh.includes("{") || cleanEn.includes("{");
-        if (!hasBrace && (cleanZh.includes("#") || cleanEn.includes("#"))) {
-          // Red line: never blindly register >=2 `#` positional templates (reversed CN slot risk).
-          if (countHashChars(cleanZh) > 1 || countHashChars(cleanEn) > 1) {
-            continue;
-          }
-        }
-        // Route both zero-placeholder and parameterized stats.json entries through the priority-
-        // and conflict-guarded template index so dirty stats.json lines cannot silently shadow
-        // poe2_craft_l10n or emit unguarded opposite-polarity/cross-class mistranslations.
-        targetTemplates.push([cleanZh, cleanEn]);
       }
+      // Route both zero-placeholder and parameterized stats.json entries through the priority-
+      // and conflict-guarded template index so dirty stats.json lines cannot silently shadow
+      // poe2_craft_l10n or emit unguarded opposite-polarity/cross-class mistranslations.
+      targetTemplates.push([cleanZh, cleanEn]);
     }
   }
 
   // SSOT instills (874 anointable PoE2 Notables) override passives.json so class/ascendancy names
   // in passives.json cannot shadow PoE2 Notables (e.g. `猎手` -> Hunter, not Huntress).
   for (const ins of instills) {
-    const cleanZh = cleanWeGameText(ins.zhCn);
+    const compactZh = normWeGameKey(cleanWeGameText(ins.zhCn)).replace(/\s+/g, "");
     const cleanEn = ins.name.trim();
-    if (cleanZh.length > 0 && cleanEn.length > 0) {
-      zhToPassiveMap.set(cleanZh, cleanEn);
+    if (compactZh.length > 0 && cleanEn.length > 0) {
+      zhToPassiveMap.set(compactZh, cleanEn);
     }
   }
 
