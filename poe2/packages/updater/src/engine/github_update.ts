@@ -15,6 +15,7 @@ import {
   STATE_UPDATED,
 } from "../constants.js";
 import { EngineLockError, isProgrammingError, UpdateAppError } from "../errors.js";
+import { atomicWriteFile } from "../json_io.js";
 import { fetchWithRetry, type SleepFn } from "../net/download_throttle.js";
 import { probeRawDirectReachability } from "../net/raw_direct.js";
 import {
@@ -23,6 +24,14 @@ import {
   verifyFetchedPayloadSignature,
 } from "../net/releases.js";
 import { isSignatureVerificationError } from "../net/signature.js";
+import {
+  evaluatePobToolsUpdate,
+  fetchPobToolsLatestInfo,
+  isPobToolsIntegrityError,
+  type PobToolsLatestInfo,
+  type StagePobToolsResult,
+  stagePobToolsAssets,
+} from "../zh_pack/zip.js";
 import { STAGING_DIRNAME, withEngineUpdateLock } from "./engine_lock.js";
 import {
   diffPobManifest,
@@ -35,7 +44,7 @@ import {
   downloadManifestEntriesToStaging,
   prepareResumableStagingDir,
 } from "./staging_download.js";
-import type { LocalEngineVersions, UpdateStateSnapshot } from "./state.js";
+import type { LocalEngineVersions, PobToolsUpdateStatus, UpdateStateSnapshot } from "./state.js";
 
 export interface GithubIncrementalOptions {
   readonly checkOnly?: boolean | undefined;
@@ -54,12 +63,76 @@ export interface GithubIncrementalOptions {
   readonly probeFn?: EngineProbeFn | undefined;
   readonly publicKeys?: readonly string[] | undefined;
   readonly requireSignature?: boolean | undefined;
+  readonly pobToolsPublicKeys?: readonly string[] | undefined;
 }
 
 const MANIFEST_CHECK_ACCEPT_STATUSES: ReadonlySet<number> = new Set([200, 304]);
 
+interface PobToolsCheckResult {
+  readonly toolsInfo: PobToolsLatestInfo | null;
+  readonly needsZhUpdate: boolean;
+  readonly expectedDataVersion: string | null;
+  readonly status: PobToolsUpdateStatus;
+  readonly reason: string;
+}
+
 function resolveGameSubdir(activeDir: string, poe2Dir: string): string {
   return path.resolve(poe2Dir) === path.resolve(activeDir) ? "" : ENGINE_SUBDIR;
+}
+
+function isFatalUpdateError(err: unknown): boolean {
+  return (
+    isProgrammingError(err) ||
+    isSignatureVerificationError(err) ||
+    isPobToolsIntegrityError(err) ||
+    (err instanceof AppError && err.code === "POE2-INVALID-ARGS")
+  );
+}
+
+async function checkPobToolsUpdateState(params: {
+  readonly fetcher: HttpFetcher;
+  readonly effMirror: string | null;
+  readonly env: Readonly<NodeJS.ProcessEnv>;
+  readonly localVers: LocalEngineVersions;
+  readonly options: GithubIncrementalOptions;
+}): Promise<PobToolsCheckResult> {
+  const { fetcher, effMirror, env, localVers, options } = params;
+  try {
+    const toolsInfo = await fetchPobToolsLatestInfo({
+      fetcher,
+      mirror: effMirror,
+      env,
+      timeoutMs: METADATA_FETCH_TIMEOUT_MS,
+      maxAttempts: options.maxAttempts,
+      baseBackoffMs: options.baseBackoffMs,
+      maxRetryAfterMs: options.maxRetryAfterMs,
+      sleep: options.sleep,
+      pobToolsPublicKeys: options.pobToolsPublicKeys,
+    });
+    const evalRes = evaluatePobToolsUpdate(localVers, toolsInfo, {
+      includeZh: options.includeZh,
+      force: options.force,
+    });
+    return {
+      toolsInfo,
+      needsZhUpdate: evalRes.needsUpdate,
+      expectedDataVersion: evalRes.expectedDataVersion,
+      status: evalRes.needsUpdate ? "update_available" : "up_to_date",
+      reason: evalRes.reason,
+    };
+  } catch (err) {
+    if (isFatalUpdateError(err)) {
+      throw err;
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    return {
+      toolsInfo: null,
+      needsZhUpdate: false,
+      expectedDataVersion: null,
+      status: "failed",
+      reason: detail,
+    };
+  }
 }
 
 async function applyIncrementalManifestUpdate(params: {
@@ -68,78 +141,169 @@ async function applyIncrementalManifestUpdate(params: {
   readonly rtDir: string;
   readonly env: Readonly<NodeJS.ProcessEnv>;
   readonly plat: NodeJS.Platform;
-  readonly localPobVersion: string | null;
+  readonly localVers: LocalEngineVersions;
   readonly prevEngineRef: string;
   readonly effEngineRef: string;
   readonly branchOverride: string | undefined;
   readonly prevStateEtag: string | null;
-  readonly remoteManifest: PobManifest;
+  readonly needsEngineUpdate: boolean;
+  readonly remoteManifest: PobManifest | null;
   readonly remoteVer: string | null;
   readonly newEtag: string | null;
   readonly manifestSigVerified: boolean;
   readonly diff: ReturnType<typeof diffPobManifest>;
+  readonly zhCheck: PobToolsCheckResult;
   readonly fetcher: HttpFetcher;
   readonly effMirror: string | null;
   readonly skipRawMirror: boolean;
   readonly options: GithubIncrementalOptions;
 }): Promise<UpdateStateSnapshot> {
-  const { activeDir, rtDir, env, options, diff, remoteManifest, remoteVer } = params;
+  const {
+    activeDir,
+    rtDir,
+    env,
+    options,
+    diff,
+    remoteManifest,
+    remoteVer,
+    localVers,
+    needsEngineUpdate,
+    zhCheck,
+  } = params;
   const gameSubdir = resolveGameSubdir(activeDir, params.poe2Dir);
   const stagingDir = path.join(activeDir, STAGING_DIRNAME);
   prepareResumableStagingDir(stagingDir, gameSubdir);
-  const staged = await downloadManifestEntriesToStaging(
-    remoteManifest,
-    diff.toDownload,
-    stagingDir,
-    {
-      fetcher: params.fetcher,
-      mirror: params.effMirror,
-      skipRawMirror: params.skipRawMirror,
-      branchOverride: params.branchOverride,
-      gameSubdir,
-      env,
-      platform: params.plat,
-      concurrency: options.concurrency,
-      idleTimeoutMs: options.idleTimeoutMs,
-      maxAttempts: options.maxAttempts,
-      baseBackoffMs: options.baseBackoffMs,
-      maxRetryAfterMs: options.maxRetryAfterMs,
-      sleep: options.sleep,
-    },
-  );
-  const manifestRel =
-    gameSubdir.length > 0 ? path.posix.join(gameSubdir, "manifest.xml") : "manifest.xml";
-  const manifestOut = path.join(stagingDir, ...manifestRel.split("/"));
-  fs.mkdirSync(path.dirname(manifestOut), { recursive: true });
-  fs.writeFileSync(manifestOut, remoteManifest.rawXml, "utf8");
-  staged.set(manifestRel, manifestOut);
 
+  const staged = new Map<string, string>();
+  if (needsEngineUpdate && remoteManifest !== null) {
+    const engineStaged = await downloadManifestEntriesToStaging(
+      remoteManifest,
+      diff.toDownload,
+      stagingDir,
+      {
+        fetcher: params.fetcher,
+        mirror: params.effMirror,
+        skipRawMirror: params.skipRawMirror,
+        branchOverride: params.branchOverride,
+        gameSubdir,
+        env,
+        platform: params.plat,
+        concurrency: options.concurrency,
+        idleTimeoutMs: options.idleTimeoutMs,
+        maxAttempts: options.maxAttempts,
+        baseBackoffMs: options.baseBackoffMs,
+        maxRetryAfterMs: options.maxRetryAfterMs,
+        sleep: options.sleep,
+      },
+    );
+    for (const [rel, full] of engineStaged.entries()) {
+      staged.set(rel, full);
+    }
+    const manifestRel =
+      gameSubdir.length > 0 ? path.posix.join(gameSubdir, "manifest.xml") : "manifest.xml";
+    const manifestOut = path.join(stagingDir, ...manifestRel.split("/"));
+    atomicWriteFile(manifestOut, Buffer.from(remoteManifest.rawXml, "utf8"));
+    staged.set(manifestRel, manifestOut);
+  }
+
+  let pobToolsRes: StagePobToolsResult | null = null;
+  let zhApplyStatus: PobToolsUpdateStatus = zhCheck.status;
+  let zhApplyReason = zhCheck.reason;
+  if (zhCheck.needsZhUpdate && zhCheck.toolsInfo !== null) {
+    try {
+      pobToolsRes = await stagePobToolsAssets(stagingDir, zhCheck.toolsInfo, {
+        fetcher: params.fetcher,
+        includeZh: options.includeZh,
+        mirror: params.effMirror,
+        env,
+        idleTimeoutMs: options.idleTimeoutMs,
+        maxAttempts: options.maxAttempts,
+        baseBackoffMs: options.baseBackoffMs,
+        maxRetryAfterMs: options.maxRetryAfterMs,
+        sleep: options.sleep,
+      });
+      for (const [rel, full] of pobToolsRes.stagedFiles.entries()) {
+        staged.set(rel, full);
+      }
+      zhApplyStatus = "updated";
+    } catch (err) {
+      fs.rmSync(path.join(stagingDir, "_extract"), { recursive: true, force: true });
+      if (isFatalUpdateError(err)) {
+        throw err;
+      }
+      const detail = err instanceof Error ? err.message : String(err);
+      zhApplyStatus = "failed";
+      zhApplyReason = detail;
+      if (!needsEngineUpdate) {
+        return makeSnapshotRecord(STATE_DEGRADED_NETWORK, activeDir, rtDir, env, {
+          localPobVersion: localVers.localPobVersion,
+          remotePobVersion: remoteVer,
+          engineRef: params.prevEngineRef,
+          ...(params.prevEngineRef !== params.effEngineRef
+            ? { remoteEngineRef: params.effEngineRef }
+            : {}),
+          pobManifestEtag: params.prevStateEtag,
+          pobToolsVersion: localVers.pobToolsVersion,
+          pobToolsTag: localVers.pobToolsTag,
+          dataVersion: localVers.dataVersion,
+          remotePobToolsVersion: zhCheck.toolsInfo.version,
+          remotePobToolsTag: zhCheck.toolsInfo.tag,
+          remoteDataVersion: zhCheck.expectedDataVersion,
+          pobToolsUpdateStatus: "failed",
+          pobToolsUpdateReason: detail,
+          networkError: detail,
+        });
+      }
+    }
+  }
+
+  const deletedRelPaths = needsEngineUpdate ? diff.toDelete : [];
   const applyRes = await applyStagedFilesWithGate(activeDir, staged, {
-    deletedRelPaths: diff.toDelete,
+    deletedRelPaths,
     probeFn: options.probeFn,
   });
   if (!applyRes.ok) {
     return makeSnapshotRecord(STATE_DEGRADED_ROLLBACK, activeDir, rtDir, env, {
-      localPobVersion: params.localPobVersion,
+      localPobVersion: localVers.localPobVersion,
       remotePobVersion: remoteVer,
       engineRef: params.prevEngineRef,
       ...(params.prevEngineRef !== params.effEngineRef
         ? { remoteEngineRef: params.effEngineRef }
         : {}),
       pobManifestEtag: params.prevStateEtag,
+      pobToolsVersion: localVers.pobToolsVersion,
+      pobToolsTag: localVers.pobToolsTag,
+      dataVersion: localVers.dataVersion,
+      pobToolsUpdateStatus: pobToolsRes !== null ? "failed" : zhApplyStatus,
+      pobToolsUpdateReason:
+        pobToolsRes !== null ? (applyRes.error ?? "gate_result failed") : zhApplyReason,
       networkError: applyRes.error ?? "gate_result failed",
       rolledBack: applyRes.rolledBack,
     });
   }
+
+  const pobToolsSigVerified = pobToolsRes?.signatureVerified === true;
+  const combinedSigVerified =
+    needsEngineUpdate && pobToolsRes !== null
+      ? params.manifestSigVerified && pobToolsSigVerified
+      : needsEngineUpdate
+        ? params.manifestSigVerified
+        : pobToolsSigVerified;
   return makeSnapshotRecord(STATE_UPDATED, activeDir, rtDir, env, {
-    localPobVersion: remoteVer,
+    localPobVersion: needsEngineUpdate ? remoteVer : localVers.localPobVersion,
     remotePobVersion: remoteVer,
     engineRef: params.effEngineRef,
     pobManifestEtag: params.newEtag,
+    pobToolsVersion: pobToolsRes !== null ? pobToolsRes.pobToolsVersion : localVers.pobToolsVersion,
+    pobToolsTag: pobToolsRes !== null ? pobToolsRes.pobToolsTag : localVers.pobToolsTag,
+    dataVersion: pobToolsRes !== null ? pobToolsRes.dataVersion : localVers.dataVersion,
+    pobToolsUpdateStatus: zhApplyStatus,
+    pobToolsUpdateReason: zhApplyReason,
     updatedFilesCount: staged.size,
-    deletedFilesCount: diff.toDelete.length,
-    signatureVerified: params.manifestSigVerified,
-    manifestSignatureVerified: params.manifestSigVerified,
+    deletedFilesCount: deletedRelPaths.length,
+    signatureVerified: combinedSigVerified,
+    ...(needsEngineUpdate ? { manifestSignatureVerified: params.manifestSigVerified } : {}),
+    ...(pobToolsRes !== null ? { pobToolsSignatureVerified: pobToolsSigVerified } : {}),
     ...(applyRes.probe !== null ? { probe: applyRes.probe } : {}),
   });
 }
@@ -269,11 +433,24 @@ export async function checkAndApplyGithubUpdates(params: {
         engineRef: prevEngineRef,
         ...(refChanged ? { remoteEngineRef: effEngineRef } : {}),
         pobManifestEtag: prevStateEtag,
+        pobToolsVersion: localVers.pobToolsVersion,
+        pobToolsTag: localVers.pobToolsTag,
+        dataVersion: localVers.dataVersion,
+        pobToolsUpdateStatus: "skipped",
+        pobToolsUpdateReason: "skipped because PoB2 engine manifest check failed",
         networkError: detail,
       },
       { persist: options.checkOnly !== true },
     );
   }
+
+  const zhCheck = await checkPobToolsUpdateState({
+    fetcher,
+    effMirror,
+    env,
+    localVers,
+    options,
+  });
 
   const diff =
     remoteManifest !== null
@@ -285,13 +462,14 @@ export async function checkAndApplyGithubUpdates(params: {
         })
       : { toDownload: [], toDelete: [] };
   const remoteVer = remoteManifest?.version ?? localVers.localPobVersion;
-  const needsUpdate =
+  const needsEngineUpdate =
     diff.toDownload.length > 0 ||
     diff.toDelete.length > 0 ||
     (remoteManifest !== null &&
       (remoteVer !== localVers.localPobVersion || localSlimIncomplete || refChanged));
+  const updateAvailable = needsEngineUpdate || zhCheck.needsZhUpdate;
 
-  if (!needsUpdate || options.checkOnly) {
+  if (!updateAvailable || options.checkOnly) {
     return makeSnapshotRecord(
       STATE_UP_TO_DATE,
       activeDir,
@@ -303,7 +481,19 @@ export async function checkAndApplyGithubUpdates(params: {
         engineRef: options.checkOnly ? prevEngineRef : effEngineRef,
         ...(refChanged ? { remoteEngineRef: effEngineRef } : {}),
         pobManifestEtag: options.checkOnly ? prevStateEtag : newEtag,
-        updateAvailable: needsUpdate,
+        pobToolsVersion: localVers.pobToolsVersion,
+        pobToolsTag: localVers.pobToolsTag,
+        dataVersion: localVers.dataVersion,
+        ...(zhCheck.toolsInfo !== null
+          ? {
+              remotePobToolsVersion: zhCheck.toolsInfo.version,
+              remotePobToolsTag: zhCheck.toolsInfo.tag,
+              remoteDataVersion: zhCheck.expectedDataVersion,
+            }
+          : {}),
+        pobToolsUpdateStatus: zhCheck.status,
+        pobToolsUpdateReason: zhCheck.reason,
+        updateAvailable,
         pobFilesChanged: diff.toDownload.length,
         pobFilesDeleted: diff.toDelete.length,
       },
@@ -313,11 +503,16 @@ export async function checkAndApplyGithubUpdates(params: {
 
   try {
     return await withEngineUpdateLock(activeDir, async () => {
-      if (remoteManifest === null) {
+      if (remoteManifest === null && !zhCheck.needsZhUpdate) {
         return makeSnapshotRecord(STATE_UP_TO_DATE, activeDir, rtDir, env, {
           localPobVersion: localVers.localPobVersion,
           remotePobVersion: remoteVer,
           engineRef: effEngineRef,
+          pobToolsVersion: localVers.pobToolsVersion,
+          pobToolsTag: localVers.pobToolsTag,
+          dataVersion: localVers.dataVersion,
+          pobToolsUpdateStatus: zhCheck.status,
+          pobToolsUpdateReason: zhCheck.reason,
         });
       }
       return applyIncrementalManifestUpdate({
@@ -326,16 +521,18 @@ export async function checkAndApplyGithubUpdates(params: {
         rtDir,
         env,
         plat,
-        localPobVersion: localVers.localPobVersion,
+        localVers,
         prevEngineRef,
         effEngineRef,
         branchOverride,
         prevStateEtag,
+        needsEngineUpdate,
         remoteManifest,
         remoteVer,
         newEtag,
         manifestSigVerified,
         diff,
+        zhCheck,
         fetcher,
         effMirror,
         skipRawMirror,
@@ -350,6 +547,11 @@ export async function checkAndApplyGithubUpdates(params: {
         engineRef: prevEngineRef,
         ...(refChanged ? { remoteEngineRef: effEngineRef } : {}),
         pobManifestEtag: prevStateEtag,
+        pobToolsVersion: localVers.pobToolsVersion,
+        pobToolsTag: localVers.pobToolsTag,
+        dataVersion: localVers.dataVersion,
+        pobToolsUpdateStatus: zhCheck.needsZhUpdate ? "skipped" : zhCheck.status,
+        pobToolsUpdateReason: zhCheck.needsZhUpdate ? err.message : zhCheck.reason,
         updateAvailable: true,
         updateSkipped: err.message,
       });

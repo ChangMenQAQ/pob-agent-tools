@@ -102,7 +102,9 @@ function parseZipCentralDirectory(buf: Buffer, maxEntries: number): ParsedCdEntr
     cursor = nameEnd + extraLen + commentLen;
 
     if (((externalAttr >>> 16) & 0o170000) === 0o120000) {
-      throw new UpdateAppError("POE2-UPDATE-ERROR", `Refusing ZIP symlink entry: ${rawName}`);
+      throw new UpdateAppError("POE2-UPDATE-ERROR", `Refusing ZIP symlink entry: ${rawName}`, {
+        details: { reason: "zip_security" },
+      });
     }
 
     if (rawName.endsWith("/") || rawName.endsWith("\\")) {
@@ -110,14 +112,18 @@ function parseZipCentralDirectory(buf: Buffer, maxEntries: number): ParsedCdEntr
     }
     const norm = rawName.replaceAll("\\", "/");
     if (norm.startsWith("/") || /^[A-Za-z]:/.test(norm)) {
-      throw new UpdateAppError("POE2-UPDATE-ERROR", `Unsafe zip member path: ${rawName}`);
+      throw new UpdateAppError("POE2-UPDATE-ERROR", `Unsafe zip member path: ${rawName}`, {
+        details: { reason: "zip_security" },
+      });
     }
     const parts = norm.split("/").filter((seg) => seg.length > 0);
     if (parts.length === 0) {
       continue;
     }
     if (parts.some((seg) => seg === ".." || seg === ".")) {
-      throw new UpdateAppError("POE2-UPDATE-ERROR", `Zip Slip detected: ${rawName}`);
+      throw new UpdateAppError("POE2-UPDATE-ERROR", `Zip Slip detected: ${rawName}`, {
+        details: { reason: "zip_security" },
+      });
     }
     entries.push({
       rawName,
@@ -184,7 +190,9 @@ export function extractZipSafely(
     const outPath = path.resolve(destResolved, ...parts);
     const relFromDest = path.relative(destResolved, outPath);
     if (relFromDest.startsWith("..") || path.isAbsolute(relFromDest)) {
-      throw new UpdateAppError("POE2-UPDATE-ERROR", `Zip Slip detected: ${entry.rawName}`);
+      throw new UpdateAppError("POE2-UPDATE-ERROR", `Zip Slip detected: ${entry.rawName}`, {
+        details: { reason: "zip_security" },
+      });
     }
 
     const lfh = entry.localHeaderOffset;

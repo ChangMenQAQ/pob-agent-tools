@@ -22,8 +22,10 @@ import {
   trimTrailingSlashes,
 } from "../constants.js";
 import { UpdateAppError } from "../errors.js";
+import { atomicWriteFile } from "../json_io.js";
 import { fetchWithRetry, type SleepFn } from "../net/download_throttle.js";
 import { decodeResponseText, type HttpFetcher, type HttpFetchInit } from "../net/releases.js";
+import { isSignatureVerificationError } from "../net/signature.js";
 import { verifyPobToolsManifest } from "./trust.js";
 import { type ExtractZipOptions, extractZipSafely } from "./zip_extract.js";
 
@@ -36,6 +38,25 @@ const REDIRECT_OR_OK_STATUSES: ReadonlySet<number> = new Set([200, 301, 302, 303
 const OK_OR_NOT_FOUND_STATUSES: ReadonlySet<number> = new Set([200, 404]);
 const METADATA_RETRY_ATTEMPTS = 3;
 const METADATA_BACKOFF_BASE_MS = 200;
+const DATA_TAG_NUM_RE = /^data-(\d+)$/i;
+const POBTOOLS_INTEGRITY_REASONS: ReadonlySet<string> = new Set([
+  "pobtools_unsafe_tag",
+  "pobtools_unsafe_asset",
+  "pobtools_manifest_identity_mismatch",
+  "pobtools_sha256_mismatch",
+  "zip_security",
+]);
+
+export function isPobToolsIntegrityError(err: unknown): boolean {
+  if (isSignatureVerificationError(err)) {
+    return true;
+  }
+  if (err instanceof UpdateAppError && isRecord(err.details)) {
+    const reason = readOptionalString(err.details, "reason");
+    return reason !== undefined && POBTOOLS_INTEGRITY_REASONS.has(reason);
+  }
+  return false;
+}
 
 export interface PobToolsAssetDescriptor {
   readonly name: string;
@@ -64,6 +85,7 @@ function validateSafeTag(rawTag: string): string {
     throw new UpdateAppError(
       "POE2-UPDATE-ERROR",
       `Refusing PobTools-zh release with unsafe tag: '${tag.slice(0, 80)}'`,
+      { details: { reason: "pobtools_unsafe_tag" } },
     );
   }
   return tag;
@@ -84,6 +106,7 @@ function validateSafeZipAssetName(rawName: unknown): string {
     throw new UpdateAppError(
       "POE2-UPDATE-ERROR",
       `Refusing release asset with unsafe filename: '${String(rawName ?? "").slice(0, 80)}'`,
+      { details: { reason: "pobtools_unsafe_asset" } },
     );
   }
   return name;
@@ -172,6 +195,7 @@ function requireManifestIdentity(
     throw new UpdateAppError(
       "POE2-UPDATE-ERROR",
       `PobTools-zh manifest for '${expectedTag}' names tag '${tag ?? ""}' and line '${line ?? ""}' (expected '${expectedTag}' / '${expectedLine}').`,
+      { details: { reason: "pobtools_manifest_identity_mismatch" } },
     );
   }
 }
@@ -281,9 +305,8 @@ export async function fetchPobToolsLatestInfo(options: {
     const dUrl = via(
       `${POBTOOLS_DOWNLOAD_BASE}/${safeDataTag}/PobTools-manifest-${safeDataTag}.json`,
     );
-    // 404: no data release for this tag, so install without zh data. Any
-    // other failure must not install silently without it: update never
-    // refreshes PobTools-zh, so that install would stay that way.
+    // 404: no data release for this tag, so proceed without zh data. Any other
+    // status fails closed instead of silently dropping zh localization data.
     const dResp = await fetchMetadata(
       options.fetcher,
       dUrl,
@@ -350,9 +373,131 @@ async function downloadAndVerifyZip(
     throw new UpdateAppError(
       "POE2-UPDATE-ERROR",
       `SHA256 mismatch for '${assetName}': expected ${expectedSha256 || "<missing>"}, got ${actual}.`,
+      { details: { reason: "pobtools_sha256_mismatch" } },
     );
   }
   return resp.body;
+}
+
+export function resolvePobToolsExpectedDataVersion(
+  toolsInfo: PobToolsLatestInfo,
+  includeZh = true,
+): string | null {
+  if (!includeZh || toolsInfo.dataManifest === null) {
+    return null;
+  }
+  const minApp = readOptionalString(toolsInfo.dataManifest, "minApp");
+  if (!isVersionGte(toolsInfo.version, minApp)) {
+    return null;
+  }
+  if (pickPobToolsDataAsset(toolsInfo.dataManifest) === null) {
+    return null;
+  }
+  const rawTag =
+    readOptionalString(toolsInfo.dataManifest, "tag") ??
+    readOptionalString(toolsInfo.manifest, "dataTag") ??
+    "";
+  return validateSafeTag(rawTag);
+}
+
+export interface PobToolsUpdateEvaluation {
+  readonly needsUpdate: boolean;
+  readonly reason: string;
+  readonly expectedDataVersion: string | null;
+}
+
+export function evaluatePobToolsUpdate(
+  localVers: {
+    readonly pobToolsVersion: string | null;
+    readonly pobToolsTag: string | null;
+    readonly dataVersion: string | null;
+  },
+  toolsInfo: PobToolsLatestInfo,
+  options: {
+    readonly includeZh?: boolean | undefined;
+    readonly force?: boolean | undefined;
+  } = {},
+): PobToolsUpdateEvaluation {
+  const includeZh = options.includeZh !== false;
+  const expectedDataVersion = resolvePobToolsExpectedDataVersion(toolsInfo, includeZh);
+  if (options.force === true) {
+    return { needsUpdate: true, reason: "force refresh requested", expectedDataVersion };
+  }
+
+  const localVer = localVers.pobToolsVersion?.trim() || null;
+  const localTag = localVers.pobToolsTag?.trim() || null;
+  if (localVer === null && localTag === null) {
+    return {
+      needsUpdate: true,
+      reason: `local PobTools-zh version missing -> ${toolsInfo.tag}`,
+      expectedDataVersion,
+    };
+  }
+  if (
+    localVer !== null &&
+    parseSemverTuple(localVer) !== null &&
+    parseSemverTuple(toolsInfo.version) !== null
+  ) {
+    const cmp = compareSemver(toolsInfo.version, localVer);
+    if (cmp > 0) {
+      return {
+        needsUpdate: true,
+        reason: `PobTools-zh ${localVer} -> ${toolsInfo.version}`,
+        expectedDataVersion,
+      };
+    }
+    if (cmp < 0) {
+      return {
+        needsUpdate: false,
+        reason: `local PobTools-zh ${localVer} is ahead of remote ${toolsInfo.version}`,
+        expectedDataVersion,
+      };
+    }
+  } else if (localTag !== toolsInfo.tag && localVer !== toolsInfo.version) {
+    return {
+      needsUpdate: true,
+      reason: `PobTools-zh ${localTag ?? localVer ?? "unknown"} -> ${toolsInfo.tag}`,
+      expectedDataVersion,
+    };
+  }
+
+  if (includeZh && expectedDataVersion !== null) {
+    const localData = localVers.dataVersion?.trim() || null;
+    if (localData === null) {
+      return {
+        needsUpdate: true,
+        reason: `PobTools-zh data pack missing -> ${expectedDataVersion}`,
+        expectedDataVersion,
+      };
+    }
+    if (localData !== expectedDataVersion) {
+      const mLocal = DATA_TAG_NUM_RE.exec(localData);
+      const mRemote = DATA_TAG_NUM_RE.exec(expectedDataVersion);
+      if (mLocal?.[1] !== undefined && mRemote?.[1] !== undefined) {
+        const localNum = Number.parseInt(mLocal[1], 10);
+        const remoteNum = Number.parseInt(mRemote[1], 10);
+        if (remoteNum > localNum) {
+          return {
+            needsUpdate: true,
+            reason: `PobTools-zh data ${localData} -> ${expectedDataVersion}`,
+            expectedDataVersion,
+          };
+        }
+        return {
+          needsUpdate: false,
+          reason: `local PobTools-zh data ${localData} is up to date (remote ${expectedDataVersion})`,
+          expectedDataVersion,
+        };
+      }
+      return {
+        needsUpdate: true,
+        reason: `PobTools-zh data ${localData} -> ${expectedDataVersion}`,
+        expectedDataVersion,
+      };
+    }
+  }
+
+  return { needsUpdate: false, reason: "already up to date", expectedDataVersion };
 }
 
 export async function stagePobToolsAssets(
@@ -458,19 +603,20 @@ export async function stagePobToolsAssets(
     throw options.signal.reason ?? new DOMException("Download aborted", "AbortError");
   }
   const metaPath = path.join(stagingDir, POBTOOLS_META_FILENAME);
-  fs.mkdirSync(path.dirname(metaPath), { recursive: true });
-  fs.writeFileSync(
+  atomicWriteFile(
     metaPath,
-    `${JSON.stringify(
-      {
-        pobToolsVersion: toolsInfo.version,
-        pobToolsTag: toolsInfo.tag,
-        dataVersion: installedDataVer,
-      },
-      null,
-      2,
-    )}\n`,
-    "utf8",
+    Buffer.from(
+      `${JSON.stringify(
+        {
+          pobToolsVersion: toolsInfo.version,
+          pobToolsTag: toolsInfo.tag,
+          dataVersion: installedDataVer,
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    ),
   );
   stagedFiles.set(POBTOOLS_META_FILENAME, metaPath);
 

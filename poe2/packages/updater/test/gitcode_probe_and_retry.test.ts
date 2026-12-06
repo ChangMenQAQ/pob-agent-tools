@@ -14,6 +14,7 @@ import {
   latestReleaseTag,
   POB2_GITCODE_CHANNEL_JSON_URL,
   POB2_GITCODE_RELEASES_URL,
+  POB2_MANIFEST_URL,
   releasesPageUrl,
   runBootstrapPrecheck,
   STATE_UP_TO_DATE,
@@ -349,8 +350,11 @@ describe("@pob4agents/updater GitCode cold-cache HEAD guard, empty-body retry, a
         runtimeDir: rt304,
         checkOnly: true,
         fetcher: async (url) => {
-          req304Count += 1;
-          return { status: 304, url, headers: { etag: '"e1"' }, body: new Uint8Array() };
+          if (url === POB2_MANIFEST_URL) {
+            req304Count += 1;
+            return { status: 304, url, headers: { etag: '"e1"' }, body: new Uint8Array() };
+          }
+          return { status: 404, url, headers: {}, body: new Uint8Array() };
         },
         platform: "win32",
         env: {},

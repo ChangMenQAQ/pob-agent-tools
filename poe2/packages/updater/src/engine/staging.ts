@@ -346,6 +346,10 @@ export function makeSnapshotRecord(
 ): UpdateStateSnapshot {
   // A network error may name a host built from a pasted --mirror (#TG-TS1).
   const cleanErr = fields.networkError ? boundLongTokens(redactSecrets(fields.networkError)) : null;
+  const cleanPobToolsReason =
+    typeof fields.pobToolsUpdateReason === "string"
+      ? boundLongTokens(redactSecrets(fields.pobToolsUpdateReason))
+      : fields.pobToolsUpdateReason;
   const snapshot: UpdateStateSnapshot = {
     game: "poe2",
     state: stateName,
@@ -375,6 +379,19 @@ export function makeSnapshotRecord(
     ...(fields.pobToolsVersion !== undefined ? { pobToolsVersion: fields.pobToolsVersion } : {}),
     ...(fields.pobToolsTag !== undefined ? { pobToolsTag: fields.pobToolsTag } : {}),
     ...(fields.dataVersion !== undefined ? { dataVersion: fields.dataVersion } : {}),
+    ...(fields.remotePobToolsVersion !== undefined
+      ? { remotePobToolsVersion: fields.remotePobToolsVersion }
+      : {}),
+    ...(fields.remotePobToolsTag !== undefined
+      ? { remotePobToolsTag: fields.remotePobToolsTag }
+      : {}),
+    ...(fields.remoteDataVersion !== undefined
+      ? { remoteDataVersion: fields.remoteDataVersion }
+      : {}),
+    ...(fields.pobToolsUpdateStatus !== undefined
+      ? { pobToolsUpdateStatus: fields.pobToolsUpdateStatus }
+      : {}),
+    ...(cleanPobToolsReason !== undefined ? { pobToolsUpdateReason: cleanPobToolsReason } : {}),
     ...(fields.updatedFilesCount !== undefined
       ? { updatedFilesCount: fields.updatedFilesCount }
       : {}),

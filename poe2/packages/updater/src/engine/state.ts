@@ -44,6 +44,13 @@ export interface LocalEngineVersions {
   readonly engineRef?: string | null | undefined;
 }
 
+export type PobToolsUpdateStatus =
+  | "updated"
+  | "up_to_date"
+  | "update_available"
+  | "skipped"
+  | "failed";
+
 export interface UpdateStateSnapshot {
   readonly game: "poe2";
   readonly state: string;
@@ -66,6 +73,11 @@ export interface UpdateStateSnapshot {
   readonly pobToolsVersion?: string | null | undefined;
   readonly pobToolsTag?: string | null | undefined;
   readonly dataVersion?: string | null | undefined;
+  readonly remotePobToolsVersion?: string | null | undefined;
+  readonly remotePobToolsTag?: string | null | undefined;
+  readonly remoteDataVersion?: string | null | undefined;
+  readonly pobToolsUpdateStatus?: PobToolsUpdateStatus | undefined;
+  readonly pobToolsUpdateReason?: string | null | undefined;
   readonly updatedFilesCount?: number | undefined;
   readonly deletedFilesCount?: number | undefined;
   readonly pobFilesChanged?: number | undefined;
