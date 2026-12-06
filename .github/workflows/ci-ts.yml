@@ -458,8 +458,35 @@ jobs:
               && [ -d "$eng_dir/Data/poe2/zh-rTW" ]
           }
           if [ "$ENGINE_CACHE_HIT" = "true" ] && has_complete_engine; then
-            echo "Reusing exact cached slim PoB2 engine at $eng_dir."
-            exit 0
+            # Refresh the cached slim engine via ETag-aware `pob2 update --json` (304 fast-path
+            # when upstream PoB2 is unchanged; incremental download when upstream bumps).
+            echo "Refreshing cached slim PoB2 engine at $eng_dir via pob2 update --json..."
+            upd_json="$RUNNER_TEMP/pob2-live-update.json"
+            if env -u POB2_ENGINE_DIR -u POB2_ROOT -u POB2_OFFLINE \
+              POB2_RUNTIME_DIR="$rt_dir" POB2_LUAJIT="$luajit_bin" \
+              node apps/cli/dist/src/cli/index.js update --json > "$upd_json"; then
+              cat "$upd_json"
+              upd_status="$(node -e '
+                const fs = require("node:fs");
+                const raw = fs.readFileSync(process.argv[1], "utf8").trim();
+                const d = JSON.parse(raw);
+                if (d.ok === true && (d.state === "updated" || d.state === "up_to_date") && !d.networkError && !d.rolledBack) {
+                  process.stdout.write("fresh");
+                } else if (d.ok === true && d.state === "degraded_network_error") {
+                  process.stdout.write("network_degraded");
+                } else {
+                  process.stdout.write("needs_bootstrap");
+                }
+              ' "$upd_json" 2>/dev/null || echo "needs_bootstrap")"
+              if [ "$upd_status" = "fresh" ] && has_complete_engine; then
+                exit 0
+              fi
+              if [ "$upd_status" = "network_degraded" ] && has_complete_engine; then
+                echo "::warning::Incremental PoB2 engine refresh hit a transient network error; continuing with intact cached engine."
+                exit 0
+              fi
+            fi
+            echo "::warning::Cached slim PoB2 engine refresh did not succeed; falling back to bootstrap --force."
           fi
           mkdir -p "$rt_dir"
           boot_json="$RUNNER_TEMP/pob2-live-bootstrap.json"

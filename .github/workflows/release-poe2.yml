@@ -8,7 +8,7 @@ name: Release (PoE2 Pure SEA)
 #      keeping prereleases and drafts --latest=false)
 #   -> mirror-gitcode (dispatch the GitCode mirror: a GITHUB_TOKEN-published release never triggers it)
 #   -> latest-check (verify /releases/latest names a PoE2 poe2-v* release) + installer tests
-#   -> Scoop PR (bucket/pob2.json).
+#   -> Scoop PR (bucket/pob2.json) -> best-effort main-branch GitCode mirror sync.
 on:
   push:
     tags: ["poe2-v*"]
@@ -770,6 +770,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -788,6 +789,7 @@ jobs:
           node-version: "26"
 
       - name: Open and merge the manifest PR
+        id: scoop_pr
         run: |
           set -euo pipefail
           gh release download "$TAG" --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP"
@@ -818,3 +820,20 @@ jobs:
               --body "Points \`scoop update pob2\` and PoE2 installers at the $TAG release. Opened by the PoE2 SEA release workflow.")"
           fi
           gh pr merge "$url" --squash --delete-branch
+          echo "merged=true" >> "$GITHUB_OUTPUT"
+
+      - name: Sync merged bucket/pob2.json to GitCode mirror
+        # Merging the Scoop PR with GITHUB_TOKEN does not trigger `push: main` on mirror-gitcode.yml.
+        # Dispatching without `tag` runs a lightweight main/tags sync (concurrency group refs/heads/main,
+        # skips release asset re-upload) so raw.gitcode.com/.../bucket/pob2.json stays current;
+        # continue-on-error prevents transient mirror dispatch glitches from failing the release.
+        if: steps.scoop_pr.outputs.merged == 'true'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          if gh workflow run mirror-gitcode.yml -R "$GH_REPO" --ref main; then
+            echo "Dispatched mirror-gitcode.yml (--ref main) to sync bucket/pob2.json for $TAG."
+          else
+            echo "::warning::Could not dispatch mirror-gitcode.yml (--ref main) after Scoop PR merge; dispatch it manually if GitCode bucket/pob2.json is stale."
+            exit 1
+          fi
