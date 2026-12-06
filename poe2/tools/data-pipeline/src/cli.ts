@@ -56,6 +56,7 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let luaDataDir: string | undefined;
   let poe2RootDir: string | undefined;
   let zhDir: string | undefined;
+  let trade2CnDir: string | undefined;
   let modsviewPath: string | undefined;
   let overridesPath: string | undefined;
   let factsPath: string | undefined;
@@ -133,6 +134,9 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     } else if (arg === "--zh-dir" && argv[i + 1] !== undefined) {
       zhDir = argv[i + 1];
       i += 1;
+    } else if (arg === "--trade2-cn-dir" && argv[i + 1] !== undefined) {
+      trade2CnDir = argv[i + 1];
+      i += 1;
     } else if (arg === "--modsview" && argv[i + 1] !== undefined) {
       modsviewPath = argv[i + 1];
       i += 1;
@@ -175,6 +179,7 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       ...(luaDataDir !== undefined ? { luaDataDir } : {}),
       ...(poe2RootDir !== undefined ? { poe2RootDir } : {}),
       ...(zhDir !== undefined ? { zhDir } : {}),
+      ...(trade2CnDir !== undefined ? { trade2CnDir } : {}),
       ...(modsviewPath !== undefined ? { modsviewPath } : {}),
       ...(overridesPath !== undefined ? { overridesPath } : {}),
       ...(factsPath !== undefined ? { factsPath } : {}),
@@ -256,7 +261,7 @@ export function runRegenerateCli(argv: readonly string[]): number {
         "Usage: regenerate [sync|build|verify|accept-baseline] [options]",
         "  --profile <full|trade-only|engine-only|weights-only>",
         "  --offline",
-        "  --meta-dir <dir> --lua-dir <dir> --pob2-dir <dir> --zh-dir <dir>",
+        "  --meta-dir <dir> --lua-dir <dir> --pob2-dir <dir> --zh-dir <dir> --trade2-cn-dir <dir>",
         "  --modsview <file> --overrides <file> --facts <file> --ee2-dir <dir>",
         "  --baseline-fp <file> --out-dir <dir> --patch <ver>",
         "  --accept-drift --reason <text> [--write-gz] [--emit-ssot] [--write-ssot (default: poe2/assets/data)] [--json]",

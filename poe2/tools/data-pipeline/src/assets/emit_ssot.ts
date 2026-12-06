@@ -21,6 +21,7 @@ import {
   type RuneInstillCatalogDoc,
   RuneInstillCatalogDocSchema,
   type Trade2StatI18nDoc,
+  type WegameCnStatPatchDoc,
   type WegameRunesGemsDoc,
   WegameRunesGemsDocSchema,
 } from "../common/schemas.js";
@@ -33,9 +34,12 @@ import {
   type Pob2QuestReward,
   type Pob2Rune,
   type Pob2Spectre,
+  type Pob2UniqueItem,
   parseWithSchema,
   type TriRealmTabletRelicDict,
 } from "../schemas.js";
+import { lookupStaticCnName } from "../trade2/cn_items_alignment.js";
+import { buildWegameCnStatPatchDoc, type Trade2CnOverlay } from "../trade2/cn_overlay.js";
 import { isRecord, isUnknownArray } from "../types.js";
 import { syncAssetsManifestForDataDir } from "./assets_manifest.js";
 
@@ -133,6 +137,7 @@ export interface SsotCompileInput {
   readonly patch: string;
   readonly generatedAt: string;
   readonly bases: readonly Pob2BaseItem[];
+  readonly uniques?: readonly Pob2UniqueItem[];
   readonly runes: readonly Pob2Rune[];
   readonly gems: readonly Pob2Gem[];
   readonly emotions: readonly Pob2LiquidEmotion[];
@@ -146,6 +151,7 @@ export interface SsotCompileInput {
   readonly tabletRelicDict?: TriRealmTabletRelicDict;
   readonly modsviewDoc?: ModsviewWeightsDoc | null;
   readonly trade2StatI18n?: Trade2StatI18nDoc | null;
+  readonly trade2CnOverlay?: Trade2CnOverlay | null;
 }
 
 export interface CompiledSsotArtifacts {
@@ -153,6 +159,7 @@ export interface CompiledSsotArtifacts {
   readonly craftL10n: CraftL10nDoc;
   readonly runeInstillCatalog: RuneInstillCatalogDoc;
   readonly wegameRunesGems: WegameRunesGemsDoc;
+  readonly wegameCnStatPatch: WegameCnStatPatchDoc | null;
   readonly modsviewWeights: ModsviewWeightsDoc | null;
   readonly trade2StatI18n: Trade2StatI18nDoc | null;
   readonly questSpectreCatalog: QuestSpectreCatalogDoc;
@@ -218,15 +225,20 @@ function buildEnBasesAndCraftL10n(
   for (const rb of dict.relicBases) {
     enBases[rb.canonicalEn] = rb.slug;
   }
+  const itemsCn = input.trade2CnOverlay?.itemsCn;
   for (const base of input.bases) {
     enBases[base.name] = base.baseSlug;
     const cnName = zh.cnItems[base.name]?.trim();
+    const tradeCnName = itemsCn?.baseEnToCn.get(base.name)?.trim();
     const twName = zh.twItems[base.name]?.trim();
+    if (twName !== undefined && twName.length > 0) {
+      zhToBase[twName] = base.name;
+    }
     if (cnName !== undefined && cnName.length > 0) {
       zhToBase[cnName] = base.name;
     }
-    if (twName !== undefined && twName.length > 0) {
-      zhToBase[twName] = base.name;
+    if (tradeCnName !== undefined && tradeCnName.length > 0) {
+      zhToBase[tradeCnName] = base.name;
     }
   }
 
@@ -262,6 +274,8 @@ function buildRuneInstillCatalog(
   input: SsotCompileInput,
   zh: PobToolsZhPack,
 ): RuneInstillCatalogDoc {
+  const staticCn = input.trade2CnOverlay?.staticCn;
+  const instillsCn = input.trade2CnOverlay?.instillsCn;
   const runeCatalogEntries = input.runes.map((rune) => {
     const slotsOut: Record<
       string,
@@ -285,9 +299,10 @@ function buildRuneInstillCatalog(
         bonded: [...(rune.bondedSlots?.[skey] ?? [])],
       };
     }
+    const officialCn = staticCn !== undefined ? lookupStaticCnName(staticCn, rune.name) : undefined;
     return {
       name: rune.name,
-      zh_cn: zh.cnItems[rune.name] ?? "",
+      zh_cn: officialCn ?? zh.cnItems[rune.name] ?? "",
       zh_tw: zh.twItems[rune.name] ?? "",
       kind: rune.kind,
       is_socket_bound: rune.isSocketBound,
@@ -302,7 +317,13 @@ function buildRuneInstillCatalog(
     live_name: em.liveName,
     metadata_id: em.id,
     tier_level: em.tierLevel,
-    zh_cn: zh.cnItems[em.liveName] ?? zh.cnItems[em.legacyName] ?? "",
+    zh_cn:
+      (staticCn !== undefined
+        ? (lookupStaticCnName(staticCn, em.liveName) ?? lookupStaticCnName(staticCn, em.legacyName))
+        : undefined) ??
+      zh.cnItems[em.liveName] ??
+      zh.cnItems[em.legacyName] ??
+      "",
     zh_tw: zh.twItems[em.liveName] ?? zh.twItems[em.legacyName] ?? "",
   }));
 
@@ -311,7 +332,7 @@ function buildRuneInstillCatalog(
     return {
       node_id: ins.nodeId,
       name: ins.name,
-      zh_cn: zh.cnPassives[ins.name] ?? "",
+      zh_cn: instillsCn?.nodeIdToCn.get(ins.nodeId) ?? zh.cnPassives[ins.name] ?? "",
       recipe,
       stats: [...ins.stats],
     };
@@ -351,9 +372,12 @@ function buildWegameAndQuestCatalogs(
   readonly questSpectreCatalog: QuestSpectreCatalogDoc;
 } {
   const sortedBases = Object.keys(validatedEnBases).sort();
+  const staticCn = input.trade2CnOverlay?.staticCn;
   const wegameRunes: Array<[string, string, string]> = input.runes.map((r) => [
     r.name,
-    zh.cnItems[r.name] ?? "",
+    (staticCn !== undefined ? lookupStaticCnName(staticCn, r.name) : undefined) ??
+      zh.cnItems[r.name] ??
+      "",
     foldHanLite(zh.twItems[r.name] ?? ""),
   ]);
   const wegameGems: Array<[string, number, string, string, string, number, string, string]> =
@@ -428,11 +452,24 @@ export function compileSsotArtifacts(input: SsotCompileInput): CompiledSsotArtif
   const runeInstillCatalog = buildRuneInstillCatalog(input, zh);
   const { wegameRunesGems, questSpectreCatalog } = buildWegameAndQuestCatalogs(input, zh, enBases);
 
+  const overlay = input.trade2CnOverlay ?? null;
+  const wegameCnStatPatch =
+    overlay !== null
+      ? buildWegameCnStatPatchDoc(
+          input.patch,
+          overlay,
+          zh,
+          input.uniques ?? [],
+          new Set(Object.keys(craftL10n.zh_stat_templates)),
+        )
+      : null;
+
   return {
     enBases,
     craftL10n,
     runeInstillCatalog,
     wegameRunesGems,
+    wegameCnStatPatch,
     modsviewWeights: input.modsviewDoc ?? null,
     trade2StatI18n: input.trade2StatI18n ?? null,
     questSpectreCatalog,
@@ -535,6 +572,12 @@ export function emitSsotBundle(
     { fileName: "wegame_runes_gems.json.gz", payload: artifacts.wegameRunesGems },
     { fileName: "quest_spectre_catalog.json.gz", payload: artifacts.questSpectreCatalog },
   ];
+  if (artifacts.wegameCnStatPatch !== null) {
+    candidates.push({
+      fileName: "wegame_cn_stat_patch.json.gz",
+      payload: artifacts.wegameCnStatPatch,
+    });
+  }
   if (artifacts.modsviewWeights !== null) {
     candidates.push({ fileName: "modsview_weights.json.gz", payload: artifacts.modsviewWeights });
   }

@@ -367,6 +367,19 @@ export const QuestSpectreCatalogDocSchema = z.object({
 });
 export type QuestSpectreCatalogDoc = z.infer<typeof QuestSpectreCatalogDocSchema>;
 
+export const WegameCnStatPatchDocSchema = z.object({
+  schema_version: z.literal(1),
+  patch: z.string().min(1),
+  source: z.string().min(1),
+  max_placeholders: z.literal(1),
+  stat_count: z.number().int().nonnegative(),
+  multiline_count: z.number().int().nonnegative(),
+  rejected_multi_hash_count: z.number().int().nonnegative(),
+  templates: z.record(z.string().min(1), z.string().min(1)),
+  zh_to_unique: z.record(z.string().min(1), z.string().min(1)),
+});
+export type WegameCnStatPatchDoc = z.infer<typeof WegameCnStatPatchDocSchema>;
+
 export const DataManifestDocSchema = z.object({
   schema_version: z.literal(1),
   patch: z.string().min(1),

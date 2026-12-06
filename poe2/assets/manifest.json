@@ -5,8 +5,8 @@
   "assetRoot": "assets",
   "counts": {
     "lua": 21,
-    "data": 10,
-    "total": 31
+    "data": 11,
+    "total": 32
   },
   "requiredRuntimeEntries": {
     "lua": [
@@ -156,8 +156,8 @@
     },
     {
       "file": "data/poe2_craft_l10n.json.gz",
-      "bytes": 85637,
-      "sha256": "ef050c524e6d63dd8a1f731648c76b93acc2418b05faf11c3857bc33f8beca74"
+      "bytes": 89327,
+      "sha256": "ee014a8c80c607dca7af2ca2e3edca752fed5f86d9b1fbce88134213f2ec1e8a"
     },
     {
       "file": "data/poe2_en_bases.json.gz",
@@ -166,13 +166,18 @@
     },
     {
       "file": "data/rune_instill_catalog.json.gz",
-      "bytes": 61781,
-      "sha256": "a7175dc247b77501d0c2aaf147431101e6eb2e7fa80c43752ff44659a0c7c6f6"
+      "bytes": 62608,
+      "sha256": "36b91270265b5ef31f47762e5254d3af9126d836f4b270e204b8e2b4f718c8d3"
+    },
+    {
+      "file": "data/wegame_cn_stat_patch.json.gz",
+      "bytes": 70429,
+      "sha256": "4fc142b0af0087b29fbb600128e92dca352be78bd4eaa0ceb328c45920afb7aa"
     },
     {
       "file": "data/wegame_runes_gems.json.gz",
-      "bytes": 47563,
-      "sha256": "e22cd7ce4e9515367f0ddda3bd5c94c911987f713a2e4e75efca9ad6d4eff382"
+      "bytes": 49663,
+      "sha256": "09c6128ca1f888cca73c9280b659cd7a46e5747520cddea73cdbe4be40e5040d"
     },
     {
       "file": "data/weights_overrides.json",

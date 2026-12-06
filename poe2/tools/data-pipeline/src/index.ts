@@ -105,6 +105,8 @@ export {
   StatI18nTierSchema,
   type Trade2StatI18nDoc,
   Trade2StatI18nDocSchema,
+  type WegameCnStatPatchDoc,
+  WegameCnStatPatchDocSchema,
   type WegameRunesGemsDoc,
   WegameRunesGemsDocSchema,
   type WeightsOverridesDoc,
@@ -245,6 +247,32 @@ export {
   type TriRealmTabletRelicDict,
   TriRealmTabletRelicDictSchema,
 } from "./schemas.js";
+export {
+  alignTrade2InstillsCnNames,
+  alignTrade2ItemsCnNames,
+  alignTrade2StaticCnNames,
+  type InstillDuplicateCnGroup,
+  type InstillsCnAlignmentResult,
+  type ItemsCnAlignmentResult,
+  lookupStaticCnName,
+  normalizeStaticLookupKey,
+  type StaticCnAlignmentResult,
+  type Trade2ItemsInput,
+  type Trade2StaticDoc,
+  type Trade2StaticEntry,
+  type Trade2StaticGroup,
+} from "./trade2/cn_items_alignment.js";
+export {
+  buildWegameCnStatPatchDoc,
+  loadTrade2CnOverlayDir,
+  type Trade2CnOverlay,
+} from "./trade2/cn_overlay.js";
+export {
+  type BuildTrade2CnStatPatchOptions,
+  buildTrade2CnStatPatch,
+  countHashChars,
+  type Trade2CnStatPatchResult,
+} from "./trade2/cn_stat_patch.js";
 export {
   type AllNormativeIntentsResult,
   compareSnapshots,
