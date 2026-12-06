@@ -180,9 +180,7 @@ function extractRadiusFromJewelProperties(jewel: Readonly<Record<string, unknown
   return null;
 }
 
-export function resolveJewelRadiusLabel(
-  meta: Readonly<Record<string, unknown>> | null,
-): string | null {
+function resolveJewelRadiusLabel(meta: Readonly<Record<string, unknown>> | null): string | null {
   if (meta === null) {
     return null;
   }
@@ -224,6 +222,8 @@ export function resolveJewelNodeId(
   return /^\d+$/.test(s) ? Number.parseInt(s, 10) : null;
 }
 
+const JEWEL_MOD_FLAG_KEYS = ["corrupted", "fractured", "crafted", "desecrated", "mutated"] as const;
+
 function wrapModWithFlags(entry: unknown, extraFlags: Readonly<Record<string, boolean>>): unknown {
   if (Object.keys(extraFlags).length === 0) {
     return entry;
@@ -232,8 +232,21 @@ function wrapModWithFlags(entry: unknown, extraFlags: Readonly<Record<string, bo
     return { description: entry, flags: { ...extraFlags } };
   }
   if (isRecord(entry)) {
-    const existingFlags = isRecord(entry.flags) ? entry.flags : {};
-    return { ...entry, flags: { ...existingFlags, ...extraFlags } };
+    const mergedFlags: Record<string, boolean> = {};
+    for (const key of JEWEL_MOD_FLAG_KEYS) {
+      const topVal = readOptionalBoolean(entry, key);
+      if (topVal !== undefined) {
+        mergedFlags[key] = topVal;
+      }
+    }
+    if (isRecord(entry.flags)) {
+      for (const [k, v] of Object.entries(entry.flags)) {
+        if (typeof v === "boolean") {
+          mergedFlags[k] = v;
+        }
+      }
+    }
+    return { ...entry, flags: { ...mergedFlags, ...extraFlags } };
   }
   return entry;
 }
@@ -356,11 +369,14 @@ export function synthesizeWeGameJewelItem(
     displayName.length > 0 ? translator.translateItemName(displayName, true).translated : "";
   const translatedBase = translator.translateItemName(jewelBase, false).translated;
 
+  const uniqueDefaultRadius = UNIQUE_JEWEL_DEFAULT_RADIUS.get(translatedUniqueName) ?? null;
   const jewelRadiusLabel =
-    resolveJewelRadiusLabel(slotMeta) ??
-    extractRadiusFromJewelProperties(jewel) ??
-    UNIQUE_JEWEL_DEFAULT_RADIUS.get(translatedUniqueName) ??
-    (translatedBase === "Timeless Jewel" ? "Very Large" : null);
+    uniqueDefaultRadius === "Variable"
+      ? "Variable"
+      : (resolveJewelRadiusLabel(slotMeta) ??
+        extractRadiusFromJewelProperties(jewel) ??
+        uniqueDefaultRadius ??
+        (translatedBase === "Timeless Jewel" ? "Very Large" : null));
 
   const jewelLevel = readOptionalNumber(jewel, "level");
   const corrupted = readOptionalBoolean(jewel, "corrupted") === true;

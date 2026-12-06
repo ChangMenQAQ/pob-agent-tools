@@ -230,6 +230,16 @@ function readL10nEntries(filePath: string): ReadonlyArray<readonly [string, stri
   }
 }
 
+function countHashChars(text: string): number {
+  let n = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 35) {
+      n += 1;
+    }
+  }
+  return n;
+}
+
 function isBrokenTruncatedStat(zhCleaned: string, enCleaned: string): boolean {
   return (
     zhCleaned.length === 0 ||
@@ -301,7 +311,6 @@ export function createWeGameTranslatorFromStore(
   const zhToBaseMap = new Map<string, string>(Object.entries(l10n.zhToBase));
   const zhToUniqueMap = new Map<string, string>();
   const zhToPassiveMap = new Map<string, string>();
-  const zhStatsExactMap = new Map<string, string>();
   const twTemplates: Array<readonly [string, string]> = [];
   const cnTemplates: Array<readonly [string, string]> = [];
   const extraRunes: Array<{
@@ -346,13 +355,17 @@ export function createWeGameTranslatorFromStore(
         if (isBrokenTruncatedStat(cleanZh, cleanEn)) {
           continue;
         }
-        if (!cleanZh.includes("{") && !cleanEn.includes("{")) {
-          if (isCn || !zhStatsExactMap.has(cleanZh)) {
-            zhStatsExactMap.set(cleanZh, cleanEn);
+        const hasBrace = cleanZh.includes("{") || cleanEn.includes("{");
+        if (!hasBrace && (cleanZh.includes("#") || cleanEn.includes("#"))) {
+          // Red line: never blindly register >=2 `#` positional templates (reversed CN slot risk).
+          if (countHashChars(cleanZh) > 1 || countHashChars(cleanEn) > 1) {
+            continue;
           }
-        } else {
-          targetTemplates.push([cleanZh, cleanEn]);
         }
+        // Route both zero-placeholder and parameterized stats.json entries through the priority-
+        // and conflict-guarded template index so dirty stats.json lines cannot silently shadow
+        // poe2_craft_l10n or emit unguarded opposite-polarity/cross-class mistranslations.
+        targetTemplates.push([cleanZh, cleanEn]);
       }
     }
   }
@@ -380,7 +393,6 @@ export function createWeGameTranslatorFromStore(
     zhToBase: Object.fromEntries(zhToBaseMap),
     zhToUnique: Object.fromEntries(zhToUniqueMap),
     zhToPassive: Object.fromEntries(zhToPassiveMap),
-    zhStatsExact: Object.fromEntries(zhStatsExactMap),
     zhStatTemplates: l10n.zhStatTemplates,
     ...(zhStatTemplateLayers.length > 0 ? { zhStatTemplateLayers } : {}),
     runes: extraRunes,

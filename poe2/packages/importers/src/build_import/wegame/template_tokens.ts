@@ -176,6 +176,10 @@ export function splitLeadingModTags(raw: string): SplitTagsResult {
   return { tags: "", body: trimmed };
 }
 
+export function signVal(val: string): string {
+  return val.startsWith("+") || val.startsWith("-") ? val : `+${val}`;
+}
+
 export function stripDupSign(tmpl: string): string {
   return tmpl
     .replaceAll("++", "+")
@@ -215,7 +219,14 @@ export function tokenizeStatText(raw: string, isTemplate: boolean): TokenizedSta
       while (next < len && isWhitespace(folded.charAt(next))) {
         next += 1;
       }
-      if (startsTokenAt(folded, next, isTemplate)) {
+      let probe = next;
+      if (probe < len && (folded.charAt(probe) === "+" || folded.charAt(probe) === "-")) {
+        probe += 1;
+        while (probe < len && isWhitespace(folded.charAt(probe))) {
+          probe += 1;
+        }
+      }
+      if (startsTokenAt(folded, probe, isTemplate)) {
         unsignedOut += "-";
         signedOut += "-";
         i = next;

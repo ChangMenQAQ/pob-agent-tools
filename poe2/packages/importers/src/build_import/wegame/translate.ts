@@ -12,7 +12,7 @@ import {
   RUNE_CN_OVERRIDES,
   RUNE_CN_TO_TW_BRIDGES,
 } from "./tables.js";
-import { stripWeGameRangeParens } from "./template_tokens.js";
+import { signVal, stripWeGameRangeParens } from "./template_tokens.js";
 
 export { HAS_CJK_RE, matchBuiltinStatPattern, splitLeadingModTags, WeGameStatTemplateIndex };
 
@@ -34,10 +34,6 @@ const BASE_PREFIX_BRIDGES: ReadonlyArray<readonly [string, string]> = [
   ["符文锻造", "Runeforged "],
 ];
 
-function signVal(val: string): string {
-  return val.startsWith("+") || val.startsWith("-") ? val : `+${val}`;
-}
-
 export function normWeGameKey(text: string): string {
   const romanNorm = text
     .replaceAll("Ⅰ", "I")
@@ -52,6 +48,7 @@ export function cleanWeGameText(raw: string): string {
   if (raw.length === 0) {
     return "";
   }
+  // Uses lastIndexOf("|") and unwraps `[|x] -> x` (deliberately distinct from core.stripRichLinks).
   const parts: string[] = [];
   let rest = raw;
   while (rest.length > 0) {

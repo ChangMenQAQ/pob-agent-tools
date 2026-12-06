@@ -113,22 +113,61 @@ const CONFLICT_OPPOSITE_PAIRS: ReadonlyArray<readonly [RegExp, RegExp]> = [
   [/\bmaximum\b/, /\bminimum\b/],
 ];
 
-const CONFLICT_DOMAIN_WORDS = [
-  "fire",
-  "cold",
-  "lightning",
-  "chaos",
-  "physical",
-  "life",
-  "mana",
-  "energy shield",
-  "spirit",
-  "strength",
-  "dexterity",
-  "intelligence",
-  "armour",
-  "evasion",
-] as const;
+const CONFLICT_DOMAIN_REGEXES: readonly RegExp[] = [
+  /\bfire\b/,
+  /\bcold\b/,
+  /\blightning\b/,
+  /\bchaos\b/,
+  /\bphysical\b/,
+  /\blife\b/,
+  /\bmana\b/,
+  /\benergy shield\b/,
+  /\bspirit\b/,
+  /\bstrength\b/,
+  /\bdexterity\b/,
+  /\bintelligence\b/,
+  /\barmour\b/,
+  /\bevasion\b/,
+];
+
+const CANNOT_RE = /\bcannot\b/;
+const TAKEN_RE = /\btaken\b/;
+const NO_NON_RE = /\bno non-/;
+const RES_IS_RE = /\bresistance is \$\d+%/;
+const STARTING_POINT_CLASS_RE = /\bfrom the ([a-z]+)'s starting point\b/;
+
+const ZH_STARTING_POINT_CLASSES: ReadonlyArray<readonly [string, string]> = [
+  ["圣堂武僧", "templar"],
+  ["圣骑士", "templar"],
+  ["暗影刺客", "shadow"],
+  ["雇佣兵", "mercenary"],
+  ["女猎手", "huntress"],
+  ["女猎人", "huntress"],
+  ["女术士", "sorceress"],
+  ["女术者", "sorceress"],
+  ["德鲁伊", "druid"],
+  ["游侠", "ranger"],
+  ["战士", "warrior"],
+  ["魔巫", "sorceress"],
+  ["女巫", "witch"],
+  ["佣兵", "mercenary"],
+  ["武僧", "monk"],
+  ["决斗者", "duelist"],
+];
+
+function hasStartingPointClassContradiction(unsignedPat: string, enLower: string): boolean {
+  const m = STARTING_POINT_CLASS_RE.exec(enLower);
+  const enClass = m?.[1];
+  if (enClass === undefined) {
+    return false;
+  }
+  for (const [zhClass, mappedEn] of ZH_STARTING_POINT_CLASSES) {
+    if (unsignedPat.includes(zhClass)) {
+      return mappedEn !== enClass;
+    }
+  }
+  return false;
+}
 
 function extractSlotSequence(canonicalEn: string): string {
   const seq: string[] = [];
@@ -147,14 +186,24 @@ function hasTrueSemanticConflict(a: string, b: string): boolean {
       return true;
     }
   }
-  if (/\bcannot\b/.test(a) !== /\bcannot\b/.test(b)) {
+  if (CANNOT_RE.test(a) !== CANNOT_RE.test(b)) {
     return true;
   }
-  if (/\bresistance is \$\d+%/.test(a) !== /\bresistance is \$\d+%/.test(b)) {
+  if (TAKEN_RE.test(a) !== TAKEN_RE.test(b)) {
     return true;
   }
-  for (const word of CONFLICT_DOMAIN_WORDS) {
-    const re = new RegExp(`\\b${word}\\b`);
+  if (NO_NON_RE.test(a) !== NO_NON_RE.test(b)) {
+    return true;
+  }
+  if (RES_IS_RE.test(a) !== RES_IS_RE.test(b)) {
+    return true;
+  }
+  const classA = STARTING_POINT_CLASS_RE.exec(a)?.[1];
+  const classB = STARTING_POINT_CLASS_RE.exec(b)?.[1];
+  if (classA !== undefined && classB !== undefined && classA !== classB) {
+    return true;
+  }
+  for (const re of CONFLICT_DOMAIN_REGEXES) {
     if (re.test(a) !== re.test(b)) {
       return true;
     }
@@ -186,6 +235,9 @@ function scoreEnglishTemplate(en: string, zhPercentCount: number, mode: Template
     score -= 10;
   }
   if (/\bCritical Hit\b/i.test(en)) {
+    score += 12;
+  }
+  if (/\bfrom Allocated Passives in Radius\b/i.test(en)) {
     score += 12;
   }
   if (/\bto (?:Fire|Cold|Lightning|Chaos|all Elemental) Resistances?\b/i.test(en)) {
@@ -281,11 +333,17 @@ function shouldReplaceEntry(
   if (overwrite) {
     return "replace";
   }
+  if (existing.ambiguous) {
+    return "keep";
+  }
   if (incoming.mode === "indexed" && existing.mode === "hash") {
     return "replace";
   }
   if (existing.mode === "indexed" && incoming.mode === "hash") {
     return "keep";
+  }
+  if (hasTrueSemanticConflict(existing.enNorm, incoming.enNorm)) {
+    return "ambiguous";
   }
   const pluralDir = isPluralVariantPair(incoming.enNorm, existing.enNorm);
   if (pluralDir > 0) {
@@ -300,10 +358,39 @@ function shouldReplaceEntry(
   if (incoming.qualityScore < existing.qualityScore) {
     return "keep";
   }
-  if (hasTrueSemanticConflict(existing.enNorm, incoming.enNorm)) {
-    return "ambiguous";
-  }
   return incoming.enTmpl.length < existing.enTmpl.length ? "replace" : "keep";
+}
+
+interface MatchCandidate {
+  readonly entry: StatTemplateEntry;
+  readonly exactMinusMatches: number;
+  readonly exactPlusMatches: number;
+}
+
+function isBetterMatchCandidate(cand: MatchCandidate, best: MatchCandidate): boolean {
+  if (cand.exactMinusMatches !== best.exactMinusMatches) {
+    return cand.exactMinusMatches > best.exactMinusMatches;
+  }
+  if (cand.entry.literalCount !== best.entry.literalCount) {
+    return cand.entry.literalCount > best.entry.literalCount;
+  }
+  // An unambiguous explicit-sign match (`S:+`) must not be shadowed by an ambiguous neutral `S:`
+  // from a higher-priority source, while unsigned inputs still respect the higher-priority ambiguity.
+  const candExplicitClean = cand.exactPlusMatches > 0 && !cand.entry.ambiguous;
+  const bestExplicitClean = best.exactPlusMatches > 0 && !best.entry.ambiguous;
+  if (candExplicitClean && best.entry.ambiguous) {
+    return true;
+  }
+  if (bestExplicitClean && cand.entry.ambiguous) {
+    return false;
+  }
+  if (cand.entry.priority !== best.entry.priority) {
+    return cand.entry.priority > best.entry.priority;
+  }
+  if (cand.exactPlusMatches !== best.exactPlusMatches) {
+    return cand.exactPlusMatches > best.exactPlusMatches;
+  }
+  return !cand.entry.ambiguous && best.entry.ambiguous;
 }
 
 /**
@@ -334,7 +421,10 @@ export class WeGameStatTemplateIndex {
     }
 
     const parsed = tokenizeStatText(zhTmpl, true);
-    if (parsed.unsignedPat.length === 0) {
+    if (
+      parsed.unsignedPat.length === 0 ||
+      hasStartingPointClassContradiction(parsed.unsignedPat, cleanedEn.toLowerCase())
+    ) {
       return;
     }
 
@@ -467,8 +557,11 @@ export class WeGameStatTemplateIndex {
     if (bucket === undefined) {
       return null;
     }
-    let best: StatTemplateEntry | null = null;
-    let bestRank = -1;
+    let best: {
+      readonly entry: StatTemplateEntry;
+      readonly exactMinusMatches: number;
+      readonly exactPlusMatches: number;
+    } | null = null;
 
     for (const entry of bucket.values()) {
       if (entry.tokens.length !== parsed.vals.length) {
@@ -501,22 +594,16 @@ export class WeGameStatTemplateIndex {
       if (!ok) {
         continue;
       }
-      const rank =
-        exactMinusMatches * 100_000_000 +
-        entry.literalCount * 1_000_000 +
-        entry.priority * 1_000 +
-        exactPlusMatches * 10 +
-        (entry.ambiguous ? 0 : 1);
-      if (rank > bestRank) {
-        bestRank = rank;
-        best = entry;
+      const cand = { entry, exactMinusMatches, exactPlusMatches };
+      if (best === null || isBetterMatchCandidate(cand, best)) {
+        best = cand;
       }
     }
 
     if (best === null) {
       return null;
     }
-    return this.render(best, parsed.vals);
+    return this.render(best.entry, parsed.vals);
   }
 
   translate(foldedLine: string): string | null {

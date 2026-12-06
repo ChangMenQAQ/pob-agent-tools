@@ -155,6 +155,100 @@ describe("WeGame stat template index collision, polarity, slot separation, and d
     assert.equal(idx.translate("__proto__"), null);
   });
 
+  it("handles cross-priority explicit +/- over ambiguous neutral, taken/no-non/starting-point conflicts, negative range bounds, and ambiguity persistence", () => {
+    const idx = new WeGameStatTemplateIndex();
+
+    // P1-2: TW unambiguous explicit S:+/S:- (priority 10) must NOT be shadowed by CN ambiguous neutral S: (priority 20)
+    idx.register("圖騰+{0}%混沌抗性", "Totems gain +{0}% to Chaos Resistance", { priority: 10 });
+    idx.register("圖騰-{0}%混沌抗性", "Totems lose -{0}% to Chaos Resistance", { priority: 10 });
+    idx.register("图腾 {0}% 混沌抗性", "Totems gain {0}% to Chaos Resistance", { priority: 20 });
+    idx.register("图腾 {0}% 混沌抗性", "Totems lose {0}% to Chaos Resistance", { priority: 20 });
+    assert.equal(idx.translate("图腾 +15% 混沌抗性"), "Totems gain +15% to Chaos Resistance");
+    assert.equal(idx.translate("图腾 -15% 混沌抗性"), "Totems lose -15% to Chaos Resistance");
+    // Unsigned input must still be blocked by higher-priority CN ambiguity
+    assert.equal(idx.translate("图腾 15% 混沌抗性"), null);
+
+    // Unambiguous higher-priority CN neutral still beats lower-priority TW explicit S:+
+    idx.register("每個測試插槽抗性+{0}%", "+{0}% TW Resistance per Test Socket", { priority: 10 });
+    idx.register("每个测试插槽抗性 {0}%", "{0}% CN Resistance per Test Socket", { priority: 20 });
+    assert.equal(idx.translate("每个测试插槽抗性 +9%"), "+9% CN Resistance per Test Socket");
+
+    // P1-3: `\btaken\b` asymmetry must be marked ambiguous instead of silently emitting player damage increase
+    idx.register(
+      "药剂持续期间，元素伤害提高 {0}%",
+      "{0}% increased Elemental Damage taken during any Flask Effect",
+      { priority: 20 },
+    );
+    idx.register(
+      "药剂持续期间，元素伤害提高 {0}%",
+      "{0}% increased Elemental Damage during any Flask Effect",
+      { priority: 20 },
+    );
+    assert.equal(idx.translate("药剂持续期间，元素伤害提高 15%"), null);
+
+    // P1-3: `from Allocated Passives in Radius` beats shorter `Allocated in Radius`
+    idx.register(
+      "范围内每配置 {1} 点智慧，混沌伤害提高 {0}%",
+      "{0}% increased Chaos Damage per {1} Intelligence Allocated in Radius",
+      { priority: 20 },
+    );
+    idx.register(
+      "范围内每配置 {1} 点智慧，混沌伤害提高 {0}%",
+      "{0}% increased Chaos Damage per {1} Intelligence from Allocated Passives in Radius",
+      { priority: 20 },
+    );
+    assert.equal(
+      idx.translate("范围内每配置 25 点智慧，混沌伤害提高 15%"),
+      "15% increased Chaos Damage per 25 Intelligence from Allocated Passives in Radius",
+    );
+
+    // P1-1: `no X` vs `no non-X` conflict on zero-placeholder stats
+    idx.register("不造成冰霜伤害", "Deal no Cold Damage", { priority: 20 });
+    idx.register("不造成冰霜伤害", "Deal no Non-Cold damage", { priority: 20 });
+    assert.equal(idx.translate("不造成冰霜伤害"), null);
+
+    // P1-1: starting-point class contradiction rejected & conflicting classes flagged ambiguous
+    idx.register(
+      "可以从游侠的起点配置天赋",
+      "Can Allocate Passive Skills from the Ranger's starting point",
+      { priority: 10 },
+    );
+    idx.register(
+      "可以从游侠的起点配置天赋",
+      "Can Allocate Passives from the Warrior's starting point",
+      { priority: 20 },
+    );
+    assert.equal(
+      idx.translate("可以从游侠的起点配置天赋"),
+      "Can Allocate Passive Skills from the Ranger's starting point",
+    );
+    idx.register(
+      "可以从某职业起点配置天赋",
+      "Can Allocate Passives from the Warrior's starting point",
+      {
+        priority: 20,
+      },
+    );
+    idx.register(
+      "可以从某职业起点配置天赋",
+      "Can Allocate Passives from the Ranger's starting point",
+      {
+        priority: 20,
+      },
+    );
+    assert.equal(idx.translate("可以从某职业起点配置天赋"), null);
+
+    // P2-2: negative right-hand bound across range separators (`至`/`到`/`~`)
+    idx.register("在 {0} 至 {1} 秒内", "Between {0} and {1} seconds", { priority: 20 });
+    assert.equal(idx.translate("在 -10 至 -5 秒内"), "Between -10 and -5 seconds");
+
+    // P2-3: ambiguity persists at equal priority even if a 3rd same-priority entry has higher qualityScore
+    idx.register("测试歧义持久化 {0}%", "{0}% increased Damage", { priority: 20 });
+    idx.register("测试歧义持久化 {0}%", "{0}% reduced Damage", { priority: 20 });
+    idx.register("测试歧义持久化 {0}%", "{0}% increased Critical Hit Chance", { priority: 20 });
+    assert.equal(idx.translate("测试歧义持久化 10%"), null);
+  });
+
   it("loads full parameterized stats.json + passives.json + instills from runtime l10n dir with CN > TW priority and clean range stripping", () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-wegame-l10n-"));
     try {
@@ -191,6 +285,11 @@ describe("WeGame stat template index collision, polarity, slot separation, and d
               "纪念 {0} 件沃拉娜（沃拉娜-欧罗什）世系值得传唱的事迹",
             "Passives in Radius of {0} can be Allocated": "{0}范围内的天赋可以在",
             "Passives in Radius of Ghost Reaver can be Allocated": "范围内的天赋可以在",
+            "Deal no Cold Damage": "不造成冰霜伤害",
+            "Deal no Non-Cold damage": "不造成冰霜伤害",
+            "Knocks Back Enemies on Hit": "击中时击退敌人",
+            "#% increased Synthetic Hash Spell Damage": "合成井号法术伤害提高 #%",
+            "Adds # to # Synthetic Multi Hash Damage": "合成双井号附加 # - # 伤害",
           },
         }),
         "utf8",
@@ -277,13 +376,23 @@ describe("WeGame stat template index collision, polarity, slot separation, and d
         tr.translateStatLine("範圍狂熱者的誓言內的天賦可以在沒有連結你的天賦樹下被配置").translated,
         "Passives in Radius of Zealot's Oath can be Allocated without being connected to your tree",
       );
+
+      // P1-1: stats.json zero-placeholder lines go through priority + conflict guard,
+      // single-# templates load safely, and >=2-# positional templates are rejected
+      assert.equal(tr.translateStatLine("不造成冰霜伤害").matched, false);
+      assert.equal(tr.translateStatLine("击中时击退敌人").translated, "Knocks Enemies Back on Hit");
+      assert.equal(
+        tr.translateStatLine("合成井号法术伤害提高 32%").translated,
+        "32% increased Synthetic Hash Spell Damage",
+      );
+      assert.equal(tr.translateStatLine("合成双井号附加 5 - 12 伤害").matched, false);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 });
 
-describe("WeGame P1 precision fixes: catalysts, Morior name, Meta Gem active fallback, Spirit/Charm Slots, GetJewels metadata", () => {
+describe("WeGame catalysts, unique aliases, Meta Gem active fallback, Spirit/Charm headers, and GetJewels metadata", () => {
   it("supports PoE2 13th catalyst Minion, strips PoE1 invalid catalysts, and maps 无生之辱 -> Morior Invictus", () => {
     const tr = new WeGameTranslator();
 
@@ -432,13 +541,15 @@ describe("WeGame P1 precision fixes: catalysts, Morior name, Meta Gem active fal
         version: 1,
         role: { level: 95, class_name: "风暴编织者" },
         talent_tree: {
-          hashes: [26725, 36634, 33989],
+          hashes: [26725, 36634, 33989, 41263],
           specialisations: {},
           skill_overrides: {},
           quest_stats: [],
           jewel_data: {
             // Non-standard numeric radius snaps to nearest PoB2 tier (1200 -> Medium)
             "1": { type: "JewelDiamond", radius: 1200 },
+            // Socket 3 provides numeric radius 1300 (Large) to verify Controlled Metamorphosis forces Variable
+            "3": { type: "JewelDiamond", radius: 1300 },
             // Socket 0 intentionally omits jewel_radius_meta to test From Nothing default Radius: Small
           },
         },
@@ -474,7 +585,10 @@ describe("WeGame P1 precision fixes: catalysts, Morior name, Meta Gem active fal
               mirrored: true,
               mod_descriptions: [
                 { type: "corrupted", values: ["+5% 火焰抗性"] },
-                { type: "desecrated", values: ["+15 智慧"] },
+                {
+                  type: "desecrated",
+                  values: ["+15 智慧", { description: "+10 敏捷", corrupted: true }],
+                },
                 { type: "fractured", values: ["+20 生命上限"] },
                 { type: "mutated", values: ["移动速度提高 3%"] },
               ],
@@ -490,6 +604,18 @@ describe("WeGame P1 precision fixes: catalysts, Morior name, Meta Gem active fal
               level: 82,
               implicitMods: ["+10 力量"],
               explicitMods: ["Passives in radius are Conquered by the Abyssals"],
+            },
+          },
+          {
+            socket_id: "PassiveJewel_3",
+            jewel: {
+              id: "Metadata/Items/Jewels/JewelDiamond",
+              name: "宝钻",
+              display_name: "掌控蜕变",
+              rarity: 3,
+              level: 80,
+              properties: [{ name: "Radius", values: [["Large", 0]] }],
+              mod_descriptions: [{ type: 0, values: ["-10% 所有元素抗性"] }],
             },
           },
         ]),
@@ -523,6 +649,7 @@ describe("WeGame P1 precision fixes: catalysts, Morior name, Meta Gem active fal
     );
     assert.ok(converted.xml.includes("{fractured}+20 to maximum Life"));
     assert.ok(converted.xml.includes("{desecrated}+15 to Intelligence"));
+    assert.ok(converted.xml.includes("{corrupted}{desecrated}+10 to Dexterity"));
     assert.ok(converted.xml.includes("{mutated}3% increased Movement Speed"));
     assert.ok(converted.xml.includes("\nMirrored\nSanctified\nTwice Corrupted"));
 
@@ -530,6 +657,12 @@ describe("WeGame P1 precision fixes: catalysts, Morior name, Meta Gem active fal
     assert.ok(
       converted.xml.includes(
         "Undying Hate\nTimeless Jewel\nItem Level: 82\nRadius: Very Large\nImplicits: 1\n+10 to Strength",
+      ),
+    );
+    // P2-1: Controlled Metamorphosis always forces Radius: Variable even when slotMeta/properties say Large
+    assert.ok(
+      converted.xml.includes(
+        "Controlled Metamorphosis\nDiamond\nItem Level: 80\nRadius: Variable\nImplicits: 0",
       ),
     );
   });

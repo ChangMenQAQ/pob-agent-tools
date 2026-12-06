@@ -7,14 +7,11 @@ import {
   stripDupSign,
   WeGameStatTemplateIndex,
 } from "./template_index.js";
+import { signVal } from "./template_tokens.js";
 
 export { type SplitTagsResult, splitLeadingModTags, WeGameStatTemplateIndex };
 
 const SINGLE_NUM_RE = /[+-]?\d+(?:\.\d+)?/g;
-
-function signVal(val: string): string {
-  return val.startsWith("+") || val.startsWith("-") ? val : `+${val}`;
-}
 
 const DMG_TYPE_ZH: Readonly<Record<string, string>> = {
   物理: "Physical",
