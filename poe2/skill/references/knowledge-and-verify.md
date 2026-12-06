@@ -40,6 +40,7 @@ pob2 knowledge status                          # 事实卡按 official/manual/un
 pob2 knowledge show flux                       # 某主题的事实卡（带出处）与记忆
 pob2 knowledge remember --topic spirit --text "训练1 精魂 215" --command "pob2 summary"
 pob2 knowledge promote <id> --evidence @evidence.json
+pob2 knowledge forget <id>
 pob2 knowledge audit --strict                  # 有缺出处/陈旧/无证据就 exit 1
 ```
 

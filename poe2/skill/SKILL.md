@@ -18,40 +18,34 @@ description: PoE2 (流放之路2/降临) headless PoB2 (`pob2`): diagnose, what-
 1. **禁翻源码/裸 `--json`**：取字段用 `--json --fields`/`--section` 或查 `references/`，禁裸 `--json` 与读 `node_modules`/源码。
 2. **两查无果标 `[PoB2未模拟]`**：`ground`/`item inspect`/`db` 查 2 次无建模即标 `[PoB2未模拟]` 仅列事实、禁盲探；缺文件试 1 次即停。
 3. **CoW `restoreFallback`**：`what-if` 默认 `applied=false` 试算；非空 `restoreFallback` 必原样转述。
-4. **信封与错误码**：成功 `{"ok":true,"game":"poe2"}`（`rc=0`）；失败 `{"ok":false,"game":"poe2","errorKind","code":"POE2-...","error"}`（`rc=1`）。
-   - `rc=1`：`POE2-REQUEST-ERROR`/`POE2-INVALID-ARGS`/`POE2-INVALID-FIELD`/`POE2-NO-BUILD`/`POE2-UNKNOWN-BASE`/`POE2-CROSS-GAME-BLOCK`/`POE2-NO-OP`/`POE2-CLI-MIGRATION`；`rc=5` 引擎故障（`status`/`stop`/`bootstrap`）。
+4. **信封与错误码**：JSON 含 `ok`/`game:"poe2"`；`rc=1` 如 `POE2-UNKNOWN-BASE`/`POE2-CROSS-GAME-BLOCK`/`POE2-NO-OP`（全码表/迁移见 §4）；`rc=5` 引擎故障（`status`/`stop`/`bootstrap`）。
 5. **红字闸门**：`redTextGate.required=true` 先停问，禁跑 `instill rank`/`rune rank`/`diagnose --node-power`/`fix-gaps`/换装/市集，禁自填 `--red-text-ack`/`--custom-mods`。
 
 ## 2. PoE2 `0.5.5+` / `1.0` 核心铁律
 - **实测唯一真源**：DPS/EHP/抗性/精魂/做装概率必出自 `pob2`，禁估算或套 PoE1。
 - **反 PoE1 脑补**：`items` 仅列名；未读 `item inspect`/`ground` 原文的暗金/新基底（`Mageblood`/`Runeforged` 等）只列名，禁按 PoE1 或字面脑补。
-- **防御/转化/辅助**：护甲先于元抗；格挡 50%；偏转；混沌对 ES 2x；流血/中毒穿 ES；两步终态转化；品质=1% MORE；常规辅助（如 Rapid Attacks II）仅同组同族限 1、跨组共用；全构筑限 1 仅血脉辅助（Lineage Support）与全局保留。
-- **抗性**：满抗+溢抗（`--overcap 20`/`--chaos-floor`/`--chaos-target`），禁三抗配平。
-- **精魂/双武器组**：未保留精魂 `<0` 不可进图（先核 WS1/WS2 与重复组），审计 `allocMode 0|1|2`/`set1`/`set2`/`Charm 1..3`。
-- **做装**：`T1` 最强；高阶/完美地板（蜕变·增幅 `55/70`，富豪·崇高·混沌 `35/50`）；点金白→4 词稀有；单件 1 `Crafted`（破裂占槽，`Desecrated` 限 1）；无重铸/改造/同化预兆/合成器；`Sanctified` `0.78-1.22x`。
-- **WeGame/Trade2**：WeGame 转述 `warnings`（断连/主技能/非萨满 Bonded/API 缺项）；`trade`/`tablet` 锁 `securable` 禁密语/`--status`；Cookie 用 `POB2_POESESSID`/`POB2_CN_POESESSID`。
+- **防御/辅助**：护甲先于元抗/两步转化等细则见 §4；常规辅助（如 Rapid Attacks II）仅同组同族限 1 可跨组，全构筑限 1 仅血脉辅助（Lineage Support）与全局保留。
+- **抗性/精魂**：满抗+溢抗禁三抗配平；未保留精魂 `<0` 不可进图，先核双武器组与重复组及护符。
+- **做装**：`T1` 最强，无重铸/改造/同化预兆/合成器，单件限 1 `Crafted`（破裂占槽），地板/合法性见 §4。
+- **WeGame/Trade2**：WeGame 必转述 `warnings`；`trade`/`tablet` 锁 `securable` 禁密语/`--status`；Cookie 仅走 `POB2_POESESSID`/`POB2_CN_POESESSID`。
 
-## 3. 核心命令速查（`--target` 构筑槽，`--slot` 装备槽）
-- 迁移：`uniques->item db`｜`rank-instill->instill rank`｜`what-if <equip|tree|skill|config|apply>`｜`craft --want`。
+## 3. 核心命令速查（`--target` 构筑槽，`--slot` 装备槽，做装目标用 `--want`）
 ```powershell
-pob2 load <src> [--target main|ref] | pob2 import <src> [--load] [--xml-out f] # --clipboard/@file/-/URL/WeGame
-pob2 diagnose [--overcap 20] [--chaos-floor 0] [--node-power] [--all-red] [--section S] [--fields F]
-pob2 summary [--section S] [--fields F] | pob2 audit [--overcap 20] [--chaos-floor 0]
-pob2 compare [REF] [--ref-target ref] | pob2 diff <src> | pob2 ground "<kw>" [--limit 10]
-pob2 items [--slot S] | pob2 skills | pob2 tree | pob2 config | pob2 notes | pob2 export [--xml]
-pob2 what-if <equip|tree|skill|config|apply> ... [--apply] # CoW 默认回滚; undo/redo 撤销
-pob2 verify <item|tree|gem|config> --expect up|down|flat | pob2 ablate [--kind all] | pob2 knowledge <status|audit|show|remember|promote|forget>
-pob2 item inspect [--slot S|--text T|--file f] [--base B] [--ilvl 82] | pob2 item db --slot S [--limit 15]
-pob2 instill <rank|lookup|bridge> | pob2 rune <rank|inspect> --slot S
-pob2 fix-gaps [--overcap 20] [--chaos-target 0] [--apply] | pob2 spirit [--budget 220] [--apply]
-pob2 trade <link|recommend> --slot S [--league L] [--budget N] [--ehp-weight W]
-pob2 tablet <plan|inspect|regex> [--realm intl|tw|cn] | pob2 regex waystone --avoid "<词>" | --list # 无需 --target
-pob2 craft <inspect|odds|plan|plan-v2|omens|base-price> --base "<Base>" --want "<mod>" | pob2 craft <next|next-v2> --file f --want "<mod>"
-pob2 bootstrap [--proxy URL] [--mirror URL] | pob2 update [--check [--cli]] | pob2 status [--no-start] | pob2 lang [zh-CN|zh-TW|en] | pob2 stop
+pob2 load <src> [--target main|ref] | pob2 import <src> [--load] # --clipboard/@file/-/URL/WeGame
+pob2 diagnose [--all-red] [--node-power] [--fields F] | pob2 summary | pob2 audit
+pob2 compare [REF] | pob2 diff <src> | pob2 ground "<kw>"
+pob2 <items|skills|tree|config|notes|export> [--slot S] [--xml]
+pob2 what-if <equip|tree|skill|config|apply> ... [--apply] # CoW回滚; undo/redo
+pob2 verify <item|tree|gem|config> --expect up|down|flat | pob2 ablate | pob2 knowledge <status|audit|show|remember|promote|forget>
+pob2 item <inspect|db> --slot S | pob2 instill <rank|lookup|bridge> | pob2 rune <rank|inspect> --slot S
+pob2 fix-gaps [--apply] | pob2 spirit [--apply] | pob2 trade <link|recommend> --slot S [--ehp-weight W]
+pob2 tablet <plan|inspect|regex> | pob2 relic plan | pob2 regex waystone --avoid "<词>" | --list # 无需 --target
+pob2 craft <inspect|odds|plan|plan-v2|next|next-v2|omens|base-price> --want "<mod>"
+pob2 bootstrap | pob2 status [--no-start] | pob2 update [--check] | pob2 lang | pob2 stop
 ```
 
 ## 4. 按需参考（不预读）
-- I/O、`what-if`/`restoreFallback`、WeGame、求解器与沙箱：`references/audit-and-whatif.md`
+- I/O、错误码/迁移、防御转化、`what-if`、WeGame/求解器/沙箱：`references/audit-and-whatif.md`
 - `item`/`craft`、`0.2.1+` 地板、`0.5.5+` 合法性与 `stale-base`：`references/craft-and-items.md`
-- `trade`（`--ehp-weight`/`securable`/`POB2_*`）与 `tablet`/圣物：`references/trade-and-tablets.md`
-- 验证/消融/记忆：`references/knowledge-and-verify.md`
+- `trade`（`securable`/`POB2_*`）、`tablet`/圣物与 `regex waystone`：`references/trade-and-tablets.md`
+- 验证/消融/记忆、`craft omens`/`base-price`：`references/knowledge-and-verify.md`
