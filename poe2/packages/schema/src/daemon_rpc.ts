@@ -67,6 +67,7 @@ export const DAEMON_RPC_PARAMS = {
     proxy: str,
     mirror: str,
     source: str,
+    engine_ref: str,
   }),
   lang: z.object({ lang: str }),
   bridge_rpc: EngineRpcParams,

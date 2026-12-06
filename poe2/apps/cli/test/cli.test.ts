@@ -156,6 +156,8 @@ describe("@pob4agents/pob2-cli unified CLI kernel", () => {
         ["bootstrap", "--source", pasted, "--json"],
         ["bootstrap", "--proxy", pasted, "--json"],
         ["bootstrap", "--from-dir", pasted, "--json"],
+        ["bootstrap", "--engine-ref", pasted, "--json"],
+        ["update", "--engine-ref", pasted, "--json"],
         ["version", "--fields", pasted, "--json"],
         ["about", "--section", pasted, "--json"],
         ["craft", "odds", "--base", "Sapphire Ring", "--want", "Life", "--lever", pasted, "--json"],

@@ -19,9 +19,10 @@ export const USER_AGENT = `pob4agents2/${PACKAGE_VERSION} (+https://github.com/e
 export const POBTOOLS_LATEST_URL = "https://github.com/Hsiung-Shao/PobTools-zh/releases/latest";
 export const POBTOOLS_DOWNLOAD_BASE =
   "https://github.com/Hsiung-Shao/PobTools-zh/releases/download";
-export const POB2_MANIFEST_URL =
-  "https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/master/manifest.xml";
+export const POB2_RAW_BASE_URL =
+  "https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2" as const;
 export const POB2_DEFAULT_BRANCH = "master" as const;
+export const POB2_MANIFEST_URL = `${POB2_RAW_BASE_URL}/${POB2_DEFAULT_BRANCH}/manifest.xml`;
 
 export const POB2_CHANNEL_JSON_URL =
   "https://raw.githubusercontent.com/exilemoulei/pob4agents/main/bucket/pob2.json";
@@ -281,6 +282,48 @@ export function validateProxyUrl(proxy: string): string {
     }
   }
   return cleaned;
+}
+
+const ENGINE_REF_RE = /^[A-Za-z0-9._/-]+$/;
+const MAX_ENGINE_REF_LENGTH = 128;
+
+/**
+ * Resolve & strictly validate an optional PoB2 upstream git branch/ref override.
+ * Defaults to `POB2_DEFAULT_BRANCH` (`master`) when omitted. Rejects path traversal,
+ * leading `-`/`/`, trailing `/`, `//`, dot segments, whitespace, and URL-injection chars.
+ */
+export function resolveEngineRef(engineRef?: string | null | undefined): string {
+  if (engineRef === undefined || engineRef === null) {
+    return POB2_DEFAULT_BRANCH;
+  }
+  if (
+    engineRef.length === 0 ||
+    engineRef.length > MAX_ENGINE_REF_LENGTH ||
+    !ENGINE_REF_RE.test(engineRef) ||
+    engineRef.startsWith("-") ||
+    engineRef.startsWith("/") ||
+    engineRef.endsWith("/") ||
+    engineRef.includes("//") ||
+    engineRef.includes("..") ||
+    engineRef === "." ||
+    engineRef.startsWith(".") ||
+    engineRef.endsWith(".") ||
+    engineRef.includes("/.") ||
+    engineRef.includes("./")
+  ) {
+    throw new UpdateAppError(
+      "POE2-INVALID-ARGS",
+      `Invalid engine ref '${echoArg(engineRef)}': expected a git branch or ref matching [A-Za-z0-9._/-] without '..', leading '-'/'/', trailing '/', '//', dot segments, or whitespace.`,
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+      "POE2-INVALID-ARGS",
+    );
+  }
+  return engineRef;
+}
+
+export function buildPob2ManifestUrl(engineRef?: string | null | undefined): string {
+  const ref = resolveEngineRef(engineRef);
+  return `${POB2_RAW_BASE_URL}/${ref}/manifest.xml`;
 }
 
 const RELEASE_SEMVER_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/;

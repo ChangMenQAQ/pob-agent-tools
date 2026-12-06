@@ -317,6 +317,7 @@ export function buildManifestFileUrl(
     readonly mirror?: string | null | undefined;
     readonly env?: Readonly<NodeJS.ProcessEnv> | undefined;
     readonly skipRawMirror?: boolean | undefined;
+    readonly branchOverride?: string | undefined;
   } = {},
 ): string {
   const partSources = ownValue(manifest.sources, entry.part);
@@ -335,7 +336,7 @@ export function buildManifestFileUrl(
       { exitCode: EXIT_CODES.INVALID_ARGS },
     );
   }
-  const base = baseRaw.replaceAll("{branch}", manifest.branch);
+  const base = baseRaw.replaceAll("{branch}", options.branchOverride ?? manifest.branch);
   const quoted = entry.rawName
     .split("/")
     .map((seg) => encodeURIComponent(seg))

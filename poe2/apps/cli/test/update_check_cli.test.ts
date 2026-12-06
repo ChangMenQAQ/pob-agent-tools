@@ -7,6 +7,7 @@ import { after, describe, it } from "node:test";
 import { isRecord, RELEASES_URL } from "@pob4agents/core";
 import { CLI_VERSION, type CliRunOptions, runCli } from "@pob4agents/pob2-cli";
 import {
+  buildPob2ManifestUrl,
   type HttpFetcher,
   POB2_GITCODE_CHANNEL_JSON_URL,
   POB2_GITCODE_RELEASES_URL,
@@ -333,6 +334,76 @@ describe("pob2 update --check --cli", () => {
       assert.equal(fetchCalls, 0);
     } finally {
       fs.rmSync(emptyRt, { recursive: true, force: true });
+    }
+  });
+
+  it("parses --engine-ref on bootstrap/update, defaults to master, and rejects unsafe refs", async () => {
+    const rt = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-cli-engine-ref-"));
+    try {
+      let fetchCalls = 0;
+      const seenUrls: string[] = [];
+      const refFetcher: HttpFetcher = async (url) => {
+        fetchCalls += 1;
+        seenUrls.push(url);
+        return { status: 304, url, headers: { etag: '"e1"' }, body: new Uint8Array() };
+      };
+      const env = { POB2_RUNTIME_DIR: rt, POB2_NO_CHANGELOG_NOTICE: "1" };
+
+      // 1. Unsafe refs are rejected with POE2-INVALID-ARGS (exit 1) and zero network calls.
+      for (const badRef of ["../evil", "dev branch", "-flag", "dev?x=1", "dev#frag", ""]) {
+        for (const cmd of ["bootstrap", "update"] as const) {
+          const res = await capture([cmd, "--engine-ref", badRef, "--json"], {
+            fetcher: refFetcher,
+            env,
+          });
+          assert.equal(res.code, 1, `${cmd} --engine-ref ${badRef}: ${res.stdout}`);
+          const errEnv = record(res.stdout);
+          assert.equal(errEnv.ok, false);
+          assert.equal(errEnv.code, "POE2-INVALID-ARGS");
+        }
+      }
+
+      // 2. --engine-ref combined with --cli is rejected.
+      const cliConflict = await capture(
+        ["update", "--check", "--cli", "--engine-ref", "dev", "--json"],
+        { fetcher: refFetcher, env },
+      );
+      assert.equal(cliConflict.code, 1, cliConflict.stdout + cliConflict.stderr);
+      assert.equal(record(cliConflict.stdout).code, "POE2-INVALID-ARGS");
+      assert.equal(fetchCalls, 0);
+
+      // 3. Valid --engine-ref dev on checkOnly against an installed engine hits dev/manifest.xml.
+      const engDir = path.join(rt, "engine");
+      fs.mkdirSync(path.join(engDir, "PoE2"), { recursive: true });
+      fs.mkdirSync(path.join(engDir, "Data", "bridge"), { recursive: true });
+      fs.writeFileSync(path.join(engDir, "PoE2", "Launch.lua"), "-- ok\n", "utf8");
+      fs.writeFileSync(path.join(engDir, "PoE2", "lua51.dll"), "MZ", "utf8");
+      fs.writeFileSync(path.join(engDir, "PoE2", "zlib1.dll"), "MZ", "utf8");
+      fs.writeFileSync(path.join(engDir, "Data", "bridge", "bridge.lua"), "-- ok\n", "utf8");
+
+      const devCheck = await capture(["update", "--check", "--engine-ref", "dev", "--json"], {
+        fetcher: refFetcher,
+        env,
+        platform: "win32",
+      });
+      assert.equal(devCheck.code, 0, devCheck.stdout + devCheck.stderr);
+      const devJson = record(devCheck.stdout);
+      assert.equal(devJson.remoteEngineRef, "dev");
+      assert.ok(seenUrls.includes(buildPob2ManifestUrl("dev")));
+      assert.equal(seenUrls.includes(buildPob2ManifestUrl("master")), false);
+
+      // 4. Default (no --engine-ref) strictly targets master.
+      seenUrls.length = 0;
+      const defaultCheck = await capture(["update", "--check", "--json"], {
+        fetcher: refFetcher,
+        env,
+        platform: "win32",
+      });
+      assert.equal(defaultCheck.code, 0, defaultCheck.stdout + defaultCheck.stderr);
+      assert.ok(seenUrls.includes(buildPob2ManifestUrl("master")));
+      assert.equal(seenUrls.includes(buildPob2ManifestUrl("dev")), false);
+    } finally {
+      fs.rmSync(rt, { recursive: true, force: true });
     }
   });
 });

@@ -4,8 +4,10 @@ import path from "node:path";
 import { AppError, ENGINE_SUBDIR, readOptionalString } from "@pob4agents/core";
 import { resolveGameDir } from "@pob4agents/lua-bridge";
 import {
+  buildPob2ManifestUrl,
   METADATA_FETCH_TIMEOUT_MS,
-  POB2_MANIFEST_URL,
+  POB2_DEFAULT_BRANCH,
+  resolveEngineRef,
   rewriteGithubUrl,
   STATE_DEGRADED_NETWORK,
   STATE_DEGRADED_ROLLBACK,
@@ -38,6 +40,8 @@ import type { LocalEngineVersions, UpdateStateSnapshot } from "./state.js";
 export interface GithubIncrementalOptions {
   readonly checkOnly?: boolean | undefined;
   readonly force?: boolean | undefined;
+  readonly engineRef?: string | null | undefined;
+  readonly includeZh?: boolean | undefined;
   readonly rawDirectProbe?: boolean | undefined;
   readonly rawDirectProbeUrl?: string | undefined;
   readonly rawDirectProbeTimeoutMs?: number | undefined;
@@ -65,6 +69,10 @@ async function applyIncrementalManifestUpdate(params: {
   readonly env: Readonly<NodeJS.ProcessEnv>;
   readonly plat: NodeJS.Platform;
   readonly localPobVersion: string | null;
+  readonly prevEngineRef: string;
+  readonly effEngineRef: string;
+  readonly branchOverride: string | undefined;
+  readonly prevStateEtag: string | null;
   readonly remoteManifest: PobManifest;
   readonly remoteVer: string | null;
   readonly newEtag: string | null;
@@ -87,6 +95,7 @@ async function applyIncrementalManifestUpdate(params: {
       fetcher: params.fetcher,
       mirror: params.effMirror,
       skipRawMirror: params.skipRawMirror,
+      branchOverride: params.branchOverride,
       gameSubdir,
       env,
       platform: params.plat,
@@ -113,6 +122,11 @@ async function applyIncrementalManifestUpdate(params: {
     return makeSnapshotRecord(STATE_DEGRADED_ROLLBACK, activeDir, rtDir, env, {
       localPobVersion: params.localPobVersion,
       remotePobVersion: remoteVer,
+      engineRef: params.prevEngineRef,
+      ...(params.prevEngineRef !== params.effEngineRef
+        ? { remoteEngineRef: params.effEngineRef }
+        : {}),
+      pobManifestEtag: params.prevStateEtag,
       networkError: applyRes.error ?? "gate_result failed",
       rolledBack: applyRes.rolledBack,
     });
@@ -120,6 +134,7 @@ async function applyIncrementalManifestUpdate(params: {
   return makeSnapshotRecord(STATE_UPDATED, activeDir, rtDir, env, {
     localPobVersion: remoteVer,
     remotePobVersion: remoteVer,
+    engineRef: params.effEngineRef,
     pobManifestEtag: params.newEtag,
     updatedFilesCount: staged.size,
     deletedFilesCount: diff.toDelete.length,
@@ -198,11 +213,17 @@ export async function checkAndApplyGithubUpdates(params: {
   readonly options: GithubIncrementalOptions;
 }): Promise<UpdateStateSnapshot> {
   const { activeDir, rtDir, env, plat, fetcher, effMirror, localVers, prev, options } = params;
+  const effEngineRef = resolveEngineRef(options.engineRef);
+  const prevEngineRef = localVers.engineRef ?? POB2_DEFAULT_BRANCH;
+  const refChanged = prevEngineRef !== effEngineRef;
+  const rawManifestUrl = buildPob2ManifestUrl(effEngineRef);
+  const branchOverride =
+    options.engineRef !== undefined && options.engineRef !== null ? effEngineRef : undefined;
   const skipRawMirror = await probeRawDirectReachability({
     fetcher,
     mirror: effMirror,
     env,
-    probeUrl: options.rawDirectProbeUrl,
+    probeUrl: options.rawDirectProbeUrl ?? rawManifestUrl,
     timeoutMs: options.rawDirectProbeTimeoutMs,
     enabled: options.rawDirectProbe,
   });
@@ -211,11 +232,9 @@ export async function checkAndApplyGithubUpdates(params: {
   const localSlimIncomplete = hasIncompleteLocalSlimFiles(poe2Dir, {
     includeWin32Runtime: plat === "win32",
   });
-  const prevEtag =
-    options.force || localSlimIncomplete
-      ? null
-      : (readOptionalString(prev, "pobManifestEtag") ?? null);
-  const manifestUrl = rewriteGithubUrl(POB2_MANIFEST_URL, effMirror, env, { skipRawMirror });
+  const prevStateEtag = readOptionalString(prev, "pobManifestEtag") ?? null;
+  const prevEtag = options.force || localSlimIncomplete || refChanged ? null : prevStateEtag;
+  const manifestUrl = rewriteGithubUrl(rawManifestUrl, effMirror, env, { skipRawMirror });
 
   let remoteManifest: PobManifest | null = null;
   let newEtag: string | null = prevEtag;
@@ -247,6 +266,9 @@ export async function checkAndApplyGithubUpdates(params: {
       env,
       {
         localPobVersion: localVers.localPobVersion,
+        engineRef: prevEngineRef,
+        ...(refChanged ? { remoteEngineRef: effEngineRef } : {}),
+        pobManifestEtag: prevStateEtag,
         networkError: detail,
       },
       { persist: options.checkOnly !== true },
@@ -266,7 +288,8 @@ export async function checkAndApplyGithubUpdates(params: {
   const needsUpdate =
     diff.toDownload.length > 0 ||
     diff.toDelete.length > 0 ||
-    (remoteManifest !== null && (remoteVer !== localVers.localPobVersion || localSlimIncomplete));
+    (remoteManifest !== null &&
+      (remoteVer !== localVers.localPobVersion || localSlimIncomplete || refChanged));
 
   if (!needsUpdate || options.checkOnly) {
     return makeSnapshotRecord(
@@ -277,7 +300,9 @@ export async function checkAndApplyGithubUpdates(params: {
       {
         localPobVersion: localVers.localPobVersion,
         remotePobVersion: remoteVer,
-        pobManifestEtag: options.checkOnly ? prevEtag : newEtag,
+        engineRef: options.checkOnly ? prevEngineRef : effEngineRef,
+        ...(refChanged ? { remoteEngineRef: effEngineRef } : {}),
+        pobManifestEtag: options.checkOnly ? prevStateEtag : newEtag,
         updateAvailable: needsUpdate,
         pobFilesChanged: diff.toDownload.length,
         pobFilesDeleted: diff.toDelete.length,
@@ -292,6 +317,7 @@ export async function checkAndApplyGithubUpdates(params: {
         return makeSnapshotRecord(STATE_UP_TO_DATE, activeDir, rtDir, env, {
           localPobVersion: localVers.localPobVersion,
           remotePobVersion: remoteVer,
+          engineRef: effEngineRef,
         });
       }
       return applyIncrementalManifestUpdate({
@@ -301,6 +327,10 @@ export async function checkAndApplyGithubUpdates(params: {
         env,
         plat,
         localPobVersion: localVers.localPobVersion,
+        prevEngineRef,
+        effEngineRef,
+        branchOverride,
+        prevStateEtag,
         remoteManifest,
         remoteVer,
         newEtag,
@@ -317,6 +347,9 @@ export async function checkAndApplyGithubUpdates(params: {
       return makeSnapshotRecord(STATE_UP_TO_DATE, activeDir, rtDir, env, {
         localPobVersion: localVers.localPobVersion,
         remotePobVersion: remoteVer,
+        engineRef: prevEngineRef,
+        ...(refChanged ? { remoteEngineRef: effEngineRef } : {}),
+        pobManifestEtag: prevStateEtag,
         updateAvailable: true,
         updateSkipped: err.message,
       });
