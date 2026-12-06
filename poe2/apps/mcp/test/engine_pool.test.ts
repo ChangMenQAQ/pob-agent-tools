@@ -284,7 +284,7 @@ describe("McpEnginePool scheduling, bounded queue, timeout, and build reload ski
     const pool = new McpEnginePool({
       poolSize: 1,
       maxQueueDepth: 2,
-      requestTimeoutMs: 120,
+      requestTimeoutMs: 1_000,
       engineDir: "/fake/engine",
       runtimeDir: dir,
       workerFactory: (id) => {
@@ -331,25 +331,29 @@ describe("McpEnginePool scheduling, bounded queue, timeout, and build reload ski
         sourceLabel: "B",
       });
 
-      const hungPromise = pool.withLoadedBuild(recA, async (worker) => {
-        try {
-          await worker.call("eval_honest_dehydration", {});
-          return "should-not-finish";
-        } catch {
-          // Simulate CoW rollback microtask firing after lease timeout.
+      const hungPromise = pool.withLoadedBuild(
+        recA,
+        async (worker) => {
           try {
-            await worker.call("cow_restore", { snapId: "snap-1", clearDerivedStats: [] });
-          } catch (rollbackErr) {
-            if (
-              rollbackErr instanceof McpGuardError &&
-              rollbackErr.code === "POE2-REQUEST-TIMEOUT"
-            ) {
-              zombieRollbackBlocked = true;
+            await worker.call("eval_honest_dehydration", {});
+            return "should-not-finish";
+          } catch {
+            // Simulate CoW rollback microtask firing after lease timeout.
+            try {
+              await worker.call("cow_restore", { snapId: "snap-1", clearDerivedStats: [] });
+            } catch (rollbackErr) {
+              if (
+                rollbackErr instanceof McpGuardError &&
+                rollbackErr.code === "POE2-REQUEST-TIMEOUT"
+              ) {
+                zombieRollbackBlocked = true;
+              }
             }
+            return "aborted";
           }
-          return "aborted";
-        }
-      });
+        },
+        { timeoutMs: 120 },
+      );
 
       // Queue tenant B right behind hung tenant A.
       const tenantBPromise = pool.withLoadedBuild(recB, async (worker) => {
@@ -404,7 +408,7 @@ describe("McpEnginePool scheduling, bounded queue, timeout, and build reload ski
       const pool2 = new McpEnginePool({
         poolSize: 1,
         maxQueueDepth: 4,
-        requestTimeoutMs: 100,
+        requestTimeoutMs: 1_000,
         engineDir: "/fake/engine",
         runtimeDir: dir,
         workerFactory: (id) => {
@@ -423,7 +427,9 @@ describe("McpEnginePool scheduling, bounded queue, timeout, and build reload ski
         },
       });
       try {
-        const pHang = pool2.withLoadedBuild(recA, async (worker) => worker.call("get_notes", {}));
+        const pHang = pool2.withLoadedBuild(recA, async (worker) => worker.call("get_notes", {}), {
+          timeoutMs: 100,
+        });
         const pFailSpawn = pool2.withLoadedBuild(recA, async (worker) => worker.slotName);
         const pRecover = pool2.withLoadedBuild(recA, async (worker) => worker.slotName);
 
