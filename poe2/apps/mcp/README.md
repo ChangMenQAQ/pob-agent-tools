@@ -4,7 +4,8 @@ Stateless, multi-tenant **Model Context Protocol (MCP)** remote server for **Pat
 
 ## Architecture & Highlights
 
-- **MCP 2026-07-28 + Dual-Era Compatibility**: Uses official `@modelcontextprotocol/server` v2 (`2026-07-28` stateless `server/discover` + `tools/list` + `tools/call`) alongside a stateless compatibility leg for `2025-11-25` / `2025-03-26` clients (including clients sending only `Accept: application/json`).
+- **MCP 2026-07-28 + Dual-Era Compatibility**: Uses official `@modelcontextprotocol/server` v2 (`2026-07-28` stateless `server/discover` + `tools/list` + `tools/call`) alongside a stateless compatibility leg for `2025-11-25` / `2025-03-26` clients (accepting `Accept: application/json`, `Accept: text/event-stream`, `*/*`, or omitted `Accept`, advertising `capabilities.tools.listChanged: false`, and returning `Allow: POST, OPTIONS` on HTTP `405`).
+- **Structured Observability**: Emits single-line secret-safe JSON access/error logs to `stderr` for every `/mcp`, `/oauth/*`, and non-200 `/health` request (`ts`, `method`, `path`, `status`, `durationMs`, `clientIp`, `accept`, `protocolVersion`, `rpcMethod`, `toolName`, `isError`, `errorCode`, `respBytes`).
 - **Built-in OAuth 2.1 Authorization Server**:
   - RFC 9728 Protected Resource Metadata (`/.well-known/oauth-protected-resource/mcp`)
   - RFC 8414 Authorization Server Metadata (`/.well-known/oauth-authorization-server`)
@@ -14,18 +15,18 @@ Stateless, multi-tenant **Model Context Protocol (MCP)** remote server for **Pat
   - Upstream **GitHub** and **Google** login (upstream tokens are never stored; only stable internal `github:<id>` / `google:<sub>` tenant IDs are retained)
   - Zero-dependency **Node.js 26 `node:sqlite`** persistence (`<dataDir>/oauth.sqlite`) storing only SHA-256 hashes of tokens, codes, nonces, and cookies, with single-use authorization codes and refresh-token rotation + replay family revocation
 - **In-Process `McpEnginePool` & Multi-Tenant `BuildCacheStore`**:
-  - Bounded LuaJIT bridge pool (`poolSize` default `1`, max `2`) with bounded wait queue (`POE2-POOL-BUSY`) and per-request timeout (`POE2-REQUEST-TIMEOUT`)
+  - Bounded LuaJIT bridge pool (`poolSize` default `1`, max `2`) with non-blocking startup pre-warm of 1 idle worker, bounded wait queue (`POE2-POOL-BUSY`), and per-request timeout (`POE2-REQUEST-TIMEOUT`, default `60000` ms)
   - Strict `(userId, buildId)` cache isolation, 2 MiB XML limit, TTL + dual count/bytes LRU eviction
-  - Security guardrails rejecting local filesystem paths (`POE2-PATH-REJECTED`), cross-game XML (`POE2-POE1-XML`), and session cookies (`POE2-COOKIE-REJECTED`)
-- **8 Strongly-Typed Tools**:
+  - Security guardrails rejecting local filesystem paths (`POE2-PATH-REJECTED`), cross-game XML (`POE2-POE1-XML`), and session cookies (`POE2-COOKIE-REJECTED`), plus structured valid-JSON truncation envelopes when responses exceed `POB2_MCP_MAX_RESPONSE_BYTES`
+- **8 Gemini-Compatible Flat-Schema Tools** (every `tools/list` `inputSchema` is a flat `type: "object"` with `properties`, free of `oneOf`/`anyOf`/`allOf`/`const`/`$schema`/`additionalProperties`/`propertyNames`/`exclusiveMinimum`/multi-type arrays; strict branch and unknown-key checks run inside each handler):
   1. `poe2_import_build`
   2. `poe2_diagnose_build`
   3. `poe2_inspect_build`
-  4. `poe2_what_if` (supports dry-run default `commit: false` and tenant-isolated cache write-back `commit: true` with strict `red_text_ack` gate)
+  4. `poe2_what_if` (flat `action: "equip" | "tree" | "skill" | "config"`, dry-run default `commit: false` and tenant-isolated cache write-back `commit: true` with strict `red_text_ack` gate; `action: "config"` takes string `config_value` with auto-coercion for `"true"`/`"false"`/finite numbers and `config_vars: [{ key, value }]`)
   5. `poe2_export_build` (`format: "code" | "xml"`, direct MCP payload without local paths)
   6. `poe2_ground`
-  7. `poe2_craft_and_item`
-  8. `poe2_trade_and_regex`
+  7. `poe2_craft_and_item` (flat `mode`-dispatched item inspect, craft odds, CraftSolver v2, instill/rune rank)
+  8. `poe2_trade_and_regex` (flat `mode`-dispatched securable Trade2 link with string/number `budget`, tablet plan/regex, waystone regex)
 
 ### Commit & Export Contracts
 
@@ -49,7 +50,7 @@ Stateless, multi-tenant **Model Context Protocol (MCP)** remote server for **Pat
 | `POB2_ASSETS_DIR` | auto-resolved | PoE2 `assets/` directory |
 | `POB2_MCP_POOL_SIZE` | `1` | LuaJIT engine workers (`1..2`) |
 | `POB2_MCP_MAX_QUEUE` | `8` | Max queued engine jobs before returning `POE2-POOL-BUSY` |
-| `POB2_MCP_REQUEST_TIMEOUT_MS` | `25000` | Per-operation engine timeout (ms) |
+| `POB2_MCP_REQUEST_TIMEOUT_MS` | `60000` | Per-operation engine timeout (ms) |
 | `POB2_MCP_CACHE_MAX_ENTRIES` | `200` | Max cached builds across all tenants |
 | `POB2_MCP_CACHE_MAX_BYTES` | `134217728` | Max total build cache size (128 MiB) |
 | `POB2_MCP_CACHE_TTL_MS` | `1800000` | Build cache TTL (30 min) |

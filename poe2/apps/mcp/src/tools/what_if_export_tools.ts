@@ -21,177 +21,40 @@ import type { CachedBuildRecord } from "../runtime/build_cache.js";
 import {
   assertNoCookiesOrSecrets,
   assertNoLocalFilePath,
-  assertSafeTextInput,
   assertValidatedPoe2BuildXml,
   formatToolError,
   formatToolSuccess,
   McpGuardError,
+  normalizeResponseLimit,
   redactSecretsForXml,
   sanitizeToolPayload,
 } from "../security.js";
+import { wrapGeminiCompatibleInputSchema } from "./schema_compat.js";
 import type { McpToolContext } from "./types.js";
+import {
+  buildWhatIfSpec,
+  WHAT_IF_TOOL_INPUT_SCHEMA,
+  type WhatIfAction,
+  type WhatIfRuntimeArgs,
+} from "./what_if_schema.js";
 
-const WHAT_IF_COMMON_FIELDS = {
-  build_id: z.string().min(1).describe("Build ID returned by poe2_import_build."),
-  commit: z
-    .boolean()
-    .optional()
-    .describe(
-      "When true, persist the mutated build back to your tenant-isolated cache (requires explicit red_text_ack when the red-text gate applies). Defaults to false (dry-run).",
-    ),
-  red_text_ack: z
-    .string()
-    .min(1)
-    .optional()
-    .describe(
-      "Explicit 12-char red-text gateKey confirmed by the user. Required when commit=true and core red-text lines are present; never auto-fill.",
-    ),
-} as const;
-
-const WHAT_IF_SCHEMA = z.discriminatedUnion("action", [
+const EXPORT_BUILD_SCHEMA = wrapGeminiCompatibleInputSchema(
   z
     .object({
-      action: z.literal("equip"),
-      ...WHAT_IF_COMMON_FIELDS,
-      slot: z.string().min(1),
-      item_text: z.string().min(1),
+      build_id: z.string().min(1).describe("Build ID returned by poe2_import_build."),
+      format: z
+        .enum(["code", "xml"])
+        .optional()
+        .describe(
+          "Export format: 'code' (PoB2 share code, default) or 'xml' (<PathOfBuilding2> XML).",
+        ),
     })
     .strict(),
-  z
-    .object({
-      action: z.literal("tree"),
-      ...WHAT_IF_COMMON_FIELDS,
-      add_nodes: z.array(z.number().int().positive()).optional(),
-      remove_nodes: z.array(z.number().int().positive()).optional(),
-      alloc_mode: z.number().int().min(0).max(2).optional(),
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal("skill"),
-      ...WHAT_IF_COMMON_FIELDS,
-      gem_group: z.number().int().positive().optional(),
-      gem_index: z.number().int().positive().optional(),
-      gem_level: z.number().int().min(1).max(40).optional(),
-      gem_quality: z.number().int().min(0).max(30).optional(),
-      gem_enabled: z.boolean().optional(),
-      set1: z.boolean().optional(),
-      set2: z.boolean().optional(),
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal("config"),
-      ...WHAT_IF_COMMON_FIELDS,
-      config_key: z.string().min(1).optional(),
-      config_value: z.union([z.string(), z.number(), z.boolean()]).optional(),
-      config_vars: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
-      custom_mods: z.string().optional(),
-    })
-    .strict(),
-]);
-
-const EXPORT_BUILD_SCHEMA = z
-  .object({
-    build_id: z.string().min(1).describe("Build ID returned by poe2_import_build."),
-    format: z
-      .enum(["code", "xml"])
-      .optional()
-      .describe(
-        "Export format: 'code' (PoB2 share code, default) or 'xml' (<PathOfBuilding2> XML).",
-      ),
-  })
-  .strict();
-
-type WhatIfArgs = z.infer<typeof WHAT_IF_SCHEMA>;
-
-function buildWhatIfSpec(args: WhatIfArgs): WhatIfMutationSpec {
-  if (args.red_text_ack !== undefined) {
-    assertNoCookiesOrSecrets(args.red_text_ack, "red_text_ack");
-  }
-  switch (args.action) {
-    case "equip":
-      assertSafeTextInput(args.item_text, "item_text");
-      return { slot: args.slot, itemText: args.item_text };
-    case "tree":
-      if (
-        (args.add_nodes === undefined || args.add_nodes.length === 0) &&
-        (args.remove_nodes === undefined || args.remove_nodes.length === 0) &&
-        args.alloc_mode === undefined
-      ) {
-        throw new McpGuardError(
-          "POE2-INVALID-ARGS",
-          "what_if action='tree' requires add_nodes, remove_nodes, or alloc_mode.",
-        );
-      }
-      return {
-        ...(args.add_nodes !== undefined ? { addNodes: args.add_nodes } : {}),
-        ...(args.remove_nodes !== undefined ? { removeNodes: args.remove_nodes } : {}),
-        ...(args.alloc_mode !== undefined ? { allocMode: args.alloc_mode } : {}),
-      };
-    case "skill": {
-      const hasGemField =
-        args.gem_level !== undefined ||
-        args.gem_quality !== undefined ||
-        args.gem_enabled !== undefined;
-      if (hasGemField && (args.gem_group === undefined || args.gem_index === undefined)) {
-        throw new McpGuardError(
-          "POE2-INVALID-ARGS",
-          "what_if action='skill' with gem_level, gem_quality, or gem_enabled requires both gem_group and gem_index.",
-        );
-      }
-      return {
-        ...(args.gem_group !== undefined ? { gemGroup: args.gem_group } : {}),
-        ...(args.gem_index !== undefined ? { gemIndex: args.gem_index } : {}),
-        ...(args.gem_level !== undefined ? { gemLevel: args.gem_level } : {}),
-        ...(args.gem_quality !== undefined ? { gemQuality: args.gem_quality } : {}),
-        ...(args.gem_enabled !== undefined ? { gemEnabled: args.gem_enabled } : {}),
-        ...(args.set1 !== undefined ? { set1: args.set1 } : {}),
-        ...(args.set2 !== undefined ? { set2: args.set2 } : {}),
-      };
-    }
-    case "config":
-      if (args.config_key !== undefined && args.config_value === undefined) {
-        throw new McpGuardError(
-          "POE2-INVALID-ARGS",
-          "what_if action='config' with config_key requires config_value.",
-        );
-      }
-      if (args.config_value !== undefined && args.config_key === undefined) {
-        throw new McpGuardError(
-          "POE2-INVALID-ARGS",
-          "what_if action='config' with config_value requires config_key.",
-        );
-      }
-      if (args.config_key !== undefined) {
-        assertSafeTextInput(args.config_key, "config_key");
-      }
-      if (typeof args.config_value === "string") {
-        assertSafeTextInput(args.config_value, "config_value");
-      }
-      if (args.config_vars !== undefined) {
-        for (const [varKey, varVal] of Object.entries(args.config_vars)) {
-          assertSafeTextInput(varKey, "config_vars");
-          if (typeof varVal === "string") {
-            assertSafeTextInput(varVal, "config_vars");
-          }
-        }
-      }
-      if (args.custom_mods !== undefined) {
-        assertSafeTextInput(args.custom_mods, "custom_mods");
-      }
-      return {
-        ...(args.config_key !== undefined ? { configKey: args.config_key } : {}),
-        ...(args.config_value !== undefined ? { configValue: args.config_value } : {}),
-        ...(args.config_vars !== undefined ? { configVars: args.config_vars } : {}),
-        ...(args.custom_mods !== undefined ? { customMods: args.custom_mods } : {}),
-      };
-  }
-}
+);
 
 interface WhatIfCommitReceipt {
   readonly build_id: string;
-  readonly action: WhatIfArgs["action"];
+  readonly action: WhatIfAction;
   readonly revision: number;
   readonly xmlBytes: number;
   readonly verified: boolean;
@@ -251,7 +114,7 @@ function formatBoundedCommitResult(
   receipt: WhatIfCommitReceipt,
   maxResponseBytes: number,
 ): CallToolResult {
-  const limit = Math.max(128, Math.trunc(maxResponseBytes));
+  const limit = normalizeResponseLimit(maxResponseBytes);
   const fullText = JSON.stringify(sanitizeToolPayload(payload));
   if (Buffer.byteLength(fullText, "utf8") <= limit) {
     return { content: [{ type: "text", text: fullText }] };
@@ -281,7 +144,10 @@ function formatBoundedCommitResult(
   const text = JSON.stringify(
     sanitizeToolPayload(buildCompactCommitReceipt(receipt, fittedWarnings)),
   );
-  return { content: [{ type: "text", text }] };
+  if (Buffer.byteLength(text, "utf8") <= limit) {
+    return { content: [{ type: "text", text }] };
+  }
+  return formatToolSuccess(receipt, limit);
 }
 
 /**
@@ -338,7 +204,7 @@ async function executeCommittedWhatIf(
   ctx: McpToolContext,
   cached: CachedBuildRecord,
   worker: AnalyzerWorker,
-  args: WhatIfArgs,
+  args: WhatIfRuntimeArgs,
   spec: WhatIfMutationSpec,
   gate: RedTextGateSummary,
 ): Promise<WhatIfExecutionResult> {
@@ -455,8 +321,8 @@ function registerWhatIfTool(server: McpServer, ctx: McpToolContext): void {
     {
       title: "PoE2 What-If Simulation & Commit",
       description:
-        "Run a Copy-on-Write what-if simulation (equip, tree, skill, or config) on a cached PoE2 build. Defaults to dry-run (commit=false); set commit=true to persist the validated build back to your tenant-isolated cache (strictly requires explicit red_text_ack when the red-text gate applies).",
-      inputSchema: WHAT_IF_SCHEMA,
+        "Run a Copy-on-Write what-if simulation (action='equip'|'tree'|'skill'|'config') on a cached PoE2 build. Defaults to dry-run (commit=false); set commit=true to persist the validated build back to your tenant-isolated cache (requires explicit red_text_ack when the red-text gate applies). For action='config', pass config_value as string ('true'/'false'/number auto-coerced) and config_vars as [{ key, value }].",
+      inputSchema: WHAT_IF_TOOL_INPUT_SCHEMA,
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,

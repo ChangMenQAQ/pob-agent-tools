@@ -25,6 +25,11 @@ import {
   formatToolSuccess,
   McpGuardError,
 } from "../security.js";
+import {
+  assertAllowedBranchKeys,
+  requireNonEmptyParam,
+  wrapGeminiCompatibleInputSchema,
+} from "./schema_compat.js";
 import { type McpToolContext, resolveMcpAssetsDataDir } from "./types.js";
 
 const REALM_ENUM = z.enum(["intl", "tw", "cn"]);
@@ -39,85 +44,281 @@ const METRIC_ENUM = z.enum([
 ]);
 const MAX_MCP_CRAFT_SIMS = 1_000 as const;
 
-const CRAFT_AND_ITEM_SCHEMA = z.discriminatedUnion("mode", [
-  z
-    .object({
-      mode: z.literal("item_inspect"),
-      item_text: z.string().min(1).describe("Raw PoE2 item text (EN, TW, or CN)."),
-      base: z.string().min(1).optional(),
-      ilvl: z.number().int().min(1).max(100).optional(),
-    })
-    .strict(),
-  z
-    .object({
-      mode: z.literal("craft_inspect"),
-      base: z.string().min(1).describe("PoE2 base item name (EN or ZH)."),
-      ilvl: z.number().int().min(1).max(100).optional(),
-      lever: z.string().min(1).optional(),
-    })
-    .strict(),
-  z
-    .object({
-      mode: z.literal("craft_odds"),
-      base: z.string().min(1).describe("PoE2 base item name (EN or ZH)."),
-      ilvl: z.number().int().min(1).max(100).optional(),
-      want: z.array(z.string().min(1)).min(1).describe("Target modifiers to compute hit odds for."),
-      item_text: z.string().min(1).optional(),
-      lever: z.string().min(1).optional(),
-      omens: z.array(z.string().min(1)).optional(),
-    })
-    .strict(),
-  z
-    .object({
-      mode: z.literal("craft_plan_v2"),
-      base: z.string().min(1).describe("PoE2 base item name."),
-      ilvl: z.number().int().min(1).max(100).optional(),
-      want: z.array(z.string().min(1)).min(1).describe("Must-have target modifiers."),
-      buy_price: z
-        .number()
-        .min(0)
-        .optional()
-        .describe("Optional finished item buyout price in Ex."),
-      base_cost: z.number().min(0).optional().describe("Optional clean base cost in Ex."),
-      sims: z.number().int().min(20).max(MAX_MCP_CRAFT_SIMS).optional(),
-      seed: z.number().int().optional(),
-      realm: REALM_ENUM.optional(),
-    })
-    .strict(),
-  z
-    .object({
-      mode: z.literal("craft_next_v2"),
-      item_text: z.string().min(1).describe("Current PoE2 item clipboard text."),
-      want: z.array(z.string().min(1)).min(1).describe("Must-have target modifiers."),
-      ilvl: z.number().int().min(1).max(100).optional(),
-      buy_price: z.number().min(0).optional(),
-      sims: z.number().int().min(20).max(MAX_MCP_CRAFT_SIMS).optional(),
-      seed: z.number().int().optional(),
-      realm: REALM_ENUM.optional(),
-    })
-    .strict(),
-  z
-    .object({
-      mode: z.literal("instill_rank"),
-      build_id: z.string().min(1).describe("Cached PoE2 build_id."),
-      limit: z.number().int().min(1).max(30).optional(),
-      metric: METRIC_ENUM.optional(),
-      max_budget_ex: z.number().min(0).optional(),
-    })
-    .strict(),
-  z
-    .object({
-      mode: z.literal("rune_rank"),
-      build_id: z.string().min(1).describe("Cached PoE2 build_id."),
-      slot: z.string().min(1).optional().describe("Target equipment slot (default Weapon 1)."),
-      limit: z.number().int().min(1).max(30).optional(),
-      metric: METRIC_ENUM.optional(),
-      max_budget_ex: z.number().min(0).optional(),
-    })
-    .strict(),
-]);
+const CRAFT_MODES = [
+  "item_inspect",
+  "craft_inspect",
+  "craft_odds",
+  "craft_plan_v2",
+  "craft_next_v2",
+  "instill_rank",
+  "rune_rank",
+] as const;
+type CraftMode = (typeof CRAFT_MODES)[number];
 
-type CraftAndItemArgs = z.infer<typeof CRAFT_AND_ITEM_SCHEMA>;
+const CRAFT_AND_ITEM_FLAT_SCHEMA = z
+  .object({
+    mode: z
+      .enum(CRAFT_MODES)
+      .describe(
+        "Operation mode: 'item_inspect', 'craft_inspect', 'craft_odds', 'craft_plan_v2', 'craft_next_v2', 'instill_rank', or 'rune_rank'.",
+      ),
+    item_text: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "Raw PoE2 item clipboard text (EN, TW, or CN; required for item_inspect / craft_next_v2, optional for craft_odds).",
+      ),
+    base: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "PoE2 base item name (EN or ZH; required for craft_inspect / craft_odds / craft_plan_v2, optional override for item_inspect).",
+      ),
+    ilvl: z
+      .number()
+      .int()
+      .min(1)
+      .max(100)
+      .optional()
+      .describe("Item level 1..100 (optional override)."),
+    lever: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Crafting currency/lever name (craft_inspect / craft_odds)."),
+    want: z
+      .array(z.string().min(1))
+      .min(1)
+      .optional()
+      .describe(
+        "Target modifiers to hit (required for craft_odds / craft_plan_v2 / craft_next_v2).",
+      ),
+    omens: z.array(z.string().min(1)).optional().describe("Optional active omens (craft_odds)."),
+    buy_price: z
+      .number()
+      .min(0)
+      .optional()
+      .describe("Optional finished item buyout price in Ex (craft_plan_v2 / craft_next_v2)."),
+    base_cost: z
+      .number()
+      .min(0)
+      .optional()
+      .describe("Optional clean base cost in Ex (craft_plan_v2)."),
+    sims: z
+      .number()
+      .int()
+      .min(20)
+      .max(MAX_MCP_CRAFT_SIMS)
+      .optional()
+      .describe("Monte Carlo simulation count 20..1000 (craft_plan_v2 / craft_next_v2)."),
+    seed: z
+      .number()
+      .int()
+      .optional()
+      .describe("Deterministic PRNG seed (craft_plan_v2 / craft_next_v2)."),
+    realm: REALM_ENUM.optional().describe("Trade realm (craft_plan_v2 / craft_next_v2)."),
+    build_id: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Cached PoE2 build_id (required for instill_rank / rune_rank)."),
+    slot: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Target equipment slot for rune_rank (default Weapon 1)."),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(30)
+      .optional()
+      .describe("Maximum ranked candidates 1..30 (instill_rank / rune_rank)."),
+    metric: METRIC_ENUM.optional().describe("Ranking metric (instill_rank / rune_rank)."),
+    max_budget_ex: z
+      .number()
+      .min(0)
+      .optional()
+      .describe("Optional max budget in Ex (instill_rank / rune_rank)."),
+  })
+  .strict();
+
+const CRAFT_AND_ITEM_TOOL_SCHEMA = wrapGeminiCompatibleInputSchema(CRAFT_AND_ITEM_FLAT_SCHEMA);
+
+type CraftAndItemRawArgs = z.infer<typeof CRAFT_AND_ITEM_FLAT_SCHEMA>;
+type RealmName = z.infer<typeof REALM_ENUM>;
+type MetricName = z.infer<typeof METRIC_ENUM>;
+
+type CraftAndItemArgs =
+  | {
+      readonly mode: "item_inspect";
+      readonly item_text: string;
+      readonly base?: string | undefined;
+      readonly ilvl?: number | undefined;
+    }
+  | {
+      readonly mode: "craft_inspect";
+      readonly base: string;
+      readonly ilvl?: number | undefined;
+      readonly lever?: string | undefined;
+    }
+  | {
+      readonly mode: "craft_odds";
+      readonly base: string;
+      readonly ilvl?: number | undefined;
+      readonly want: readonly string[];
+      readonly item_text?: string | undefined;
+      readonly lever?: string | undefined;
+      readonly omens?: readonly string[] | undefined;
+    }
+  | {
+      readonly mode: "craft_plan_v2";
+      readonly base: string;
+      readonly ilvl?: number | undefined;
+      readonly want: readonly string[];
+      readonly buy_price?: number | undefined;
+      readonly base_cost?: number | undefined;
+      readonly sims?: number | undefined;
+      readonly seed?: number | undefined;
+      readonly realm?: RealmName | undefined;
+    }
+  | {
+      readonly mode: "craft_next_v2";
+      readonly item_text: string;
+      readonly want: readonly string[];
+      readonly ilvl?: number | undefined;
+      readonly buy_price?: number | undefined;
+      readonly sims?: number | undefined;
+      readonly seed?: number | undefined;
+      readonly realm?: RealmName | undefined;
+    }
+  | {
+      readonly mode: "instill_rank";
+      readonly build_id: string;
+      readonly limit?: number | undefined;
+      readonly metric?: MetricName | undefined;
+      readonly max_budget_ex?: number | undefined;
+    }
+  | {
+      readonly mode: "rune_rank";
+      readonly build_id: string;
+      readonly slot?: string | undefined;
+      readonly limit?: number | undefined;
+      readonly metric?: MetricName | undefined;
+      readonly max_budget_ex?: number | undefined;
+    };
+
+const ALLOWED_CRAFT_KEYS_BY_MODE: Readonly<Record<CraftMode, ReadonlySet<string>>> = {
+  item_inspect: new Set(["mode", "item_text", "base", "ilvl"]),
+  craft_inspect: new Set(["mode", "base", "ilvl", "lever"]),
+  craft_odds: new Set(["mode", "base", "ilvl", "want", "item_text", "lever", "omens"]),
+  craft_plan_v2: new Set([
+    "mode",
+    "base",
+    "ilvl",
+    "want",
+    "buy_price",
+    "base_cost",
+    "sims",
+    "seed",
+    "realm",
+  ]),
+  craft_next_v2: new Set([
+    "mode",
+    "item_text",
+    "want",
+    "ilvl",
+    "buy_price",
+    "sims",
+    "seed",
+    "realm",
+  ]),
+  instill_rank: new Set(["mode", "build_id", "limit", "metric", "max_budget_ex"]),
+  rune_rank: new Set(["mode", "build_id", "slot", "limit", "metric", "max_budget_ex"]),
+};
+
+function requireWantList(val: readonly string[] | undefined, mode: CraftMode): readonly string[] {
+  if (val === undefined || val.length === 0) {
+    throw new McpGuardError(
+      "POE2-INVALID-ARGS",
+      `Parameter 'want' (non-empty array) is required when mode='${mode}'.`,
+    );
+  }
+  return val;
+}
+
+function validateCraftAndItemArgs(raw: CraftAndItemRawArgs): CraftAndItemArgs {
+  assertAllowedBranchKeys(raw, "mode", raw.mode, ALLOWED_CRAFT_KEYS_BY_MODE, "poe2_craft_and_item");
+  const modeLabel = `mode='${raw.mode}'`;
+  switch (raw.mode) {
+    case "item_inspect":
+      return {
+        mode: "item_inspect",
+        item_text: requireNonEmptyParam(raw.item_text, "item_text", modeLabel),
+        base: raw.base,
+        ilvl: raw.ilvl,
+      };
+    case "craft_inspect":
+      return {
+        mode: "craft_inspect",
+        base: requireNonEmptyParam(raw.base, "base", modeLabel),
+        ilvl: raw.ilvl,
+        lever: raw.lever,
+      };
+    case "craft_odds":
+      return {
+        mode: "craft_odds",
+        base: requireNonEmptyParam(raw.base, "base", modeLabel),
+        want: requireWantList(raw.want, raw.mode),
+        ilvl: raw.ilvl,
+        item_text: raw.item_text,
+        lever: raw.lever,
+        omens: raw.omens,
+      };
+    case "craft_plan_v2":
+      return {
+        mode: "craft_plan_v2",
+        base: requireNonEmptyParam(raw.base, "base", modeLabel),
+        want: requireWantList(raw.want, raw.mode),
+        ilvl: raw.ilvl,
+        buy_price: raw.buy_price,
+        base_cost: raw.base_cost,
+        sims: raw.sims,
+        seed: raw.seed,
+        realm: raw.realm,
+      };
+    case "craft_next_v2":
+      return {
+        mode: "craft_next_v2",
+        item_text: requireNonEmptyParam(raw.item_text, "item_text", modeLabel),
+        want: requireWantList(raw.want, raw.mode),
+        ilvl: raw.ilvl,
+        buy_price: raw.buy_price,
+        sims: raw.sims,
+        seed: raw.seed,
+        realm: raw.realm,
+      };
+    case "instill_rank":
+      return {
+        mode: "instill_rank",
+        build_id: requireNonEmptyParam(raw.build_id, "build_id", modeLabel),
+        limit: raw.limit,
+        metric: raw.metric,
+        max_budget_ex: raw.max_budget_ex,
+      };
+    case "rune_rank":
+      return {
+        mode: "rune_rank",
+        build_id: requireNonEmptyParam(raw.build_id, "build_id", modeLabel),
+        slot: raw.slot,
+        limit: raw.limit,
+        metric: raw.metric,
+        max_budget_ex: raw.max_budget_ex,
+      };
+  }
+}
 
 type LiveRankArgs = Extract<CraftAndItemArgs, { mode: "instill_rank" | "rune_rank" }>;
 
@@ -335,7 +536,7 @@ export function registerCraftAndItemTool(server: McpServer, ctx: McpToolContext)
       title: "PoE2 Crafting v2 & Augment Optimizer",
       description:
         "Inspect PoE2 items/base pools, compute crafting odds, plan CraftSolver v2 routes (craft_plan_v2 / craft_next_v2), or rank live instillations and runes for a cached build.",
-      inputSchema: CRAFT_AND_ITEM_SCHEMA,
+      inputSchema: CRAFT_AND_ITEM_TOOL_SCHEMA,
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -343,8 +544,9 @@ export function registerCraftAndItemTool(server: McpServer, ctx: McpToolContext)
         openWorldHint: false,
       },
     },
-    async (args) => {
+    async (rawArgs) => {
       try {
+        const args = validateCraftAndItemArgs(rawArgs);
         const payload = await executeCraftAndItem(args, ctx);
         return formatToolSuccess(payload, config.maxResponseBytes);
       } catch (err) {

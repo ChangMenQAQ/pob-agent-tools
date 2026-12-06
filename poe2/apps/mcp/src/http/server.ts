@@ -11,7 +11,15 @@ import {
 } from "../config.js";
 import { BuildCacheStore } from "../runtime/build_cache.js";
 import { McpEnginePool, type McpEngineWorkerFactory } from "../runtime/engine_pool.js";
+import { sanitizeErrorMessage } from "../security.js";
 import type { McpRuntimeServices } from "../tools/types.js";
+import {
+  type AccessLogSink,
+  attachResponseByteCounter,
+  type McpExchangeLogMeta,
+  runWithMcpExchangeLogRecorder,
+  sanitizeLogToken,
+} from "./access_log.js";
 import { createDualEraMcpHandler } from "./mcp_handler.js";
 import { resolveClientIp, SlidingWindowRateLimiter } from "./rate_limit.js";
 
@@ -35,6 +43,8 @@ export interface McpHttpServerOptions {
   readonly cache?: BuildCacheStore | undefined;
   readonly enginePool?: McpEnginePool | undefined;
   readonly onError?: ((err: Error) => void) | undefined;
+  readonly onAccessLog?: AccessLogSink | undefined;
+  readonly prewarmEngine?: boolean | undefined;
 }
 
 export interface RunningMcpHttpServer {
@@ -97,14 +107,18 @@ function writeJson(
   status: number,
   body: Record<string, unknown>,
   extraHeaders: Readonly<Record<string, string>> = {},
-): void {
+): number {
+  const serialized = JSON.stringify(body);
+  const respBytes = Buffer.byteLength(serialized, "utf8");
   res.writeHead(status, {
     ...HTTP_SECURITY_HEADERS,
     "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": String(respBytes),
     "Cache-Control": "no-store",
     ...extraHeaders,
   });
-  res.end(JSON.stringify(body));
+  res.end(serialized);
+  return respBytes;
 }
 
 function parsePathname(rawUrl: string | undefined): string {
@@ -112,7 +126,15 @@ function parsePathname(rawUrl: string | undefined): string {
     return "/";
   }
   const qIdx = rawUrl.indexOf("?");
-  return qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
+  const hashIdx = rawUrl.indexOf("#");
+  let cut = rawUrl.length;
+  if (qIdx >= 0 && qIdx < cut) {
+    cut = qIdx;
+  }
+  if (hashIdx >= 0 && hashIdx < cut) {
+    cut = hashIdx;
+  }
+  return rawUrl.slice(0, cut) || "/";
 }
 
 function hasOversizedContentLength(req: IncomingMessage, maxBytes: number): boolean {
@@ -193,6 +215,78 @@ interface HttpDispatchDeps {
   readonly ipLimiter: SlidingWindowRateLimiter;
   readonly userLimiter: SlidingWindowRateLimiter;
   readonly nodeMcpHandler: (req: NodeIncomingMessageLike, res: ServerResponse) => Promise<void>;
+  readonly onError: ((err: Error) => void) | undefined;
+  readonly onAccessLog: AccessLogSink | undefined;
+}
+
+function readHeaderFirst(value: string | readonly string[] | undefined): string | null {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (Array.isArray(value) && typeof value[0] === "string") {
+    return value[0];
+  }
+  return null;
+}
+
+function readResponseContentLength(res: ServerResponse): number {
+  const raw = res.getHeader("content-length");
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) {
+    return raw;
+  }
+  if (typeof raw === "string" && /^\d+$/.test(raw.trim())) {
+    return Number.parseInt(raw.trim(), 10);
+  }
+  return 0;
+}
+
+function emitHttpAccessLog(params: {
+  readonly sink: AccessLogSink | undefined;
+  readonly res: ServerResponse;
+  readonly startedMs: number;
+  readonly method: string;
+  readonly pathname: string;
+  readonly clientIp: string;
+  readonly accept: string | null;
+  readonly protoHeader: string | null;
+  readonly directErrorCode: string | null;
+  readonly mcpMeta: McpExchangeLogMeta | null;
+  readonly writtenBytes: number;
+}): void {
+  if (params.sink === undefined) {
+    return;
+  }
+  const status = params.res.statusCode;
+  if (params.pathname === "/health" && status === 200) {
+    return;
+  }
+  const meta = params.mcpMeta;
+  const isError = meta !== null ? meta.isError : status >= 400;
+  const errorCode =
+    meta !== null
+      ? meta.errorCode
+      : (params.directErrorCode ?? (status >= 400 ? `http:${status}` : null));
+  const respBytes =
+    params.writtenBytes > 0
+      ? params.writtenBytes
+      : meta !== null
+        ? meta.respBytes
+        : readResponseContentLength(params.res);
+  params.sink({
+    ts: new Date().toISOString(),
+    method: params.method,
+    path: params.pathname,
+    status,
+    durationMs: Math.max(0, Math.round(performance.now() - params.startedMs)),
+    clientIp: params.clientIp,
+    accept: params.accept,
+    protocolVersion: meta?.protocolVersion ?? params.protoHeader,
+    rpcMethod: meta?.rpcMethod ?? null,
+    toolName: meta?.toolName ?? null,
+    isError,
+    errorCode,
+    respBytes,
+  });
 }
 
 async function dispatchHttpRequest(
@@ -200,133 +294,175 @@ async function dispatchHttpRequest(
   res: ServerResponse,
   deps: HttpDispatchDeps,
 ): Promise<void> {
+  const startedMs = performance.now();
   const method = (req.method ?? "GET").toUpperCase();
   const pathname = parsePathname(req.url);
   const clientIp = resolveClientIp(req, deps.config.trustProxy);
+  const acceptHeader = sanitizeLogToken(readHeaderFirst(req.headers.accept));
+  const protoHeader = sanitizeLogToken(readHeaderFirst(req.headers["mcp-protocol-version"]));
+  const getWrittenBytes = attachResponseByteCounter(res);
+  let directErrorCode: string | null = null;
+  const mcpLogSlot: { meta: McpExchangeLogMeta | null } = { meta: null };
   applySecurityHeaders(res);
 
-  if (deps.extraRoutes !== undefined) {
-    const handled = await deps.extraRoutes(req, res, { pathname, method, clientIp });
-    if (handled) {
-      return;
+  try {
+    if (deps.extraRoutes !== undefined) {
+      const handled = await deps.extraRoutes(req, res, { pathname, method, clientIp });
+      if (handled) {
+        return;
+      }
     }
-  }
 
-  if (pathname === "/health") {
-    if (method !== "GET" && method !== "HEAD") {
-      writeJson(res, 405, { ok: false, error: "method_not_allowed" }, { Allow: "GET, HEAD" });
+    if (pathname === "/health") {
+      if (method !== "GET" && method !== "HEAD") {
+        directErrorCode = "method_not_allowed";
+        writeJson(res, 405, { ok: false, error: "method_not_allowed" }, { Allow: "GET, HEAD" });
+        return;
+      }
+      if (method === "HEAD") {
+        res.writeHead(200, {
+          ...HTTP_SECURITY_HEADERS,
+          "Content-Type": "application/json; charset=utf-8",
+        });
+        res.end();
+        return;
+      }
+      writeJson(res, 200, {
+        ok: true,
+        service: MCP_HEALTH_SERVICE_NAME,
+        version: MCP_SERVER_VERSION,
+        pool: deps.enginePool.stats(),
+        cache: deps.cache.stats(),
+      });
       return;
     }
-    if (method === "HEAD") {
-      res.writeHead(200, {
+
+    if (pathname !== "/mcp") {
+      directErrorCode = "not_found";
+      writeJson(res, 404, { ok: false, error: "not_found" });
+      return;
+    }
+
+    const mcpCorsHeaders = buildMcpCorsHeaders(deps.config);
+
+    if (method === "OPTIONS") {
+      res.writeHead(204, {
         ...HTTP_SECURITY_HEADERS,
-        "Content-Type": "application/json; charset=utf-8",
+        ...mcpCorsHeaders,
+        "Access-Control-Allow-Methods": CORS_ALLOW_METHODS,
+        "Access-Control-Allow-Headers": CORS_ALLOW_HEADERS,
+        "Access-Control-Max-Age": "600",
       });
       res.end();
       return;
     }
-    writeJson(res, 200, {
-      ok: true,
-      service: MCP_HEALTH_SERVICE_NAME,
-      version: MCP_SERVER_VERSION,
-      pool: deps.enginePool.stats(),
-      cache: deps.cache.stats(),
-    });
-    return;
-  }
 
-  if (pathname !== "/mcp") {
-    writeJson(res, 404, { ok: false, error: "not_found" });
-    return;
-  }
-
-  const mcpCorsHeaders = buildMcpCorsHeaders(deps.config);
-
-  if (method === "OPTIONS") {
-    res.writeHead(204, {
-      ...HTTP_SECURITY_HEADERS,
-      ...mcpCorsHeaders,
-      "Access-Control-Allow-Methods": CORS_ALLOW_METHODS,
-      "Access-Control-Allow-Headers": CORS_ALLOW_HEADERS,
-      "Access-Control-Max-Age": "600",
-    });
-    res.end();
-    return;
-  }
-
-  const ipDecision = deps.ipLimiter.consume(clientIp);
-  if (!ipDecision.allowed) {
-    writeJson(
-      res,
-      429,
-      { ok: false, error: "rate_limit_exceeded", retry_after: ipDecision.retryAfterSec },
-      { ...mcpCorsHeaders, "Retry-After": String(ipDecision.retryAfterSec) },
-    );
-    return;
-  }
-
-  if (hasOversizedContentLength(req, MCP_BODY_MAX_BYTES)) {
-    writeJson(
-      res,
-      413,
-      { ok: false, error: "payload_too_large" },
-      { ...mcpCorsHeaders, Connection: "close" },
-    );
-    return;
-  }
-
-  const authResult = await deps.authenticator(buildAuthProbeRequest(req, deps.config));
-  if (!authResult.ok) {
-    const extra: Record<string, string> = { ...mcpCorsHeaders };
-    if (authResult.wwwAuthenticate !== undefined) {
-      extra["WWW-Authenticate"] = authResult.wwwAuthenticate;
+    const ipDecision = deps.ipLimiter.consume(clientIp);
+    if (!ipDecision.allowed) {
+      directErrorCode = "rate_limit_exceeded";
+      writeJson(
+        res,
+        429,
+        { ok: false, error: "rate_limit_exceeded", retry_after: ipDecision.retryAfterSec },
+        { ...mcpCorsHeaders, "Retry-After": String(ipDecision.retryAfterSec) },
+      );
+      return;
     }
-    writeJson(
-      res,
-      authResult.status,
-      {
-        ok: false,
-        error: authResult.error,
-        error_description: authResult.errorDescription,
-      },
-      extra,
-    );
-    return;
-  }
 
-  const userDecision = deps.userLimiter.consume(authResult.auth.userId);
-  if (!userDecision.allowed) {
-    writeJson(
-      res,
-      429,
-      { ok: false, error: "user_rate_limit_exceeded", retry_after: userDecision.retryAfterSec },
-      { ...mcpCorsHeaders, "Retry-After": String(userDecision.retryAfterSec) },
-    );
-    return;
-  }
+    if (hasOversizedContentLength(req, MCP_BODY_MAX_BYTES)) {
+      directErrorCode = "payload_too_large";
+      writeJson(
+        res,
+        413,
+        { ok: false, error: "payload_too_large" },
+        { ...mcpCorsHeaders, Connection: "close" },
+      );
+      return;
+    }
 
-  for (const [key, val] of Object.entries(mcpCorsHeaders)) {
-    res.setHeader(key, val);
-  }
-
-  const wrappedReq: NodeIncomingMessageLike = {
-    ...(req.method !== undefined ? { method: req.method } : {}),
-    ...(req.url !== undefined ? { url: req.url } : {}),
-    headers: req.headers,
-    auth: authContextToSdkAuthInfo(authResult.auth),
-    [Symbol.asyncIterator]: () => iterateRequestBodyGracefully(req),
-  };
-  await deps.nodeMcpHandler(wrappedReq, res);
-  if (res.statusCode === 413 && !req.destroyed) {
-    // Drain in-flight kernel recv buffer while flushing 413 so peers see 413 instead of TCP RST,
-    // then hard-destroy if the peer does not close promptly.
-    req.resume();
-    const killTimer = setTimeout(() => {
-      if (!req.destroyed) {
-        req.destroy();
+    const authResult = await deps.authenticator(buildAuthProbeRequest(req, deps.config));
+    if (!authResult.ok) {
+      directErrorCode = sanitizeLogToken(authResult.error);
+      const extra: Record<string, string> = { ...mcpCorsHeaders };
+      if (authResult.wwwAuthenticate !== undefined) {
+        extra["WWW-Authenticate"] = authResult.wwwAuthenticate;
       }
-    }, 200);
-    killTimer.unref();
+      writeJson(
+        res,
+        authResult.status,
+        {
+          ok: false,
+          error: authResult.error,
+          error_description: authResult.errorDescription,
+        },
+        extra,
+      );
+      return;
+    }
+
+    const userDecision = deps.userLimiter.consume(authResult.auth.userId);
+    if (!userDecision.allowed) {
+      directErrorCode = "user_rate_limit_exceeded";
+      writeJson(
+        res,
+        429,
+        { ok: false, error: "user_rate_limit_exceeded", retry_after: userDecision.retryAfterSec },
+        { ...mcpCorsHeaders, "Retry-After": String(userDecision.retryAfterSec) },
+      );
+      return;
+    }
+
+    for (const [key, val] of Object.entries(mcpCorsHeaders)) {
+      res.setHeader(key, val);
+    }
+
+    const wrappedReq: NodeIncomingMessageLike = {
+      ...(req.method !== undefined ? { method: req.method } : {}),
+      ...(req.url !== undefined ? { url: req.url } : {}),
+      headers: req.headers,
+      auth: authContextToSdkAuthInfo(authResult.auth),
+      [Symbol.asyncIterator]: () => iterateRequestBodyGracefully(req),
+    };
+    await runWithMcpExchangeLogRecorder(
+      (meta) => {
+        mcpLogSlot.meta = meta;
+      },
+      () => deps.nodeMcpHandler(wrappedReq, res),
+    );
+    if (res.statusCode === 413 && !req.destroyed) {
+      // Drain in-flight kernel recv buffer while flushing 413 so peers see 413 instead of TCP RST,
+      // then hard-destroy if the peer does not close promptly.
+      req.resume();
+      const killTimer = setTimeout(() => {
+        if (!req.destroyed) {
+          req.destroy();
+        }
+      }, 200);
+      killTimer.unref();
+    }
+  } catch (err) {
+    deps.onError?.(err instanceof Error ? err : new Error(String(err)));
+    directErrorCode = "http:500";
+    if (!res.headersSent) {
+      const extra = pathname === "/mcp" ? buildMcpCorsHeaders(deps.config) : {};
+      writeJson(res, 500, { ok: false, error: "internal_error" }, extra);
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  } finally {
+    emitHttpAccessLog({
+      sink: deps.onAccessLog,
+      res,
+      startedMs,
+      method,
+      pathname,
+      clientIp,
+      accept: acceptHeader,
+      protoHeader,
+      directErrorCode,
+      mcpMeta: mcpLogSlot.meta,
+      writtenBytes: getWrittenBytes(),
+    });
   }
 }
 
@@ -418,18 +554,12 @@ export async function startMcpHttpServer(
       windowMs: ONE_MINUTE_MS,
     }),
     nodeMcpHandler,
+    onError: options.onError,
+    onAccessLog: options.onAccessLog,
   };
 
   const httpServer = http.createServer((req, res) => {
-    void dispatchHttpRequest(req, res, deps).catch((err) => {
-      options.onError?.(err instanceof Error ? err : new Error(String(err)));
-      if (!res.headersSent) {
-        const extra = parsePathname(req.url) === "/mcp" ? buildMcpCorsHeaders(config) : {};
-        writeJson(res, 500, { ok: false, error: "internal_error" }, extra);
-      } else if (!res.writableEnded) {
-        res.end();
-      }
-    });
+    void dispatchHttpRequest(req, res, deps);
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -444,6 +574,15 @@ export async function startMcpHttpServer(
   const boundPort = typeof addr === "object" && addr !== null ? addr.port : config.port;
   const host = config.host;
   const url = `http://${host}:${boundPort}`;
+
+  let warmupPromise: Promise<void> | null = null;
+  if (options.prewarmEngine === true) {
+    warmupPromise = enginePool
+      .warmup((err) => {
+        options.onError?.(new Error(`engine prewarm warning: ${sanitizeErrorMessage(err)}`));
+      })
+      .catch(() => {});
+  }
 
   let closed = false;
   return {
@@ -464,6 +603,9 @@ export async function startMcpHttpServer(
       });
       if (ownsPool) {
         await enginePool.close().catch(() => {});
+      }
+      if (warmupPromise !== null) {
+        await warmupPromise.catch(() => {});
       }
     },
   };

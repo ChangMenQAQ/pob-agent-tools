@@ -29,15 +29,17 @@ export function writeOAuthJson(
   body: Record<string, unknown>,
   extraHeaders: Readonly<Record<string, string>> = {},
 ): void {
+  const serialized = JSON.stringify(body);
   res.writeHead(status, {
     ...HTTP_SECURITY_HEADERS,
     ...OAUTH_CORS_HEADERS,
     "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": String(Buffer.byteLength(serialized, "utf8")),
     "Cache-Control": "no-store",
     Pragma: "no-cache",
     ...extraHeaders,
   });
-  res.end(JSON.stringify(body));
+  res.end(serialized);
 }
 
 export function writeOAuthRedirect(
@@ -67,6 +69,7 @@ export function writeOAuthHtml(
   res.writeHead(status, {
     ...HTTP_SECURITY_HEADERS,
     "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": String(Buffer.byteLength(html, "utf8")),
     "Cache-Control": "no-store",
     Pragma: "no-cache",
     "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; form-action ${formActionValue}`,

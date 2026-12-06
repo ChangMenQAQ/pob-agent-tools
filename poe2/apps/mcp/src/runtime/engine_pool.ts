@@ -516,6 +516,42 @@ export class McpEnginePool {
     }
   }
 
+  /**
+   * Asynchronously pre-warm one idle LuaJIT engine worker using a read-only diagnostics probe
+   * (`get_engine_diagnostics`) so the first build import avoids cold-start latency without marking
+   * the worker dirty. Failures are reported via `onWarn` and never crash server startup.
+   */
+  async warmup(onWarn?: (err: Error) => void): Promise<void> {
+    if (this.closed || this.slots.length > 0 || this.activeCount > 0) {
+      return;
+    }
+    let slot: WorkerSlot;
+    try {
+      slot = await this.acquireSlot();
+    } catch (err) {
+      if (!this.closed) {
+        onWarn?.(err instanceof Error ? err : new Error(String(err)));
+      }
+      return;
+    }
+    try {
+      await this.runLeaseWithTimeout(slot, async ({ analyzerWorker }) => {
+        if (typeof analyzerWorker.getEngineDiagnostics === "function") {
+          await analyzerWorker.getEngineDiagnostics();
+        } else {
+          await analyzerWorker.call("get_engine_diagnostics", {});
+        }
+      });
+    } catch (err) {
+      this.retireSlot(slot);
+      if (!this.closed) {
+        onWarn?.(err instanceof Error ? err : new Error(String(err)));
+      }
+    } finally {
+      this.releaseSlot(slot);
+    }
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     while (this.waiters.length > 0) {

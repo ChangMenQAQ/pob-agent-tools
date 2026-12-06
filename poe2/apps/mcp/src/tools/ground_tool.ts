@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { groundQuery, verifyGroundFactCards } from "@pob4agents/importers";
 import { z } from "zod";
 import { assertNoCookiesOrSecrets, formatToolError, formatToolSuccess } from "../security.js";
+import { wrapGeminiCompatibleInputSchema } from "./schema_compat.js";
 import type { McpToolContext } from "./types.js";
 
 const GROUND_SCHEMA = z
@@ -30,7 +31,7 @@ export function registerGroundTool(server: McpServer, ctx: McpToolContext): void
       title: "Query PoE2 Grounding Facts",
       description:
         "Query verified PoE2 0.5.5+ mechanics fact cards from SSOT assets/data (with optional engine fact verification).",
-      inputSchema: GROUND_SCHEMA,
+      inputSchema: wrapGeminiCompatibleInputSchema(GROUND_SCHEMA),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,

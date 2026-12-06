@@ -12,6 +12,11 @@ import { extractAuthContextFromSdkAuthInfo } from "../auth.js";
 import { McpGuardError } from "../security.js";
 import { createPoe2McpServer } from "../tools/register.js";
 import type { McpRuntimeServices } from "../tools/types.js";
+import {
+  extractRequestMcpHints,
+  inspectMcpResponsePayload,
+  recordMcpExchangeLogMeta,
+} from "./access_log.js";
 
 export interface DualEraMcpHandler {
   readonly fetch: (request: Request, options?: McpHandlerRequestOptions) => Promise<Response>;
@@ -23,21 +28,28 @@ export interface DualEraMcpHandlerOptions {
   readonly onerror?: ((error: Error) => void) | undefined;
 }
 
-function jsonRpcErrorResponse(status: number, code: number, message: string): Response {
+const LEGACY_ALLOW_HEADER = "POST, OPTIONS" as const;
+
+function jsonRpcErrorResponse(
+  status: number,
+  code: number,
+  message: string,
+  extraHeaders: Readonly<Record<string, string>> = {},
+): Response {
   return Response.json(
     {
       jsonrpc: "2.0",
       error: { code, message },
       id: null,
     },
-    { status },
+    { status, headers: extraHeaders },
   );
 }
 
 /**
- * Legacy 2025-era clients that only send `Accept: application/json` (or `* / *` / omitted)
- * still expect JSON responses; normalize the header so `WebStandardStreamableHTTPServerTransport`
- * with `enableJsonResponse: true` answers cleanly instead of returning HTTP 406.
+ * Legacy 2025-era clients that send only `Accept: application/json`, only `Accept: text/event-stream`,
+ * `* / *`, or omit `Accept` should still be served cleanly by the stateless JSON response transport
+ * instead of receiving HTTP 406. Explicit unrelated media types (e.g. `image/png`) stay untouched.
  */
 function normalizeLegacyAcceptRequest(request: Request): Request {
   const accept = request.headers.get("accept");
@@ -45,12 +57,13 @@ function normalizeLegacyAcceptRequest(request: Request): Request {
   if (lower.includes("application/json") && lower.includes("text/event-stream")) {
     return request;
   }
-  const acceptsJson =
+  const acceptsMcpMedia =
     accept === null ||
     accept.trim().length === 0 ||
     lower.includes("application/json") ||
+    lower.includes("text/event-stream") ||
     lower.includes("*/*");
-  if (!acceptsJson) {
+  if (!acceptsMcpMedia) {
     return request;
   }
   const headers = new Headers(request.headers);
@@ -58,12 +71,73 @@ function normalizeLegacyAcceptRequest(request: Request): Request {
   return new Request(request, { headers });
 }
 
+async function peekJsonBodyForLog(request: Request, parsedBody?: unknown): Promise<unknown> {
+  if (parsedBody !== undefined) {
+    return parsedBody;
+  }
+  if (request.method.toUpperCase() !== "POST") {
+    return undefined;
+  }
+  if (!isJsonContentType(request.headers.get("content-type"))) {
+    return undefined;
+  }
+  try {
+    const text = await request.clone().text();
+    if (text.length === 0) {
+      return undefined;
+    }
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+async function finalizeLoggedResponse(
+  request: Request,
+  parsedBody: unknown,
+  response: Response,
+): Promise<Response> {
+  const hints = extractRequestMcpHints(request, parsedBody);
+  const contentType = response.headers.get("content-type");
+  if (response.body === null) {
+    const inspected = inspectMcpResponsePayload(response.status, contentType, null);
+    recordMcpExchangeLogMeta({
+      ...hints,
+      ...inspected,
+      respBytes: 0,
+    });
+    return response;
+  }
+  if (contentType?.toLowerCase().includes("application/json") ?? false) {
+    const buf = await response.arrayBuffer();
+    const text = new TextDecoder().decode(buf);
+    const inspected = inspectMcpResponsePayload(response.status, contentType, text);
+    recordMcpExchangeLogMeta({
+      ...hints,
+      ...inspected,
+      respBytes: buf.byteLength,
+    });
+    return new Response(buf, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  }
+  const inspected = inspectMcpResponsePayload(response.status, contentType, null);
+  recordMcpExchangeLogMeta({
+    ...hints,
+    ...inspected,
+    respBytes: 0,
+  });
+  return response;
+}
+
 /**
  * Dual-Era stateless Streamable HTTP handler:
  * - Modern `2026-07-28` traffic (per-request `_meta` envelope, `server/discover`,
  *   `Mcp-Method` / `Mcp-Name` / `MCP-Protocol-Version`) is served by SDK v2's `createMcpHandler`.
  * - Legacy `2025-11-25` / `2025-03-26` traffic is routed via `isLegacyRequest()` to a stateless
- *   `WebStandardStreamableHTTPServerTransport` with `enableJsonResponse: true` and single-Accept compatibility.
+ *   `WebStandardStreamableHTTPServerTransport` with `enableJsonResponse: true` and Accept compatibility.
  */
 export function createDualEraMcpHandler(
   services: McpRuntimeServices,
@@ -83,13 +157,16 @@ export function createDualEraMcpHandler(
     maxRequestBodySize,
     ...(options.onerror !== undefined ? { onerror: options.onerror } : {}),
   });
+  const inflightLegacy = new Set<() => Promise<void>>();
 
   const handleLegacy = async (
     request: Request,
     reqOptions?: McpHandlerRequestOptions,
   ): Promise<Response> => {
     if (request.method.toUpperCase() !== "POST") {
-      return jsonRpcErrorResponse(405, -32000, "Method not allowed.");
+      return jsonRpcErrorResponse(405, -32000, "Method not allowed.", {
+        Allow: LEGACY_ALLOW_HEADER,
+      });
     }
     if (!isJsonContentType(request.headers.get("content-type"))) {
       return jsonRpcErrorResponse(
@@ -99,6 +176,11 @@ export function createDualEraMcpHandler(
       );
     }
     const normalizedReq = normalizeLegacyAcceptRequest(request);
+    const signal = normalizedReq.signal;
+    if (signal.aborted) {
+      return new Response(null, { status: 499 });
+    }
+
     const server = await factory({
       era: "legacy",
       ...(reqOptions?.authInfo !== undefined ? { authInfo: reqOptions.authInfo } : {}),
@@ -109,28 +191,67 @@ export function createDualEraMcpHandler(
       enableJsonResponse: true,
       maxRequestBodySize,
     });
-    await server.connect(transport);
+    if (options.onerror !== undefined) {
+      transport.onerror = options.onerror;
+    }
+
+    let teardownPromise: Promise<void> | null = null;
+    const teardown = (): Promise<void> => {
+      if (teardownPromise !== null) {
+        return teardownPromise;
+      }
+      inflightLegacy.delete(teardown);
+      teardownPromise = Promise.allSettled([transport.close(), server.close()]).then(() => {});
+      return teardownPromise;
+    };
+    inflightLegacy.add(teardown);
+
+    let onAbort: (() => void) | null = null;
+    const abortPromise = new Promise<Response>((resolve) => {
+      onAbort = () => {
+        void teardown();
+        resolve(new Response(null, { status: 499 }));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+
     try {
-      return await transport.handleRequest(normalizedReq, {
+      if (signal.aborted) {
+        return new Response(null, { status: 499 });
+      }
+      await server.connect(transport);
+      if (signal.aborted) {
+        return new Response(null, { status: 499 });
+      }
+      const handlePromise = transport.handleRequest(normalizedReq, {
         ...(reqOptions?.authInfo !== undefined ? { authInfo: reqOptions.authInfo } : {}),
         ...(reqOptions?.parsedBody !== undefined ? { parsedBody: reqOptions.parsedBody } : {}),
       });
+      handlePromise.catch(() => {});
+      return await Promise.race([handlePromise, abortPromise]);
     } finally {
-      await transport.close().catch(() => {});
-      await server.close().catch(() => {});
+      if (onAbort !== null) {
+        signal.removeEventListener("abort", onAbort);
+      }
+      await teardown();
     }
   };
 
   return {
     async fetch(request: Request, reqOptions?: McpHandlerRequestOptions): Promise<Response> {
+      const parsedForLog = await peekJsonBodyForLog(request, reqOptions?.parsedBody);
       const legacy = await isLegacyRequest(request, reqOptions?.parsedBody, {
         maxRequestBodySize,
       });
-      if (legacy) {
-        return handleLegacy(request, reqOptions);
-      }
-      return modernHandler.fetch(request, reqOptions);
+      const response = legacy
+        ? await handleLegacy(request, reqOptions)
+        : await modernHandler.fetch(request, reqOptions);
+      return finalizeLoggedResponse(request, parsedForLog, response);
     },
-    close: () => modernHandler.close(),
+    close: async () => {
+      const legacyClosers = [...inflightLegacy].map((fn) => fn().catch(() => {}));
+      inflightLegacy.clear();
+      await Promise.all([modernHandler.close(), ...legacyClosers]);
+    },
   };
 }

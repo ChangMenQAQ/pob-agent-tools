@@ -30,6 +30,7 @@ import {
   formatToolSuccess,
   McpGuardError,
 } from "../security.js";
+import { wrapGeminiCompatibleInputSchema } from "./schema_compat.js";
 import type { McpToolContext } from "./types.js";
 
 const CORE_EQUIPMENT_SLOTS = [
@@ -104,7 +105,7 @@ function registerImportBuildTool(server: McpServer, ctx: McpToolContext): void {
       title: "Import PoE2 Build",
       description:
         "Import a PoE2 build from a share code, <PathOfBuilding2> XML, or public URL (pobb.in/poe.ninja/WeGame), run post-load calibration, and return a tenant-isolated build_id.",
-      inputSchema: IMPORT_BUILD_SCHEMA,
+      inputSchema: wrapGeminiCompatibleInputSchema(IMPORT_BUILD_SCHEMA),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -203,7 +204,7 @@ function registerDiagnoseBuildTool(server: McpServer, ctx: McpToolContext): void
       title: "Diagnose PoE2 Build",
       description:
         "Run full PoE2 build diagnostics (summary, resistances, dehydration, red-text gate, findings, optional node_power) for a previously imported build_id.",
-      inputSchema: DIAGNOSE_BUILD_SCHEMA,
+      inputSchema: wrapGeminiCompatibleInputSchema(DIAGNOSE_BUILD_SCHEMA),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -259,7 +260,7 @@ function registerInspectBuildTool(server: McpServer, ctx: McpToolContext): void 
       title: "Inspect PoE2 Build",
       description:
         "Inspect a specific view of a cached PoE2 build: summary, items, skills, tree, config, notes, uniques (requires slot), or item_ablate (requires slot).",
-      inputSchema: INSPECT_BUILD_SCHEMA,
+      inputSchema: wrapGeminiCompatibleInputSchema(INSPECT_BUILD_SCHEMA),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
