@@ -28,7 +28,8 @@ import {
   type RefreshRotationResult,
   sha256Hex,
   timingSafeUtf8Equal,
-  type UpstreamSessionRecord,
+  type UpstreamSessionConsumeResult,
+  type UpstreamSessionUpdateResult,
   type VerifiedAccessToken,
 } from "./store_types.js";
 
@@ -40,7 +41,9 @@ export type {
   OAuthClientRecord,
   OAuthStoreOptions,
   RefreshRotationResult,
+  UpstreamSessionConsumeResult,
   UpstreamSessionRecord,
+  UpstreamSessionUpdateResult,
   VerifiedAccessToken,
 } from "./store_types.js";
 export { generateOpaqueSecret, MAX_OAUTH_STATE_LENGTH, sha256Hex } from "./store_types.js";
@@ -341,7 +344,7 @@ export class OAuthStore {
     provider: string,
     pkceVerifier: string | null,
     nowMs: number = Date.now(),
-  ): UpstreamSessionRecord | null {
+  ): UpstreamSessionUpdateResult {
     const nonceHash = sha256Hex(nonce);
     const cookieHash = sha256Hex(cookieToken);
     this.db.exec("BEGIN IMMEDIATE");
@@ -349,13 +352,17 @@ export class OAuthStore {
       const row = this.db
         .prepare("SELECT * FROM upstream_sessions WHERE nonce_hash = ?")
         .get(nonceHash);
-      if (
-        row === undefined ||
-        colNumber(row, "expires_at") <= nowMs ||
-        !timingSafeUtf8Equal(colString(row, "cookie_hash"), cookieHash)
-      ) {
+      if (row === undefined) {
         this.db.exec("ROLLBACK");
-        return null;
+        return { ok: false, reason: "session_not_found" };
+      }
+      if (colNumber(row, "expires_at") <= nowMs) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, reason: "session_expired" };
+      }
+      if (!timingSafeUtf8Equal(colString(row, "cookie_hash"), cookieHash)) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, reason: "binding_cookie_mismatch" };
       }
       this.db
         .prepare(
@@ -364,17 +371,20 @@ export class OAuthStore {
         .run(provider, pkceVerifier, nonceHash);
       this.db.exec("COMMIT");
       return {
-        provider,
-        clientId: colString(row, "client_id"),
-        redirectUri: colString(row, "redirect_uri"),
-        codeChallenge: colString(row, "code_challenge"),
-        codeChallengeMethod: colString(row, "code_challenge_method"),
-        resource: colString(row, "resource"),
-        scope: colString(row, "scope"),
-        state: colString(row, "state"),
-        pkceVerifier,
-        createdAt: colNumber(row, "created_at"),
-        expiresAt: colNumber(row, "expires_at"),
+        ok: true,
+        session: {
+          provider,
+          clientId: colString(row, "client_id"),
+          redirectUri: colString(row, "redirect_uri"),
+          codeChallenge: colString(row, "code_challenge"),
+          codeChallengeMethod: colString(row, "code_challenge_method"),
+          resource: colString(row, "resource"),
+          scope: colString(row, "scope"),
+          state: colString(row, "state"),
+          pkceVerifier,
+          createdAt: colNumber(row, "created_at"),
+          expiresAt: colNumber(row, "expires_at"),
+        },
       };
     } catch (err) {
       this.db.exec("ROLLBACK");
@@ -387,7 +397,7 @@ export class OAuthStore {
     cookieToken: string,
     expectedProvider: string,
     nowMs: number = Date.now(),
-  ): UpstreamSessionRecord | null {
+  ): UpstreamSessionConsumeResult {
     const nonceHash = sha256Hex(nonce);
     const cookieHash = sha256Hex(cookieToken);
     this.db.exec("BEGIN IMMEDIATE");
@@ -395,29 +405,39 @@ export class OAuthStore {
       const row = this.db
         .prepare("SELECT * FROM upstream_sessions WHERE nonce_hash = ?")
         .get(nonceHash);
-      if (
-        row === undefined ||
-        colNumber(row, "expires_at") <= nowMs ||
-        colString(row, "provider") !== expectedProvider ||
-        !timingSafeUtf8Equal(colString(row, "cookie_hash"), cookieHash)
-      ) {
+      if (row === undefined) {
         this.db.exec("ROLLBACK");
-        return null;
+        return { ok: false, reason: "session_not_found" };
+      }
+      if (colNumber(row, "expires_at") <= nowMs) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, reason: "session_expired" };
+      }
+      if (colString(row, "provider") !== expectedProvider) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, reason: "provider_mismatch" };
+      }
+      if (!timingSafeUtf8Equal(colString(row, "cookie_hash"), cookieHash)) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, reason: "binding_cookie_mismatch" };
       }
       this.db.prepare("DELETE FROM upstream_sessions WHERE nonce_hash = ?").run(nonceHash);
       this.db.exec("COMMIT");
       return {
-        provider: expectedProvider,
-        clientId: colString(row, "client_id"),
-        redirectUri: colString(row, "redirect_uri"),
-        codeChallenge: colString(row, "code_challenge"),
-        codeChallengeMethod: colString(row, "code_challenge_method"),
-        resource: colString(row, "resource"),
-        scope: colString(row, "scope"),
-        state: colString(row, "state"),
-        pkceVerifier: colNullableString(row, "pkce_verifier"),
-        createdAt: colNumber(row, "created_at"),
-        expiresAt: colNumber(row, "expires_at"),
+        ok: true,
+        session: {
+          provider: expectedProvider,
+          clientId: colString(row, "client_id"),
+          redirectUri: colString(row, "redirect_uri"),
+          codeChallenge: colString(row, "code_challenge"),
+          codeChallengeMethod: colString(row, "code_challenge_method"),
+          resource: colString(row, "resource"),
+          scope: colString(row, "scope"),
+          state: colString(row, "state"),
+          pkceVerifier: colNullableString(row, "pkce_verifier"),
+          createdAt: colNumber(row, "created_at"),
+          expiresAt: colNumber(row, "expires_at"),
+        },
       };
     } catch (err) {
       this.db.exec("ROLLBACK");

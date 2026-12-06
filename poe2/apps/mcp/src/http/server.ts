@@ -30,6 +30,7 @@ export interface ExtraHttpRouteContext {
   readonly pathname: string;
   readonly method: string;
   readonly clientIp: string;
+  readonly setErrorCode: (errorCode: string) => void;
 }
 
 export type ExtraHttpRouteHandler = (
@@ -310,7 +311,14 @@ async function dispatchHttpRequest(
 
   try {
     if (deps.extraRoutes !== undefined) {
-      const handled = await deps.extraRoutes(req, res, { pathname, method, clientIp });
+      const handled = await deps.extraRoutes(req, res, {
+        pathname,
+        method,
+        clientIp,
+        setErrorCode: (code) => {
+          directErrorCode = sanitizeLogToken(code);
+        },
+      });
       if (handled) {
         return;
       }

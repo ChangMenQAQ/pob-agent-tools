@@ -12,9 +12,9 @@ import type { OAuthServerConfig } from "./config.js";
 import {
   buildBindingSetCookie,
   clearBindingSetCookie,
+  deriveBindingCookieName,
   HttpBodyTooLargeError,
   isValidPkceChallenge,
-  LOGIN_BINDING_COOKIE_NAME,
   normalizeAndValidateResource,
   OAUTH_BODY_MAX_BYTES,
   OAUTH_CORS_HEADERS,
@@ -23,6 +23,7 @@ import {
   renderProviderSelectorPage,
   writeOAuthHtml,
   writeOAuthJson,
+  writeOAuthLoginError,
   writeOAuthRedirect,
 } from "./routes_helpers.js";
 import { handleDcrRegister, handleRevokeEndpoint, handleTokenEndpoint } from "./routes_token.js";
@@ -52,7 +53,12 @@ function writeCorsPreflight(res: ServerResponse): void {
   res.end();
 }
 
-function writeRateLimited(res: ServerResponse, retryAfterSec: number): void {
+function writeRateLimited(
+  res: ServerResponse,
+  retryAfterSec: number,
+  setErrorCode: (code: string) => void,
+): void {
+  setErrorCode("rate_limit_exceeded");
   writeOAuthJson(
     res,
     429,
@@ -103,6 +109,7 @@ async function handleAuthorize(
   res: ServerResponse,
   deps: OAuthRouteDependencies,
   nowMs: number,
+  setErrorCode: (code: string) => void,
 ): Promise<void> {
   const url = new URL(req.url ?? "/oauth/authorize", deps.config.publicUrl);
   const q = url.searchParams;
@@ -120,6 +127,7 @@ async function handleAuthorize(
   );
 
   if (clientId.length === 0 || redirectUri.length === 0) {
+    setErrorCode("oauth_authorize_missing_params");
     writeOAuthJson(res, 400, {
       error: "invalid_request",
       error_description: "client_id and redirect_uri are required.",
@@ -129,6 +137,7 @@ async function handleAuthorize(
 
   const client = await resolveClientRecord(clientId, deps, nowMs);
   if (client === null || !client.redirectUris.includes(redirectUri)) {
+    setErrorCode("oauth_authorize_invalid_client");
     writeOAuthJson(res, 400, {
       error: "invalid_client",
       error_description: "Unknown client_id or unregistered redirect_uri.",
@@ -187,13 +196,14 @@ async function handleAuthorize(
     nonce: session.nonce,
     providers: providerList.map((p) => p.name),
   });
+  const cookieName = deriveBindingCookieName(session.nonce);
   writeOAuthHtml(
     res,
     200,
     html,
     providerList.map((p) => p.authorizeOrigin),
     {
-      "Set-Cookie": buildBindingSetCookie(session.cookieToken, isHttps),
+      "Set-Cookie": buildBindingSetCookie(cookieName, session.cookieToken, isHttps),
     },
   );
 }
@@ -203,6 +213,7 @@ async function handleProviderLogin(
   res: ServerResponse,
   deps: OAuthRouteDependencies,
   nowFn: () => number,
+  setErrorCode: (code: string) => void,
 ): Promise<void> {
   let nonce = "";
   let providerNameRaw = "";
@@ -212,24 +223,36 @@ async function handleProviderLogin(
     providerNameRaw = (form.get("provider") ?? "").trim().toLowerCase();
   } catch (err) {
     if (err instanceof HttpBodyTooLargeError) {
-      writeOAuthJson(res, 413, { error: "invalid_request" });
+      setErrorCode("oauth_login_payload_too_large");
+      writeOAuthJson(res, 413, {
+        error: "invalid_request",
+        error_code: "oauth_login_payload_too_large",
+      });
       return;
     }
-    writeOAuthJson(res, 400, { error: "invalid_request" });
+    writeOAuthLoginError(req, res, "oauth_login_invalid_body", setErrorCode);
     return;
   }
   const nowMs = nowFn();
 
-  const cookieToken = readCookieValue(req, LOGIN_BINDING_COOKIE_NAME);
+  if (nonce.length === 0) {
+    writeOAuthLoginError(req, res, "oauth_login_missing_nonce", setErrorCode);
+    return;
+  }
+
   const provider =
     providerNameRaw === "github" || providerNameRaw === "google"
       ? deps.providers.get(providerNameRaw)
       : undefined;
-  if (provider === undefined || nonce.length === 0 || cookieToken === null) {
-    writeOAuthJson(res, 400, {
-      error: "invalid_request",
-      error_description: "Invalid login selection or missing browser binding cookie.",
-    });
+  if (provider === undefined) {
+    writeOAuthLoginError(req, res, "oauth_login_invalid_provider", setErrorCode);
+    return;
+  }
+
+  const cookieName = deriveBindingCookieName(nonce);
+  const cookieToken = readCookieValue(req, cookieName);
+  if (cookieToken === null || cookieToken.length === 0) {
+    writeOAuthLoginError(req, res, "oauth_login_missing_binding_cookie", setErrorCode);
     return;
   }
 
@@ -241,11 +264,14 @@ async function handleProviderLogin(
     pkce !== null ? pkce.verifier : null,
     nowMs,
   );
-  if (updated === null) {
-    writeOAuthJson(res, 400, {
-      error: "invalid_request",
-      error_description: "Login session expired or binding cookie mismatch.",
-    });
+  if (!updated.ok) {
+    const errorCode =
+      updated.reason === "session_expired"
+        ? "oauth_login_session_expired"
+        : updated.reason === "binding_cookie_mismatch"
+          ? "oauth_login_binding_cookie_mismatch"
+          : "oauth_login_session_not_found";
+    writeOAuthLoginError(req, res, errorCode, setErrorCode);
     return;
   }
 
@@ -263,12 +289,16 @@ async function handleUpstreamCallback(
   deps: OAuthRouteDependencies,
   providerName: UpstreamProviderName,
   nowMs: number,
+  setErrorCode: (code: string) => void,
 ): Promise<void> {
   const provider = deps.providers.get(providerName);
   const isHttps = deps.config.publicUrl.startsWith("https://");
-  const clearCookie = { "Set-Cookie": clearBindingSetCookie(isHttps) };
   if (provider === undefined) {
-    writeOAuthJson(res, 404, { error: "not_found" }, clearCookie);
+    setErrorCode("oauth_callback_provider_not_found");
+    writeOAuthJson(res, 404, {
+      error: "not_found",
+      error_code: "oauth_callback_provider_not_found",
+    });
     return;
   }
 
@@ -276,34 +306,62 @@ async function handleUpstreamCallback(
   const nonce = (url.searchParams.get("state") ?? "").trim();
   const upstreamCode = (url.searchParams.get("code") ?? "").trim();
   const upstreamErr = (url.searchParams.get("error") ?? "").trim();
-  const cookieToken = readCookieValue(req, LOGIN_BINDING_COOKIE_NAME);
 
-  if (nonce.length === 0 || cookieToken === null) {
-    writeOAuthJson(
-      res,
-      400,
-      {
-        error: "invalid_request",
-        error_description: "Missing OAuth callback state or browser binding cookie.",
-      },
-      clearCookie,
-    );
+  if (nonce.length === 0) {
+    setErrorCode("oauth_callback_missing_state");
+    writeOAuthJson(res, 400, {
+      error: "invalid_request",
+      error_code: "oauth_callback_missing_state",
+      error_description: "Missing OAuth callback state parameter.",
+    });
     return;
   }
 
-  const session = deps.store.consumeUpstreamSession(nonce, cookieToken, providerName, nowMs);
-  if (session === null) {
-    writeOAuthJson(
-      res,
-      400,
-      {
-        error: "invalid_request",
-        error_description: "OAuth session expired, already used, or failed CSRF binding check.",
-      },
-      clearCookie,
-    );
+  const cookieName = deriveBindingCookieName(nonce);
+  const cookieToken = readCookieValue(req, cookieName);
+  if (cookieToken === null || cookieToken.length === 0) {
+    setErrorCode("oauth_callback_missing_binding_cookie");
+    writeOAuthJson(res, 400, {
+      error: "invalid_request",
+      error_code: "oauth_callback_missing_binding_cookie",
+      error_description: "Missing browser binding cookie for this OAuth callback.",
+    });
     return;
   }
+
+  const consumed = deps.store.consumeUpstreamSession(nonce, cookieToken, providerName, nowMs);
+  if (!consumed.ok) {
+    const failure =
+      consumed.reason === "session_expired"
+        ? {
+            code: "oauth_callback_session_expired",
+            description: "OAuth session has expired.",
+          }
+        : consumed.reason === "provider_mismatch"
+          ? {
+              code: "oauth_callback_provider_mismatch",
+              description: "OAuth callback provider did not match login session.",
+            }
+          : consumed.reason === "binding_cookie_mismatch"
+            ? {
+                code: "oauth_callback_binding_cookie_mismatch",
+                description: "Browser binding cookie failed CSRF check.",
+              }
+            : {
+                code: "oauth_callback_session_not_found",
+                description: "OAuth session was not found or has already been used.",
+              };
+    setErrorCode(failure.code);
+    writeOAuthJson(res, 400, {
+      error: "invalid_request",
+      error_code: failure.code,
+      error_description: failure.description,
+    });
+    return;
+  }
+
+  const session = consumed.session;
+  const clearCookie = { "Set-Cookie": clearBindingSetCookie(cookieName, isHttps) };
 
   const redirectErr = (error: string, desc: string): void => {
     const params: Record<string, string> = {
@@ -335,11 +393,13 @@ async function handleUpstreamCallback(
   }
 
   if (!isAllowedUpstreamUser(identity, deps.config.allowedUsers)) {
+    setErrorCode("oauth_callback_user_not_allowed");
     writeOAuthJson(
       res,
       403,
       {
         error: "access_denied",
+        error_code: "oauth_callback_user_not_allowed",
         error_description: "User account is not permitted on this MCP server.",
       },
       clearCookie,
@@ -384,7 +444,7 @@ export function createOAuthRouteHandler(deps: OAuthRouteDependencies): ExtraHttp
   });
   const nowFn = deps.nowProvider ?? (() => Date.now());
 
-  return async (req, res, { pathname, method, clientIp }): Promise<boolean> => {
+  return async (req, res, { pathname, method, clientIp, setErrorCode }): Promise<boolean> => {
     const nowMs = nowFn();
 
     if (
@@ -396,6 +456,7 @@ export function createOAuthRouteHandler(deps: OAuthRouteDependencies): ExtraHttp
         return true;
       }
       if (method !== "GET") {
+        setErrorCode("method_not_allowed");
         writeOAuthJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, OPTIONS" });
         return true;
       }
@@ -415,6 +476,7 @@ export function createOAuthRouteHandler(deps: OAuthRouteDependencies): ExtraHttp
         return true;
       }
       if (method !== "GET") {
+        setErrorCode("method_not_allowed");
         writeOAuthJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET, OPTIONS" });
         return true;
       }
@@ -441,12 +503,13 @@ export function createOAuthRouteHandler(deps: OAuthRouteDependencies): ExtraHttp
         return true;
       }
       if (method !== "POST") {
+        setErrorCode("method_not_allowed");
         writeOAuthJson(res, 405, { error: "method_not_allowed" }, { Allow: "POST, OPTIONS" });
         return true;
       }
       const dcrLimit = dcrLimiter.consume(clientIp, nowMs);
       if (!dcrLimit.allowed) {
-        writeRateLimited(res, dcrLimit.retryAfterSec);
+        writeRateLimited(res, dcrLimit.retryAfterSec, setErrorCode);
         return true;
       }
       await handleDcrRegister(req, res, deps, nowFn);
@@ -455,45 +518,48 @@ export function createOAuthRouteHandler(deps: OAuthRouteDependencies): ExtraHttp
 
     if (pathname === "/oauth/authorize") {
       if (method !== "GET") {
+        setErrorCode("method_not_allowed");
         writeOAuthJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET" });
         return true;
       }
       const limit = oauthLimiter.consume(clientIp, nowMs);
       if (!limit.allowed) {
-        writeRateLimited(res, limit.retryAfterSec);
+        writeRateLimited(res, limit.retryAfterSec, setErrorCode);
         return true;
       }
-      await handleAuthorize(req, res, deps, nowMs);
+      await handleAuthorize(req, res, deps, nowMs, setErrorCode);
       return true;
     }
 
     if (pathname === "/oauth/login") {
       if (method !== "POST") {
+        setErrorCode("method_not_allowed");
         writeOAuthJson(res, 405, { error: "method_not_allowed" }, { Allow: "POST" });
         return true;
       }
       const limit = oauthLimiter.consume(clientIp, nowMs);
       if (!limit.allowed) {
-        writeRateLimited(res, limit.retryAfterSec);
+        writeRateLimited(res, limit.retryAfterSec, setErrorCode);
         return true;
       }
-      await handleProviderLogin(req, res, deps, nowFn);
+      await handleProviderLogin(req, res, deps, nowFn, setErrorCode);
       return true;
     }
 
     if (pathname === "/oauth/callback/github" || pathname === "/oauth/callback/google") {
       if (method !== "GET") {
+        setErrorCode("method_not_allowed");
         writeOAuthJson(res, 405, { error: "method_not_allowed" }, { Allow: "GET" });
         return true;
       }
       const limit = oauthLimiter.consume(clientIp, nowMs);
       if (!limit.allowed) {
-        writeRateLimited(res, limit.retryAfterSec);
+        writeRateLimited(res, limit.retryAfterSec, setErrorCode);
         return true;
       }
       const providerName: UpstreamProviderName =
         pathname === "/oauth/callback/github" ? "github" : "google";
-      await handleUpstreamCallback(req, res, deps, providerName, nowMs);
+      await handleUpstreamCallback(req, res, deps, providerName, nowMs, setErrorCode);
       return true;
     }
 
@@ -503,12 +569,13 @@ export function createOAuthRouteHandler(deps: OAuthRouteDependencies): ExtraHttp
         return true;
       }
       if (method !== "POST") {
+        setErrorCode("method_not_allowed");
         writeOAuthJson(res, 405, { error: "method_not_allowed" }, { Allow: "POST, OPTIONS" });
         return true;
       }
       const limit = oauthLimiter.consume(clientIp, nowMs);
       if (!limit.allowed) {
-        writeRateLimited(res, limit.retryAfterSec);
+        writeRateLimited(res, limit.retryAfterSec, setErrorCode);
         return true;
       }
       await handleTokenEndpoint(req, res, deps, nowFn);
@@ -521,12 +588,13 @@ export function createOAuthRouteHandler(deps: OAuthRouteDependencies): ExtraHttp
         return true;
       }
       if (method !== "POST") {
+        setErrorCode("method_not_allowed");
         writeOAuthJson(res, 405, { error: "method_not_allowed" }, { Allow: "POST, OPTIONS" });
         return true;
       }
       const limit = oauthLimiter.consume(clientIp, nowMs);
       if (!limit.allowed) {
-        writeRateLimited(res, limit.retryAfterSec);
+        writeRateLimited(res, limit.retryAfterSec, setErrorCode);
         return true;
       }
       await handleRevokeEndpoint(req, res, deps, nowFn);

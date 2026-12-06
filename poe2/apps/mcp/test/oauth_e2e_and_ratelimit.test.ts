@@ -300,7 +300,7 @@ async function runCompleteOAuthLogin(params: {
   assert.ok(csp.includes(`form-action 'self' ${new URL(params.idp.url).origin}`));
   assert.ok(!csp.includes("*"));
   const cookie = extractCookiePair(authRes);
-  assert.ok(cookie.startsWith("pob2_mcp_oauth_bind="));
+  assert.match(cookie, /^pob2_mcp_oauth_bind_[0-9a-f]{16}=/);
 
   const html = await authRes.text();
   // P1-1: Consent page displays escaped clientId and redirectUri origin.

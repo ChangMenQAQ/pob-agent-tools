@@ -29,6 +29,24 @@ export interface UpstreamSessionRecord {
   readonly expiresAt: number;
 }
 
+export type UpstreamSessionUpdateResult =
+  | { readonly ok: true; readonly session: UpstreamSessionRecord }
+  | {
+      readonly ok: false;
+      readonly reason: "session_not_found" | "session_expired" | "binding_cookie_mismatch";
+    };
+
+export type UpstreamSessionConsumeResult =
+  | { readonly ok: true; readonly session: UpstreamSessionRecord }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | "session_not_found"
+        | "session_expired"
+        | "provider_mismatch"
+        | "binding_cookie_mismatch";
+    };
+
 export interface CreateUpstreamSessionInput {
   readonly provider: string;
   readonly clientId: string;
