@@ -40,8 +40,11 @@ function Resolve-ReleaseSource([string]$RawSource) {
     return $cleaned
 }
 
-function Get-ChannelManifestUrl([string]$ResolvedSource) {
-    if ($ResolvedSource -eq "gitcode") { return "https://raw.gitcode.com/$Repo/raw/main/bucket/pob2.json" }
+function Get-ChannelManifestUrl([string]$ResolvedSource, [string]$CacheBust = "") {
+    if ($ResolvedSource -eq "gitcode") {
+        $ts = if ($CacheBust) { $CacheBust } else { [string][int64]([DateTime]::UtcNow - [DateTime]'1970-01-01T00:00:00Z').TotalSeconds }
+        return "https://raw.gitcode.com/$Repo/raw/main/bucket/pob2.json?t=$ts"
+    }
     return "https://raw.githubusercontent.com/$Repo/main/bucket/pob2.json"
 }
 
@@ -53,7 +56,6 @@ function Get-ReleaseBaseUrl([string]$ResolvedSource, [string]$TagName) {
 function Get-WindowsAssetName([string]$Ver) { return "pob4agents2-$Ver-windows-x64.zip" }
 
 $ResolvedSource = Resolve-ReleaseSource $Source
-$ChannelManifestUrl = Get-ChannelManifestUrl $ResolvedSource
 if (-not $InstallDir) {
     $InstallDir = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "pob4agents2\bin" } else { Join-Path (Join-Path $HOME ".pob4agents2") "bin" }
 }
@@ -90,7 +92,7 @@ function Download-File([string]$Url, [string]$OutFile, [string]$ProxyUrl, [int]$
 
 function Resolve-LatestTag([string]$ProxyUrl, [int]$TimeoutSec = $MetadataTimeoutSec) {
     # PoE2 channel discovery reads bucket/pob2.json $.version (never /releases/latest or api.github.com).
-    $manifestUrl = Apply-Mirror $ChannelManifestUrl
+    $manifestUrl = Apply-Mirror (Get-ChannelManifestUrl $ResolvedSource)
     $p = @{ Uri = $manifestUrl; Headers = @{ "User-Agent" = "pob2-installer/2.0" }; TimeoutSec = $TimeoutSec }
     if ($PSVersionTable.PSVersion.Major -lt 6) { $p["UseBasicParsing"] = $true }
     if ($ProxyUrl) { $p["Proxy"] = $ProxyUrl }
@@ -304,8 +306,9 @@ if ($SelfTest) {
     }
     if ((Resolve-ReleaseSource "GitCode") -ne "gitcode") { throw "Source self-test: gitcode normalization failed" }
     $gcManifest = Get-ChannelManifestUrl "gitcode"
-    if ($gcManifest -ne "https://raw.gitcode.com/$Repo/raw/main/bucket/pob2.json") { throw "Source self-test: gitcode manifest URL mismatch" }
+    if ($gcManifest -notmatch "^https://raw\.gitcode\.com/$([regex]::Escape($Repo))/raw/main/bucket/pob2\.json\?t=[0-9]+$") { throw "Source self-test: gitcode manifest URL missing cache-bust query ('$gcManifest')" }
     if ((Apply-Mirror $gcManifest "https://mirror.example") -ne $gcManifest) { throw "Source self-test: gitcode URL rewritten" }
+    if ((Get-ChannelManifestUrl "github") -ne "https://raw.githubusercontent.com/$Repo/main/bucket/pob2.json") { throw "Source self-test: github manifest URL mismatch" }
     if ((Get-ReleaseBaseUrl "gitcode" "poe2-v0.1.0") -ne "https://gitcode.com/$Repo/releases/download/poe2-v0.1.0") { throw "Source self-test: gitcode base mismatch" }
     $badSrc = $false; try { $null = Resolve-ReleaseSource "gitlab" } catch { $badSrc = $true }
     if (-not $badSrc) { throw "Source self-test: invalid POB2_SOURCE accepted" }

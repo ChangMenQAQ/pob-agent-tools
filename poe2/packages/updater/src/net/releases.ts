@@ -138,18 +138,32 @@ export function releasesPageUrl(
     : RELEASES_URL;
 }
 
+function appendCacheBustQuery(rawUrl: string, cacheBust: string): string {
+  const hashIdx = rawUrl.indexOf("#");
+  const base = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
+  const hash = hashIdx >= 0 ? rawUrl.slice(hashIdx) : "";
+  const sep = base.includes("?") ? "&" : "?";
+  return `${base}${sep}t=${encodeURIComponent(cacheBust)}${hash}`;
+}
+
 export function channelJsonUrl(
   options: {
     readonly source?: string | null | undefined;
     readonly mirror?: string | null | undefined;
     readonly env?: Readonly<NodeJS.ProcessEnv> | undefined;
     readonly gitcodeChannelUrl?: string | undefined;
+    readonly cacheBust?: string | number | undefined;
   } = {},
 ): string {
   const effSource = resolveReleaseSource(options.source, options.env);
   if (effSource === "gitcode") {
     const custom = options.gitcodeChannelUrl?.trim();
-    return custom && custom.length > 0 ? custom : POB2_GITCODE_CHANNEL_JSON_URL;
+    const baseUrl = custom && custom.length > 0 ? custom : POB2_GITCODE_CHANNEL_JSON_URL;
+    const stamp =
+      options.cacheBust !== undefined
+        ? String(options.cacheBust)
+        : String(Math.floor(Date.now() / 1000));
+    return appendCacheBustQuery(baseUrl, stamp);
   }
   return rewriteGithubUrl(POB2_CHANNEL_JSON_URL, options.mirror, options.env);
 }

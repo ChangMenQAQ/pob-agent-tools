@@ -28,6 +28,7 @@ export const SLIM_WIN32_RUNTIME_DLLS: ReadonlySet<string> = new Set([
 ]);
 
 const TREE_DATA_LUA_RE = /^treedata\/\d+_\d+(?:_[a-z0-9]+)?\/(?:tree|sprites|assets)\.lua$/i;
+const EMPTY_SHA1 = "da39a3ee5e6b4b0d3255bfef95601890afd80709";
 const TAG_ATTR_RE = /([A-Za-z_][A-Za-z0-9_:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 const VERSION_TAG_RE = /<Version\b([^>]*)\/?>/i;
 const SOURCE_TAG_RE = /<Source\b([^>]*)\/?>/gi;
@@ -474,8 +475,10 @@ function isTreeDataLuaRel(localRel: string): boolean {
 
 /**
  * Returns true when `manifest.xml` is missing/empty/corrupt/truncated, any slim
- * file listed in the local manifest is missing, any `TreeData/` file is empty,
- * or any `TreeData/<ver>/*.lua` file fails its SHA-1 check.
+ * file listed in the local manifest is missing, any non-empty manifest entry is
+ * truncated to 0 bytes on disk (entries whose SHA-1 is the empty-byte digest may
+ * legitimately be 0 bytes), any `TreeData/` file is empty, or any
+ * `TreeData/<ver>/*.lua` file fails its SHA-1 check.
  */
 export function hasIncompleteLocalSlimFiles(
   poe2Dir: string,
@@ -504,8 +507,11 @@ export function hasIncompleteLocalSlimFiles(
         ) {
           return true;
         }
-      } else if (!isRegularFile(localPath)) {
-        return true;
+      } else {
+        const expectEmpty = entry.sha1.trim().toLowerCase() === EMPTY_SHA1;
+        if (expectEmpty ? !isRegularFile(localPath) : !isNonEmptyRegularFile(localPath)) {
+          return true;
+        }
       }
     }
     return false;
