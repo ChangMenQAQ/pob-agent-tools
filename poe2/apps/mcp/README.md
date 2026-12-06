@@ -60,8 +60,8 @@ Stateless, multi-tenant **Model Context Protocol (MCP)** remote server for **Pat
 | `POB2_MCP_GOOGLE_CLIENT_ID` | *(optional)* | Google OAuth 2.0 Web Client ID |
 | `POB2_MCP_GOOGLE_CLIENT_SECRET` | *(optional)* | Google OAuth 2.0 Web Client Secret |
 | `POB2_MCP_ALLOWED_USERS` | *(empty = public)* | Optional comma-separated allowlist (`github:<id>`, `google:<sub>`, login, or email) |
-| `POB2_MCP_RATE_LIMIT_MCP_PER_MIN` | `60` | Per-IP `/mcp` requests per minute |
-| `POB2_MCP_RATE_LIMIT_USER_PER_MIN` | `30` | Per-authenticated-user `/mcp` requests per minute |
+| `POB2_MCP_RATE_LIMIT_MCP_PER_MIN` | `600` | Per-IP `/mcp` requests per minute |
+| `POB2_MCP_RATE_LIMIT_USER_PER_MIN` | `240` | Per-authenticated-user `/mcp` `tools/call` requests per minute (zero-engine protocol handshakes/probes use a separate per-user bucket of `max(limit * 6, 300)`/min) |
 | `POB2_MCP_RATE_LIMIT_DCR_PER_HOUR` | `10` | Per-IP `/oauth/register` registrations per hour |
 | `POB2_MCP_RATE_LIMIT_OAUTH_PER_MIN` | `30` | Per-IP OAuth endpoint requests per minute |
 | `POB2_MCP_MAX_DCR_CLIENTS` | `500` | Max stored DCR client rows (LRU evicted beyond cap) |

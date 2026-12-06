@@ -145,6 +145,35 @@ describe("Access-log sink resilience, legacy shutdown settlement, log allowlists
       assert.ok(log404 !== undefined);
       assert.equal(log404.path, "<unmatched>");
 
+      // Modern 2026-07-28 server/discover logs rpcMethod="server/discover" (never "<unknown>").
+      const discoverRes = await fetch(`${server.url}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+          authorization: "Bearer token-alice",
+          "mcp-protocol-version": "2026-07-28",
+          "mcp-method": "server/discover",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 4,
+          method: "server/discover",
+          params: {
+            _meta: {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {},
+            },
+          },
+        }),
+      });
+      assert.equal(discoverRes.status, 200);
+      const discoverLog = logs.at(-1);
+      assert.ok(discoverLog !== undefined);
+      assert.equal(discoverLog.protocolVersion, "2026-07-28");
+      assert.equal(discoverLog.rpcMethod, "server/discover");
+      assert.equal(discoverLog.isError, false);
+
       // Unknown protocolVersion, rpcMethod, and toolName normalize to "<unknown>".
       const unknownCall = await fetch(`${server.url}/mcp`, {
         method: "POST",
