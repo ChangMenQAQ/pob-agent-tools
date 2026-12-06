@@ -290,6 +290,22 @@ export function parseBasesLua(source: string): Pob2BaseItem[] {
   return out;
 }
 
+const UNIQUE_METADATA_PREFIXES: readonly string[] = [
+  "Selected Variant:",
+  "Selected Alt Variant",
+  "Has Alt Variant",
+  "Limited to:",
+  "Radius:",
+  "Implicits:",
+  "Requires ",
+  "LevelReq:",
+  "Sockets:",
+];
+
+function isUniqueMetadataLine(line: string): boolean {
+  return UNIQUE_METADATA_PREFIXES.some((prefix) => line.startsWith(prefix));
+}
+
 export function parseUniquesLua(source: string, itemClassHint = "Unknown"): Pob2UniqueItem[] {
   const tbl = parseLuaReturnTable(source);
   const out: Pob2UniqueItem[] = [];
@@ -318,13 +334,7 @@ export function parseUniquesLua(source: string, itemClassHint = "Unknown"): Pob2
         sourceStr = line.slice("Source:".length).trim();
       } else if (line.startsWith("Variant:")) {
         variantCount += 1;
-      } else if (
-        !line.startsWith("Selected Variant:") &&
-        !line.startsWith("Implicits:") &&
-        !line.startsWith("Requires ") &&
-        !line.startsWith("LevelReq:") &&
-        !line.startsWith("Sockets:")
-      ) {
+      } else if (!isUniqueMetadataLine(line)) {
         mods.push(line);
       }
     }
