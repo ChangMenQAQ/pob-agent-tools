@@ -275,6 +275,23 @@ export function parseQuestRewardsLuaText(source: string): QuestRewardRecord[] {
   return out;
 }
 
+const UNIQUE_LUA_METADATA_PREFIXES: readonly string[] = [
+  "Variant:",
+  "Has Variants:",
+  "Selected Variant:",
+  "Selected Variants:",
+  "Has Alt Variant",
+  "Selected Alt Variant",
+  "Allow Duplicate Variants:",
+  "Limited to:",
+  "Radius:",
+  "Requires ",
+  "LevelReq:",
+  "Sockets:",
+  "Unreleased:",
+  "Upgrade:",
+];
+
 /**
  * Pure parser for PoB2 `Data/Uniques/*.lua` (`return { [[ ... ]], [[ ... ]] }`).
  */
@@ -313,15 +330,7 @@ export function parseUniquesLuaText(source: string, itemClassHint = "Unknown"): 
           if (Number.isFinite(parsedImp) && parsedImp > 0) {
             expectedImplicits = parsedImp;
           }
-        } else if (
-          !ln.startsWith("Variant:") &&
-          !ln.startsWith("Selected Variant:") &&
-          !ln.startsWith("Has Alt Variant:") &&
-          !ln.startsWith("Selected Alt Variant:") &&
-          !ln.startsWith("Requires ") &&
-          !ln.startsWith("LevelReq:") &&
-          !ln.startsWith("Sockets:")
-        ) {
+        } else if (!UNIQUE_LUA_METADATA_PREFIXES.some((prefix) => ln.startsWith(prefix))) {
           if (implicits.length < expectedImplicits) {
             implicits.push(ln);
           }
