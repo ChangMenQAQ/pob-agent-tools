@@ -202,6 +202,59 @@ describe("@pob4agents/importers game_data, ground (<15ms), #40 data, #20 compani
     assert.equal(uniques[0]?.name, "Ingenuity");
     assert.equal(uniques[0]?.baseType, "Utility Belt");
     assert.ok((uniques[0]?.mods.length ?? 0) >= 1);
+
+    const metadataHeavyUniques = parseUniquesLuaText(
+      `return {
+[[
+Controlled Metamorphosis
+Diamond
+League: Dawn of the Hunt
+Source: Drops from unique{Xesht, We That Are One}
+Limited to: 1
+Radius: Large
+Has Variants: true
+Selected Variant: 1
+Selected Variants: 1
+Has Alt Variant: true
+Has Alt Variant Two: true
+Selected Alt Variant: 2
+Selected Alt Variant Two: 1
+Allow Duplicate Variants: true
+Unreleased: true
+Upgrade: Upgrades to unique{Enhanced Metamorphosis}
+Implicits: 1
+{tags:jewel}Only affects Passives in Large Ring
+Passives in Radius can be Allocated without being connected to your tree
+-(20-5)% to all Elemental Resistances
+]],
+[[
+Mageblood
+Heavy Belt
+Limited to: 1
+Variant: Pre 3.24.0
+Variant: Current
+Has Alt Variant Two: true
+Selected Alt Variant Two: 1
+Implicits: 1
++(25-35) to Strength
+Magic Utility Flasks cannot be Used
+]],
+}`,
+      "Jewel",
+    );
+    assert.equal(metadataHeavyUniques.length, 2);
+    const cm = metadataHeavyUniques[0];
+    assert.equal(cm?.name, "Controlled Metamorphosis");
+    assert.deepEqual(cm?.implicits, ["{tags:jewel}Only affects Passives in Large Ring"]);
+    assert.deepEqual(cm?.mods, [
+      "{tags:jewel}Only affects Passives in Large Ring",
+      "Passives in Radius can be Allocated without being connected to your tree",
+      "-(20-5)% to all Elemental Resistances",
+    ]);
+    const mb = metadataHeavyUniques[1];
+    assert.equal(mb?.name, "Mageblood");
+    assert.deepEqual(mb?.implicits, ["+(25-35) to Strength"]);
+    assert.deepEqual(mb?.mods, ["+(25-35) to Strength", "Magic Utility Flasks cannot be Used"]);
   });
 
   it("answers #40 data queries across gem, unique, mod, base, rune, companion, translate, tree", () => {

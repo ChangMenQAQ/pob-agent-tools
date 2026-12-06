@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { FactCardSchema, type HallucinationWarning } from "@pob4agents/schema";
+import {
+  FACT_CARD_PROVENANCE_RE,
+  FactCardSchema,
+  type HallucinationWarning,
+} from "@pob4agents/schema";
 import { AppError, EXIT_CODES } from "../errors.js";
 import { foldHan } from "../i18n/han_fold.js";
 import { isAscii } from "../text.js";
@@ -18,9 +22,6 @@ export {
   getFactCardProbeAssertions,
   type VerifiedFactCardEntry,
 } from "./fact_card_probes.js";
-
-const PROVENANCE_RE =
-  /(?:\.lua\b|poe2db\.tw|poe2wiki\.net|pathofexile\.com|Patch\s+0\.\d|RePoE\s+[a-z0-9_.[\]]+|EE2\s+[a-z0-9_.]+|PoB2\s+)/i;
 
 const TOKEN_SPLIT_RE = /[^a-z0-9\u3400-\u9fff]+/;
 
@@ -180,7 +181,7 @@ function meaningfulTokens(tokens: readonly string[]): string[] {
 
 export function validateFactProvenance(card: FactCard): void {
   const src = card.sourceRef.trim();
-  if (src.length === 0 || !PROVENANCE_RE.test(src)) {
+  if (src.length === 0 || !FACT_CARD_PROVENANCE_RE.test(src)) {
     throw new AppError(
       "POE2-MISSING-PROVENANCE",
       "SchemaValidationError",

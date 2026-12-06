@@ -2,15 +2,16 @@
 import type { Trade2QueryBody, Trade2StatFilter, Trade2StatGroup } from "@pob4agents/schema";
 import { roundTo } from "../shared/guards.js";
 import {
-  ARMOUR_SLOTS,
   ATTACK_FLAT_SLOTS,
   ATTR_STAT_IDS,
   defaultCategoryForSlot,
   FORBIDDEN_WEIGHTED_STAT_IDS,
   GEM_LEVEL_RULES,
   GEM_LEVEL_SLOTS,
+  isSlotArmourLike,
+  isSlotWeaponLike,
+  OFFHAND_SLOTS,
   RESIST_STAT_IDS,
-  WEAPON_SLOTS,
 } from "./grad_tables.js";
 import { lockSecurableQuery } from "./securable.js";
 
@@ -112,14 +113,16 @@ function emitOffensiveWeights(
   scaled: number,
   ctx: SlotBuildContext,
   slotLow: string,
+  isArmour: boolean,
+  isWeapon: boolean,
   tagSet: ReadonlySet<string>,
   weights: Map<string, number>,
   skipped: string[],
 ): void {
   const isMinion = ctx.isMinion === true;
-  const isWeapon = WEAPON_SLOTS.has(slotLow);
   const shares = ctx.damageShares ?? {};
-  const isAttackFlatSlot = ATTACK_FLAT_SLOTS.has(slotLow);
+  const isAttackFlatSlot =
+    ATTACK_FLAT_SLOTS.has(slotLow) && !(OFFHAND_SLOTS.has(slotLow) && isArmour);
 
   const flatAttackMap: Readonly<Record<string, readonly [string, string]>> = {
     flat_phys: ["explicit.stat_3032590688", "explicit.stat_1574590649"],
@@ -309,6 +312,7 @@ function collectGradientWeights(
   ctx: SlotBuildContext,
   slotLow: string,
   isArmour: boolean,
+  isWeapon: boolean,
   tagSet: ReadonlySet<string>,
   options: GradQueryBuildOptions,
 ): { readonly weights: Map<string, number>; readonly skipped: string[] } {
@@ -382,7 +386,17 @@ function collectGradientWeights(
         addWeight(weights, "pseudo.pseudo_total_chaos_resistance", scaled);
         break;
       default:
-        emitOffensiveWeights(dim, scaled, ctx, slotLow, tagSet, weights, skipped);
+        emitOffensiveWeights(
+          dim,
+          scaled,
+          ctx,
+          slotLow,
+          isArmour,
+          isWeapon,
+          tagSet,
+          weights,
+          skipped,
+        );
         break;
     }
   }
@@ -442,6 +456,7 @@ function buildSlotEquipmentFilters(
   ctx: SlotBuildContext,
   slotLow: string,
   isArmour: boolean,
+  isWeapon: boolean,
 ): Record<string, unknown> {
   const isJewelleryOrBelt =
     slotLow.startsWith("ring") ||
@@ -449,7 +464,9 @@ function buildSlotEquipmentFilters(
     slotLow === "belt" ||
     slotLow.startsWith("jewel");
   const filtersObj: Record<string, unknown> = {};
-  const category = ctx.category ?? defaultCategoryForSlot(slotLow);
+  const explicitCategory =
+    ctx.category !== undefined && ctx.category.trim().length > 0 ? ctx.category.trim() : undefined;
+  const category = explicitCategory ?? defaultCategoryForSlot(slotLow);
   if (category !== undefined) {
     filtersObj.type_filters = { filters: { category: { option: category } } };
   }
@@ -466,7 +483,7 @@ function buildSlotEquipmentFilters(
       eqInner.ev = { min: Math.floor((curDef.ev ?? 0) * 0.85) };
     }
   }
-  if (WEAPON_SLOTS.has(slotLow) && curDef !== undefined) {
+  if (isWeapon && curDef !== undefined) {
     if ((curDef.pdps ?? 0) > 0) {
       eqInner.pdps = { min: Math.floor((curDef.pdps ?? 0) * 0.9) };
     } else if ((curDef.edps ?? 0) > 0) {
@@ -492,7 +509,8 @@ export function buildWeightedQueryFromGradients(
   options: GradQueryBuildOptions = {},
 ): BuiltGradQuery {
   const slotLow = ctx.slot.trim().toLowerCase();
-  const isArmour = ARMOUR_SLOTS.has(slotLow);
+  const isArmour = isSlotArmourLike(slotLow, ctx.category, ctx.currentEquipmentDefences);
+  const isWeapon = isSlotWeaponLike(slotLow, ctx.category, ctx.currentEquipmentDefences);
   const tagSet = new Set((ctx.skillTags ?? []).map((t) => t.trim().toLowerCase()));
   if (ctx.isSpell === true) {
     tagSet.add("spell");
@@ -509,6 +527,7 @@ export function buildWeightedQueryFromGradients(
     ctx,
     slotLow,
     isArmour,
+    isWeapon,
     tagSet,
     options,
   );
@@ -516,7 +535,7 @@ export function buildWeightedQueryFromGradients(
     ctx.loadBearing,
     options.overcapBufferPct ?? 0,
   );
-  const filtersObj = buildSlotEquipmentFilters(gradients, ctx, slotLow, isArmour);
+  const filtersObj = buildSlotEquipmentFilters(gradients, ctx, slotLow, isArmour, isWeapon);
 
   const maxWeighted = Math.max(1, options.maxWeightedFilters ?? 20);
   const sortedWeightEntries = [...weights.entries()]

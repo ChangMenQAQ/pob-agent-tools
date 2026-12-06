@@ -4,10 +4,11 @@ export const ARMOUR_SLOTS: ReadonlySet<string> = new Set([
   "helmet",
   "gloves",
   "boots",
-  "weapon 2",
 ]);
 
 export const WEAPON_SLOTS: ReadonlySet<string> = new Set(["weapon 1", "weapon 1 swap"]);
+
+export const OFFHAND_SLOTS: ReadonlySet<string> = new Set(["weapon 2", "weapon 2 swap"]);
 
 export const ATTACK_FLAT_SLOTS: ReadonlySet<string> = new Set([
   "gloves",
@@ -15,6 +16,7 @@ export const ATTACK_FLAT_SLOTS: ReadonlySet<string> = new Set([
   "ring 2",
   "ring 3",
   "weapon 2",
+  "weapon 2 swap",
 ]);
 
 export const GEM_LEVEL_SLOTS: ReadonlySet<string> = new Set([
@@ -50,103 +52,103 @@ export const GEM_LEVEL_RULES: readonly GemLevelRule[] = [
   {
     id: "explicit.stat_2162097452",
     requiredTags: ["minion"],
-    allowedSlots: ["weapon 1", "helmet", "amulet"],
+    allowedSlots: ["weapon 1", "weapon 1 swap", "helmet", "amulet"],
     priority: 100,
   },
   {
     id: "explicit.stat_591105508",
     requiredTags: ["spell", "fire"],
-    allowedSlots: ["weapon 1", "weapon 2"],
+    allowedSlots: ["weapon 1", "weapon 2", "weapon 1 swap", "weapon 2 swap"],
     priority: 95,
   },
   {
     id: "explicit.stat_2254480358",
     requiredTags: ["spell", "cold"],
-    allowedSlots: ["weapon 1", "weapon 2"],
+    allowedSlots: ["weapon 1", "weapon 2", "weapon 1 swap", "weapon 2 swap"],
     priority: 95,
   },
   {
     id: "explicit.stat_1545858329",
     requiredTags: ["spell", "lightning"],
-    allowedSlots: ["weapon 1", "weapon 2"],
+    allowedSlots: ["weapon 1", "weapon 2", "weapon 1 swap", "weapon 2 swap"],
     priority: 95,
   },
   {
     id: "explicit.stat_4226189338",
     requiredTags: ["spell", "chaos"],
-    allowedSlots: ["weapon 1", "weapon 2"],
+    allowedSlots: ["weapon 1", "weapon 2", "weapon 1 swap", "weapon 2 swap"],
     priority: 95,
   },
   {
     id: "explicit.stat_1600707273",
     requiredTags: ["spell", "physical"],
-    allowedSlots: ["weapon 1", "weapon 2"],
+    allowedSlots: ["weapon 1", "weapon 2", "weapon 1 swap", "weapon 2 swap"],
     priority: 95,
   },
   {
     id: "explicit.stat_124131830",
     requiredTags: ["spell"],
-    allowedSlots: ["weapon 1", "weapon 2", "amulet"],
+    allowedSlots: ["weapon 1", "weapon 2", "weapon 1 swap", "weapon 2 swap", "amulet"],
     priority: 85,
   },
   {
     id: "explicit.stat_9187492",
     requiredTags: ["melee"],
-    allowedSlots: ["weapon 1", "gloves", "amulet"],
+    allowedSlots: ["weapon 1", "weapon 1 swap", "gloves", "amulet"],
     priority: 90,
   },
   {
     id: "explicit.stat_1202301673",
     requiredTags: ["projectile"],
-    allowedSlots: ["weapon 1", "weapon 2", "gloves", "amulet"],
+    allowedSlots: ["weapon 1", "weapon 2", "weapon 1 swap", "weapon 2 swap", "gloves", "amulet"],
     priority: 90,
   },
   {
     id: "explicit.stat_3035140377",
     requiredTags: ["attack"],
-    allowedSlots: ["weapon 1", "weapon 2", "gloves", "amulet"],
+    allowedSlots: ["weapon 1", "weapon 2", "weapon 1 swap", "weapon 2 swap", "gloves", "amulet"],
     priority: 80,
   },
   {
     id: "explicit.stat_599749213",
     requiredTags: ["fire"],
-    allowedSlots: ["weapon 1", "weapon 2", "amulet"],
+    allowedSlots: ["weapon 1", "weapon 2", "weapon 1 swap", "weapon 2 swap", "amulet"],
     priority: 60,
   },
   {
     id: "explicit.stat_1078455967",
     requiredTags: ["cold"],
-    allowedSlots: ["weapon 1", "weapon 2", "amulet"],
+    allowedSlots: ["weapon 1", "weapon 2", "weapon 1 swap", "weapon 2 swap", "amulet"],
     priority: 60,
   },
   {
     id: "explicit.stat_1147690586",
     requiredTags: ["lightning"],
-    allowedSlots: ["weapon 1", "weapon 2", "amulet"],
+    allowedSlots: ["weapon 1", "weapon 2", "weapon 1 swap", "weapon 2 swap", "amulet"],
     priority: 60,
   },
   {
     id: "explicit.stat_67169579",
     requiredTags: ["chaos"],
-    allowedSlots: ["weapon 1", "weapon 2", "amulet"],
+    allowedSlots: ["weapon 1", "weapon 2", "weapon 1 swap", "weapon 2 swap", "amulet"],
     priority: 60,
   },
   {
     id: "explicit.stat_805298720",
     requiredTags: ["curse"],
-    allowedSlots: ["weapon 1", "weapon 2", "amulet"],
+    allowedSlots: ["weapon 1", "weapon 2", "weapon 1 swap", "weapon 2 swap", "amulet"],
     priority: 70,
   },
   {
     id: "explicit.stat_1992191903",
     requiredTags: ["mark"],
-    allowedSlots: ["weapon 1", "weapon 2", "amulet"],
+    allowedSlots: ["weapon 1", "weapon 2", "weapon 1 swap", "weapon 2 swap", "amulet"],
     priority: 70,
   },
   {
     id: "explicit.stat_2901213448",
     requiredTags: ["elemental"],
-    allowedSlots: ["weapon 1", "weapon 2"],
+    allowedSlots: ["weapon 1", "weapon 2", "weapon 1 swap", "weapon 2 swap"],
     priority: 55,
   },
   {
@@ -170,17 +172,88 @@ export const ATTR_STAT_IDS: Readonly<Record<"Str" | "Dex" | "Int", string>> = {
   Int: "pseudo.pseudo_total_intelligence",
 };
 
+export interface SlotEquipmentDefencesHint {
+  readonly ar?: number | undefined;
+  readonly ev?: number | undefined;
+  readonly es?: number | undefined;
+  readonly pdps?: number | undefined;
+  readonly edps?: number | undefined;
+  readonly dps?: number | undefined;
+}
+
+const DEFAULT_SLOT_CATEGORIES: ReadonlyMap<string, string> = new Map([
+  ["body armour", "armour.chest"],
+  ["helmet", "armour.helmet"],
+  ["gloves", "armour.gloves"],
+  ["boots", "armour.boots"],
+  ["amulet", "accessory.amulet"],
+  ["ring 1", "accessory.ring"],
+  ["ring 2", "accessory.ring"],
+  ["ring 3", "accessory.ring"],
+  ["belt", "accessory.belt"],
+  ["weapon 1", "weapon"],
+  ["weapon 1 swap", "weapon"],
+]);
+
+/**
+ * Default Trade2 category for a canonical equipment slot.
+ * `Weapon 2` and `Weapon 2 Swap` are intentionally left unbound (`undefined`) because offhands can
+ * be shields, focuses, quivers, bucklers, or dual-wield weapons; callers narrow with an explicit
+ * `category` or item `type` when known.
+ */
 export function defaultCategoryForSlot(slotLow: string): string | undefined {
-  const map: Readonly<Record<string, string>> = {
-    "body armour": "armour.chest",
-    helmet: "armour.helmet",
-    gloves: "armour.gloves",
-    boots: "armour.boots",
-    amulet: "accessory.amulet",
-    "ring 1": "accessory.ring",
-    "ring 2": "accessory.ring",
-    "ring 3": "accessory.ring",
-    belt: "accessory.belt",
-  };
-  return map[slotLow];
+  return DEFAULT_SLOT_CATEGORIES.get(slotLow.trim().toLowerCase());
+}
+
+export function isArmourCategory(category: string | undefined): boolean {
+  if (category === undefined) {
+    return false;
+  }
+  const norm = category.trim().toLowerCase();
+  return (norm === "armour" || norm.startsWith("armour.")) && norm !== "armour.quiver";
+}
+
+export function isWeaponCategory(category: string | undefined): boolean {
+  if (category === undefined) {
+    return false;
+  }
+  const norm = category.trim().toLowerCase();
+  return norm === "weapon" || norm.startsWith("weapon.");
+}
+
+export function isSlotWeaponLike(
+  slotLow: string,
+  category?: string,
+  defences?: SlotEquipmentDefencesHint,
+): boolean {
+  if (WEAPON_SLOTS.has(slotLow)) {
+    return true;
+  }
+  if (!OFFHAND_SLOTS.has(slotLow)) {
+    return false;
+  }
+  if (category !== undefined && category.trim().length > 0) {
+    return isWeaponCategory(category);
+  }
+  return (defences?.pdps ?? 0) > 0 || (defences?.edps ?? 0) > 0 || (defences?.dps ?? 0) > 0;
+}
+
+export function isSlotArmourLike(
+  slotLow: string,
+  category?: string,
+  defences?: SlotEquipmentDefencesHint,
+): boolean {
+  if (ARMOUR_SLOTS.has(slotLow)) {
+    return true;
+  }
+  if (!OFFHAND_SLOTS.has(slotLow)) {
+    return false;
+  }
+  if (category !== undefined && category.trim().length > 0) {
+    return isArmourCategory(category);
+  }
+  if ((defences?.pdps ?? 0) > 0 || (defences?.edps ?? 0) > 0 || (defences?.dps ?? 0) > 0) {
+    return false;
+  }
+  return (defences?.ar ?? 0) > 0 || (defences?.ev ?? 0) > 0 || (defences?.es ?? 0) > 0;
 }

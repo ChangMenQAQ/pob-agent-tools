@@ -1,34 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { ownValue } from "@pob4agents/core";
 import {
   TRADE2_LOCKED_STATUS,
   type Trade2QueryBody,
   type Trade2StatGroup,
 } from "@pob4agents/schema";
+import { defaultCategoryForSlot } from "./grad_tables.js";
 import { lockSecurableQuery } from "./securable.js";
-
-const SLOT_TO_CATEGORY: Readonly<Record<string, string>> = {
-  helmet: "armour.helmet",
-  "body armour": "armour.chest",
-  gloves: "armour.gloves",
-  boots: "armour.boots",
-  amulet: "accessory.amulet",
-  "ring 1": "accessory.ring",
-  "ring 2": "accessory.ring",
-  belt: "accessory.belt",
-  "weapon 1": "weapon",
-  "weapon 2": "armour.shield",
-};
 
 export interface BasicSecurableQueryOptions {
   readonly slot?: string | undefined;
+  readonly category?: string | undefined;
   readonly type?: string | undefined;
   readonly name?: string | undefined;
 }
 
 export function buildBasicSecurableQuery(options: BasicSecurableQueryOptions): Trade2QueryBody {
+  const explicitCategory =
+    options.category !== undefined && options.category.trim().length > 0
+      ? options.category.trim()
+      : undefined;
   const category =
-    options.slot !== undefined ? ownValue(SLOT_TO_CATEGORY, options.slot.toLowerCase()) : undefined;
+    explicitCategory ??
+    (options.slot !== undefined ? defaultCategoryForSlot(options.slot) : undefined);
   const queryObj: Record<string, unknown> = {
     status: { option: TRADE2_LOCKED_STATUS },
     stats: [],
