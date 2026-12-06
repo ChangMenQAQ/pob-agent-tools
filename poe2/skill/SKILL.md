@@ -1,6 +1,6 @@
 ---
 name: pob-poe2
-description: PoE2 (流放之路2/降临) headless PoB2 (`pob2`): diagnose, what-if, craft, securable trade, tablet/relic, WeGame, Spirit/instill/rune. 精魂 护符 涂灌 符文 PoE2做装 PoE2市集 碑牌 石板 圣物 预兆 Waystone Charm Omen.
+description: PoE2 (流放之路2/降临) headless PoB2 (`pob2`): diagnose, what-if, craft, securable trade, tablet/relic, WeGame, Spirit/instill/rune. 精魂 护符 涂灌 符文 PoE2做装 PoE2市集 碑牌 石板 圣物 预兆 Waystone Charm Omen 开荒 练级.
 ---
 
 # PoE2 Headless PoB2 Skill (`pob4agents2`, `pob2`)
@@ -22,7 +22,7 @@ description: PoE2 (流放之路2/降临) headless PoB2 (`pob2`): diagnose, what-
 5. **红字闸门**：`redTextGate.required=true` 先停问，禁跑 `instill rank`/`rune rank`/`diagnose --node-power`/`fix-gaps`/换装/市集，禁自填 `--red-text-ack`/`--custom-mods`。
 
 ## 2. PoE2 `0.5.5+` / `1.0` 核心铁律
-- **实测唯一真源**：DPS/EHP/抗性/精魂/做装概率必出自 `pob2`，禁估算或套 PoE1。
+- **实测唯一真源**：DPS/EHP/抗性/精魂/做装概率/开荒阶段必出自 `pob2`，禁估算或套 PoE1。
 - **反 PoE1 脑补**：`items` 仅列名；未读 `item inspect`/`ground` 原文的暗金/新基底（`Mageblood`/`Runeforged` 等）只列名，禁按 PoE1 或字面脑补。
 - **防御/辅助**：护甲先于元抗/两步转化等细则见 §4；常规辅助（如 Rapid Attacks II）仅同组同族限 1 可跨组，全构筑限 1 仅血脉辅助（Lineage Support）与全局保留。
 - **抗性/精魂**：满抗+溢抗禁三抗配平；未保留精魂 `<0` 不可进图，先核双武器组与重复组及护符。
@@ -49,3 +49,4 @@ pob2 bootstrap | pob2 status [--no-start] | pob2 update [--check] | pob2 lang | 
 - `item`/`craft`、`0.2.1+` 地板、`0.5.5+` 合法性与 `stale-base`：`references/craft-and-items.md`
 - `trade`（`securable`/`POB2_*`）、`tablet`/圣物与 `regex waystone`：`references/trade-and-tablets.md`
 - 验证/消融/记忆、`craft omens`/`base-price`：`references/knowledge-and-verify.md`
+- 开荒/练级路线、商人正则与 `.build`：`references/campaign-leveling.md`
