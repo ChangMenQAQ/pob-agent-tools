@@ -66,7 +66,7 @@ local function eval_unique(calc_func, item, slot_name, use_full_dps)
 	return out
 end
 
-local function handle_rank_uniques_slot(params)
+local function run_rank_uniques_slot(params)
 	params = type(params) == "table" and params or {}
 	local build, t0 = get_build(), now_ms()
 	local items_tab = build.itemsTab
@@ -184,6 +184,14 @@ local function handle_rank_uniques_slot(params)
 		results = top_list,
 		elapsedMs = now_ms() - t0,
 	}
+end
+
+local function handle_rank_uniques_slot(params)
+	local ok, res = pcall(run_rank_uniques_slot, params)
+	-- Release transient candidate/calculator heap on both success and error paths.
+	collectgarbage("collect")
+	if not ok then error(res, 0) end
+	return res
 end
 
 M.rpc_handlers = {

@@ -116,6 +116,14 @@ export class BridgeClient implements BridgeTransport {
     return this.proc !== null && this.proc.exitCode === null && !this.proc.killed;
   }
 
+  getWorkerPid(): number | null {
+    if (!this.isAlive()) {
+      return null;
+    }
+    const pid = this.proc?.pid;
+    return typeof pid === "number" && Number.isInteger(pid) && pid > 0 ? pid : null;
+  }
+
   getGeneration(): number {
     return this.generation;
   }

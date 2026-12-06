@@ -11,6 +11,7 @@ import {
 } from "../config.js";
 import { BuildCacheStore } from "../runtime/build_cache.js";
 import { McpEnginePool, type McpEngineWorkerFactory } from "../runtime/engine_pool.js";
+import { ReadOnlyResultCache } from "../runtime/result_cache.js";
 import { sanitizeErrorMessage } from "../security.js";
 import type { McpRuntimeServices } from "../tools/types.js";
 import {
@@ -44,6 +45,7 @@ export interface McpHttpServerOptions {
   readonly workerFactory?: McpEngineWorkerFactory | undefined;
   readonly cache?: BuildCacheStore | undefined;
   readonly enginePool?: McpEnginePool | undefined;
+  readonly resultCache?: ReadOnlyResultCache | undefined;
   readonly onError?: ((err: Error) => void) | undefined;
   readonly onAccessLog?: AccessLogSink | undefined;
   readonly prewarmEngine?: boolean | undefined;
@@ -535,7 +537,8 @@ export async function startMcpHttpServer(
       assetsDir: config.assetsDir,
       workerFactory: options.workerFactory,
     });
-  const services: McpRuntimeServices = { config, cache, enginePool };
+  const resultCache = options.resultCache ?? new ReadOnlyResultCache({ ttlMs: config.cacheTtlMs });
+  const services: McpRuntimeServices = { config, cache, enginePool, resultCache };
   const userRateLimiter = new UserMcpRateLimiter({
     toolCallLimit: config.rateLimitUserPerMin,
     windowMs: ONE_MINUTE_MS,
@@ -608,6 +611,7 @@ export async function startMcpHttpServer(
         return;
       }
       closed = true;
+      resultCache.clear();
       await mcpHandler.close().catch(() => {});
       httpServer.closeIdleConnections();
       await new Promise<void>((resolve) => {

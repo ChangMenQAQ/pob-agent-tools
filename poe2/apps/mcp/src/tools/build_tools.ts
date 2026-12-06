@@ -79,6 +79,22 @@ const INSPECT_BUILD_SCHEMA = z
   })
   .strict();
 
+const DEGRADED_WARNING_PREFIXES = [
+  RED_TEXT_PROBE_DEGRADED_PREFIX,
+  "[diagnose-degraded]",
+  "[summary-degraded]",
+] as const;
+
+function hasDegradedWarning(warnings: unknown): boolean {
+  if (!Array.isArray(warnings)) {
+    return false;
+  }
+  return warnings.some(
+    (w) =>
+      typeof w === "string" && DEGRADED_WARNING_PREFIXES.some((prefix) => w.startsWith(prefix)),
+  );
+}
+
 function detectMissingCoreSlots(xml: string): string[] {
   const equipped = extractEquippedItemsFromXml(xml);
   const present = new Set(equipped.map((item) => item.slotName.toLowerCase()));
@@ -196,7 +212,7 @@ function registerImportBuildTool(server: McpServer, ctx: McpToolContext): void {
 }
 
 function registerDiagnoseBuildTool(server: McpServer, ctx: McpToolContext): void {
-  const { config, cache, enginePool } = ctx.services;
+  const { config, cache, enginePool, resultCache } = ctx.services;
 
   server.registerTool(
     "poe2_diagnose_build",
@@ -214,35 +230,67 @@ function registerDiagnoseBuildTool(server: McpServer, ctx: McpToolContext): void
     },
     async ({ build_id, overcap, chaos_floor, node_power }) => {
       try {
-        const result = await cache.withBuildLock(ctx.auth.userId, build_id, async () => {
-          const cached = cache.get(ctx.auth.userId, build_id);
-          return enginePool.withLoadedBuild(cached, async (worker) => {
-            const diag = await diagnoseBuild(worker, {
-              overcapTarget: overcap,
-              chaosFloor: chaos_floor,
-              includeNodePower: node_power,
-              engineDir: config.engineDir,
-            });
-            const probeDegraded = diag.audit.warnings.some((w) =>
-              w.startsWith(RED_TEXT_PROBE_DEGRADED_PREFIX),
-            );
-            if (probeDegraded) {
-              clearSlotRedTextGate(cached.redTextState);
-              markSlotRedTextProbeDegraded(cached.redTextState);
-            } else {
-              updateSlotRedTextGate(cached.redTextState, diag.redTextGate);
-            }
-            return appendRedTextGateWarningIfNeeded(
-              cached.redTextState,
-              diag.redTextGate,
-              undefined,
-              {
-                ...diag,
-                build_id: cached.buildId,
-              },
-            );
-          });
-        });
+        const snapshot = cache.get(ctx.auth.userId, build_id);
+        let cacheable = true;
+        const result = await resultCache.getOrCompute(
+          {
+            userId: snapshot.userId,
+            buildId: snapshot.buildId,
+            revision: snapshot.revision,
+            contentHash: snapshot.contentHash,
+            toolName: "poe2_diagnose_build",
+            params: {
+              ...(overcap !== undefined ? { overcap } : {}),
+              ...(chaos_floor !== undefined ? { chaos_floor } : {}),
+              ...(node_power !== undefined ? { node_power } : {}),
+            },
+          },
+          () =>
+            cache.withBuildLock(ctx.auth.userId, build_id, async () => {
+              const cached = cache.get(ctx.auth.userId, build_id);
+              if (
+                cached.revision !== snapshot.revision ||
+                cached.contentHash !== snapshot.contentHash
+              ) {
+                cacheable = false;
+              }
+              return enginePool.withLoadedBuild(cached, async (worker) => {
+                const diag = await diagnoseBuild(worker, {
+                  overcapTarget: overcap,
+                  chaosFloor: chaos_floor,
+                  includeNodePower: node_power,
+                  engineDir: config.engineDir,
+                });
+                const probeDegraded = diag.audit.warnings.some((w) =>
+                  w.startsWith(RED_TEXT_PROBE_DEGRADED_PREFIX),
+                );
+                if (probeDegraded) {
+                  clearSlotRedTextGate(cached.redTextState);
+                  markSlotRedTextProbeDegraded(cached.redTextState);
+                } else {
+                  updateSlotRedTextGate(cached.redTextState, diag.redTextGate);
+                }
+                if (
+                  probeDegraded ||
+                  hasDegradedWarning(diag.warnings) ||
+                  hasDegradedWarning(diag.audit.warnings) ||
+                  hasDegradedWarning(diag.summary.warnings)
+                ) {
+                  cacheable = false;
+                }
+                return appendRedTextGateWarningIfNeeded(
+                  cached.redTextState,
+                  diag.redTextGate,
+                  undefined,
+                  {
+                    ...diag,
+                    build_id: cached.buildId,
+                  },
+                );
+              });
+            }),
+          { shouldCache: () => cacheable },
+        );
         return formatToolSuccess(result, config.maxResponseBytes);
       } catch (err) {
         return formatToolError(err, config.maxResponseBytes);
@@ -252,7 +300,7 @@ function registerDiagnoseBuildTool(server: McpServer, ctx: McpToolContext): void
 }
 
 function registerInspectBuildTool(server: McpServer, ctx: McpToolContext): void {
-  const { config, cache, enginePool } = ctx.services;
+  const { config, cache, enginePool, resultCache } = ctx.services;
 
   server.registerTool(
     "poe2_inspect_build",
@@ -270,36 +318,68 @@ function registerInspectBuildTool(server: McpServer, ctx: McpToolContext): void 
     },
     async ({ build_id, view, slot }) => {
       try {
-        if ((view === "uniques" || view === "item_ablate") && (!slot || slot.trim().length === 0)) {
+        const normalizedSlot = slot?.trim();
+        if (
+          (view === "uniques" || view === "item_ablate") &&
+          (normalizedSlot === undefined || normalizedSlot.length === 0)
+        ) {
           throw new McpGuardError(
             "POE2-INVALID-ARGS",
             `Parameter 'slot' is required when view='${view}'.`,
           );
         }
-        const payload = await cache.withBuildLock(ctx.auth.userId, build_id, async () => {
-          const cached = cache.get(ctx.auth.userId, build_id);
-          const result = await enginePool.withLoadedBuild(cached, async (worker) => {
-            switch (view) {
-              case "summary":
-                return buildSummary(worker);
-              case "items":
-                return inspectEquippedItems(worker);
-              case "skills":
-                return inspectSkillGroups(worker);
-              case "tree":
-                return inspectAllocatedTree(worker);
-              case "config":
-                return inspectBuildConfig(worker);
-              case "notes":
-                return extractBuildNotes(worker);
-              case "uniques":
-                return rankUniquesForBuild(worker, { slot: slot ?? "" });
-              case "item_ablate":
-                return ablateItemAffixes(worker, { slot: slot ?? "" });
-            }
-          });
-          return { build_id: cached.buildId, view, ...result };
-        });
+        const snapshot = cache.get(ctx.auth.userId, build_id);
+        let cacheable = true;
+        const payload = await resultCache.getOrCompute(
+          {
+            userId: snapshot.userId,
+            buildId: snapshot.buildId,
+            revision: snapshot.revision,
+            contentHash: snapshot.contentHash,
+            toolName: "poe2_inspect_build",
+            params: {
+              view,
+              ...(normalizedSlot !== undefined && normalizedSlot.length > 0
+                ? { slot: normalizedSlot }
+                : {}),
+            },
+          },
+          () =>
+            cache.withBuildLock(ctx.auth.userId, build_id, async () => {
+              const cached = cache.get(ctx.auth.userId, build_id);
+              if (
+                cached.revision !== snapshot.revision ||
+                cached.contentHash !== snapshot.contentHash
+              ) {
+                cacheable = false;
+              }
+              const result = await enginePool.withLoadedBuild(cached, async (worker) => {
+                switch (view) {
+                  case "summary":
+                    return buildSummary(worker);
+                  case "items":
+                    return inspectEquippedItems(worker);
+                  case "skills":
+                    return inspectSkillGroups(worker);
+                  case "tree":
+                    return inspectAllocatedTree(worker);
+                  case "config":
+                    return inspectBuildConfig(worker);
+                  case "notes":
+                    return extractBuildNotes(worker);
+                  case "uniques":
+                    return rankUniquesForBuild(worker, { slot: normalizedSlot ?? "" });
+                  case "item_ablate":
+                    return ablateItemAffixes(worker, { slot: normalizedSlot ?? "" });
+                }
+              });
+              if ("warnings" in result && hasDegradedWarning(result.warnings)) {
+                cacheable = false;
+              }
+              return { build_id: cached.buildId, view, ...result };
+            }),
+          { shouldCache: () => cacheable },
+        );
         return formatToolSuccess(payload, config.maxResponseBytes);
       } catch (err) {
         return formatToolError(err, config.maxResponseBytes);

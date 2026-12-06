@@ -308,12 +308,18 @@ local function handle_trade_eval_items(params)
 		error("trade_eval_items requires slotName", 0)
 	end
 	local auto_groups = (params.stat == nil or params.stat == "") and full_dps_groups(build) or nil
-	if not auto_groups then return eval_items(build, slot_name, params) end
+	if not auto_groups then
+		local ok, res = pcall(eval_items, build, slot_name, params)
+		collectgarbage("collect")
+		if not ok then error(res, 0) end
+		return res
+	end
 	local ok, res = pcall(function()
 		set_full_dps(build, auto_groups, true)
 		return eval_items(build, slot_name, params)
 	end)
 	set_full_dps(build, auto_groups, false)
+	collectgarbage("collect")
 	if not ok then error(res, 0) end
 	res.autoFullDps = true
 	return res

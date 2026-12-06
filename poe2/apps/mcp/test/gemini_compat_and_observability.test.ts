@@ -21,6 +21,7 @@ import {
   type RunningMcpHttpServer,
   startMcpHttpServer,
 } from "../src/index.js";
+import { ReadOnlyResultCache } from "../src/runtime/result_cache.js";
 import { formatToolError } from "../src/security.js";
 import {
   BUILD_A_XML,
@@ -621,7 +622,12 @@ describe("Gemini tool schema compatibility, flat tool validation, transport hard
         maxTotalBytes: 1024 * 1024,
         ttlMs: 60_000,
       });
-      const handler = createDualEraMcpHandler({ config, cache, enginePool: pool });
+      const handler = createDualEraMcpHandler({
+        config,
+        cache,
+        enginePool: pool,
+        resultCache: new ReadOnlyResultCache(),
+      });
       try {
         const ac = new AbortController();
         const legacyReq = new Request("http://127.0.0.1/mcp", {

@@ -86,8 +86,8 @@
     },
     {
       "file": "lua/trade_kernel.lua",
-      "bytes": 12026,
-      "sha256": "5218a043edbdf308bd385ffab9d04c9d8c5add0c78981df44d0d1f4116269b86"
+      "bytes": 12148,
+      "sha256": "6cc36548a65689eaafc084a0221dcfeb6117f8fb66529f27805893eab9a6da0a"
     },
     {
       "file": "lua/tree_topology_kernel.lua",
@@ -96,8 +96,8 @@
     },
     {
       "file": "lua/unique_rank_kernel.lua",
-      "bytes": 7246,
-      "sha256": "55ca14b9cb4044d30b9c0fcc0203faf4e0d1f59c5999966905228a8ccf54322b"
+      "bytes": 7504,
+      "sha256": "8485b30e2ece8b4243497ddd03b9353b828ebdfa55569ba41095a66320f329e2"
     },
     {
       "file": "lua/win32_ffi.lua",
