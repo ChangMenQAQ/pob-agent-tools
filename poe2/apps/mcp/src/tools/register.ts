@@ -25,11 +25,20 @@ export const POE2_MCP_TOOL_NAMES = [
  * and register all 8 strongly-typed `poe2-v0.1.6` tools.
  */
 export function createPoe2McpServer(services: McpRuntimeServices, auth: AuthContext): McpServer {
-  const server = new McpServer({
-    name: services.config.serverName,
-    title: services.config.serverTitle,
-    version: MCP_SERVER_VERSION,
-  });
+  const server = new McpServer(
+    {
+      name: services.config.serverName,
+      title: services.config.serverTitle,
+      version: MCP_SERVER_VERSION,
+    },
+    {
+      capabilities: {
+        tools: {
+          listChanged: false,
+        },
+      },
+    },
+  );
   const ctx: McpToolContext = { services, auth };
   registerBuildTools(server, ctx);
   registerWhatIfAndExportTools(server, ctx);

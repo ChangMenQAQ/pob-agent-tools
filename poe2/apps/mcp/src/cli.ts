@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: GPL-3.0-only
 import { loadMcpServerConfig } from "./config.js";
+import { formatAccessLogLine } from "./http/access_log.js";
 import { type RunningMcpHttpServer, startMcpHttpServer } from "./http/server.js";
 import { loadOAuthServerConfig } from "./oauth/config.js";
 import { createOAuthRuntime, type OAuthRuntime } from "./oauth/runtime.js";
@@ -41,6 +42,10 @@ async function main(): Promise<void> {
       onError: (err) => {
         process.stderr.write(`[pob2-mcp] request error: ${sanitizeErrorMessage(err)}\n`);
       },
+      onAccessLog: (entry) => {
+        process.stderr.write(`${formatAccessLogLine(entry)}\n`);
+      },
+      prewarmEngine: true,
     });
   } catch (err) {
     oauthRuntime?.close();

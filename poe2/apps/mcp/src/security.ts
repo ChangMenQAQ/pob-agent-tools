@@ -204,18 +204,21 @@ export function classifyErrorCode(err: unknown): McpGuardErrorCode {
   return "POE2-INTERNAL-ERROR";
 }
 
-/**
- * Truncate `text` cleanly to at most `maxBytes` UTF-8 bytes without splitting multi-byte
- * Unicode characters, appending a clear truncation marker when shortened.
- */
-export function truncateUtf8Text(text: string, maxBytes: number): string {
-  const limit = Math.max(128, Math.trunc(maxBytes));
-  if (Buffer.byteLength(text, "utf8") <= limit) {
+const DEFAULT_FALLBACK_RESPONSE_BYTES = 24_000 as const;
+const MIN_JSON_RESPONSE_BYTES = 18 as const;
+
+export function normalizeResponseLimit(maxResponseBytes: number): number {
+  if (!Number.isFinite(maxResponseBytes) || maxResponseBytes <= 0) {
+    return DEFAULT_FALLBACK_RESPONSE_BYTES;
+  }
+  return Math.max(MIN_JSON_RESPONSE_BYTES, Math.trunc(maxResponseBytes));
+}
+
+function sliceUtf8ToBytes(text: string, maxBytes: number): string {
+  const budget = Math.max(0, Math.trunc(maxBytes));
+  if (Buffer.byteLength(text, "utf8") <= budget) {
     return text;
   }
-  const suffix = `\n...[truncated to ${limit} bytes]`;
-  const suffixBytes = Buffer.byteLength(suffix, "utf8");
-  const budget = Math.max(0, limit - suffixBytes);
   let bytes = 0;
   let cutIndex = 0;
   for (const ch of text) {
@@ -226,7 +229,128 @@ export function truncateUtf8Text(text: string, maxBytes: number): string {
     bytes += chBytes;
     cutIndex += ch.length;
   }
-  return `${text.slice(0, cutIndex)}${suffix}`;
+  return text.slice(0, cutIndex);
+}
+
+/**
+ * Truncate `text` cleanly to at most `maxBytes` UTF-8 bytes without splitting multi-byte
+ * Unicode characters, appending a clear truncation marker when shortened.
+ */
+export function truncateUtf8Text(text: string, maxBytes: number): string {
+  const limit = Math.max(128, normalizeResponseLimit(maxBytes));
+  if (Buffer.byteLength(text, "utf8") <= limit) {
+    return text;
+  }
+  const suffix = `\n...[truncated to ${limit} bytes]`;
+  const suffixBytes = Buffer.byteLength(suffix, "utf8");
+  const budget = Math.max(0, limit - suffixBytes);
+  return `${sliceUtf8ToBytes(text, budget)}${suffix}`;
+}
+
+const TRUNCATION_HINT =
+  "Response exceeded max_bytes; narrow the request with a specific view, slot, or limit parameter." as const;
+
+const PRESERVED_SCALAR_KEYS = [
+  "ok",
+  "game",
+  "build_id",
+  "view",
+  "action",
+  "mode",
+  "revision",
+  "committed",
+  "applied",
+  "verified",
+  "sourceKind",
+  "sourceLabel",
+  "summary_zh",
+  "count",
+  "regex",
+  "tradeUrl",
+] as const;
+
+function safeJsonStringify(value: unknown): string | null {
+  try {
+    const serialized = JSON.stringify(value);
+    return typeof serialized === "string" ? serialized : null;
+  } catch {
+    return null;
+  }
+}
+
+function tryAttachEnvelopeField(
+  envelope: Record<string, unknown>,
+  key: string,
+  value: unknown,
+  limit: number,
+): boolean {
+  const candidate: Record<string, unknown> = { ...envelope, [key]: value };
+  const serialized = safeJsonStringify(candidate);
+  if (serialized !== null && Buffer.byteLength(serialized, "utf8") <= limit) {
+    envelope[key] = value;
+    return true;
+  }
+  return false;
+}
+
+function buildTruncatedJsonEnvelope(
+  sanitized: unknown,
+  originalBytes: number,
+  limit: number,
+): string {
+  const envelope: Record<string, unknown> = {
+    truncated: true,
+    original_bytes: originalBytes,
+    max_bytes: limit,
+  };
+  const baseSerialized = safeJsonStringify(envelope);
+  if (baseSerialized === null || Buffer.byteLength(baseSerialized, "utf8") > limit) {
+    return '{"truncated":true}';
+  }
+
+  if (isRecord(sanitized)) {
+    for (const key of PRESERVED_SCALAR_KEYS) {
+      if (!Object.hasOwn(sanitized, key)) {
+        continue;
+      }
+      const val = sanitized[key];
+      if (typeof val === "boolean" || typeof val === "number") {
+        tryAttachEnvelopeField(envelope, key, val, limit);
+      } else if (typeof val === "string") {
+        if (key === "tradeUrl") {
+          tryAttachEnvelopeField(envelope, key, val, limit);
+        } else {
+          const capped = sliceUtf8ToBytes(val, Math.min(256, Math.max(32, Math.floor(limit / 4))));
+          tryAttachEnvelopeField(envelope, key, capped, limit);
+        }
+      }
+    }
+  }
+
+  tryAttachEnvelopeField(envelope, "hint", TRUNCATION_HINT, limit);
+
+  if (isRecord(sanitized)) {
+    for (const structuredKey of ["summary", "buildInfo", "redTextGate"] as const) {
+      if (Object.hasOwn(sanitized, structuredKey) && sanitized[structuredKey] !== undefined) {
+        tryAttachEnvelopeField(envelope, structuredKey, sanitized[structuredKey], limit);
+      }
+    }
+    if (Object.hasOwn(sanitized, "warnings") && Array.isArray(sanitized.warnings)) {
+      const fittedWarnings: string[] = [];
+      for (const item of sanitized.warnings) {
+        if (typeof item !== "string") {
+          continue;
+        }
+        if (tryAttachEnvelopeField(envelope, "warnings", [...fittedWarnings, item], limit)) {
+          fittedWarnings.push(item);
+        } else {
+          break;
+        }
+      }
+    }
+  }
+
+  return JSON.stringify(envelope);
 }
 
 /**
@@ -266,41 +390,119 @@ function sanitizeOutputString(raw: string): string {
   return redactSecrets(raw).replace(HOST_PATH_SANITIZE_RE, "<redacted-path>");
 }
 
-export function sanitizeToolPayload(value: unknown, depth = 0): unknown {
-  if (depth > 16 || value === null || value === undefined) {
+export function sanitizeToolPayload(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet(),
+): unknown {
+  if (value === null || value === undefined) {
     return value;
+  }
+  if (typeof value === "bigint") {
+    return value.toString();
   }
   if (typeof value === "string") {
     return sanitizeOutputString(value);
   }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeToolPayload(item, depth + 1));
-  }
-  if (isRecord(value)) {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
-      out[k] = sanitizeToolPayload(v, depth + 1);
+  if (typeof value === "object") {
+    if (depth > 16) {
+      return "[MaxDepth]";
     }
-    return out;
+    if (seen.has(value)) {
+      return "[Circular]";
+    }
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) {
+        return value.map((item) => sanitizeToolPayload(item, depth + 1, seen));
+      }
+      if (isRecord(value)) {
+        const entries: Array<[string, unknown]> = [];
+        for (const [k, v] of Object.entries(value)) {
+          if (k === "__proto__") {
+            continue;
+          }
+          entries.push([k, sanitizeToolPayload(v, depth + 1, seen)]);
+        }
+        return Object.fromEntries(entries);
+      }
+    } finally {
+      seen.delete(value);
+    }
   }
   return value;
 }
 
 export function formatToolSuccess(payload: unknown, maxResponseBytes: number): CallToolResult {
-  const sanitized = sanitizeToolPayload(payload);
-  const raw = typeof sanitized === "string" ? sanitized : JSON.stringify(sanitized);
-  const text = truncateUtf8Text(raw, maxResponseBytes);
+  const limit = normalizeResponseLimit(maxResponseBytes);
+  let sanitized: unknown;
+  try {
+    sanitized = sanitizeToolPayload(payload === undefined ? { ok: true } : payload);
+  } catch {
+    sanitized = {
+      ok: false,
+      error: { code: "POE2-INTERNAL-ERROR", message: "Payload sanitization failed." },
+    };
+  }
+  const normalized =
+    typeof sanitized === "string"
+      ? { ok: true, text: sanitized }
+      : sanitized === undefined
+        ? { ok: true }
+        : sanitized;
+  const raw =
+    safeJsonStringify(normalized) ??
+    JSON.stringify({
+      ok: false,
+      error: { code: "POE2-INTERNAL-ERROR", message: "Payload serialization failed." },
+    });
+  const rawBytes = Buffer.byteLength(raw, "utf8");
+  if (rawBytes <= limit) {
+    return {
+      content: [{ type: "text", text: raw }],
+    };
+  }
+  const text = buildTruncatedJsonEnvelope(normalized, rawBytes, limit);
   return {
     content: [{ type: "text", text }],
   };
 }
 
+function sliceJsonEscapedStringToBytes(text: string, maxJsonInnerBytes: number): string {
+  const budget = Math.max(0, Math.trunc(maxJsonInnerBytes));
+  let bytes = 0;
+  let cutIndex = 0;
+  for (const ch of text) {
+    const encodedBytes = Buffer.byteLength(JSON.stringify(ch), "utf8") - 2;
+    if (bytes + encodedBytes > budget) {
+      break;
+    }
+    bytes += encodedBytes;
+    cutIndex += ch.length;
+  }
+  return text.slice(0, cutIndex);
+}
+
 export function formatToolError(err: unknown, maxResponseBytes: number): CallToolResult {
+  const limit = normalizeResponseLimit(maxResponseBytes);
   const code = classifyErrorCode(err);
   const message = sanitizeErrorMessage(err);
-  const payload = JSON.stringify({ ok: false, error: { code, message } });
+  let payload = JSON.stringify({ ok: false, error: { code, message } });
+  if (Buffer.byteLength(payload, "utf8") > limit) {
+    const emptyPayload = JSON.stringify({ ok: false, error: { code, message: "" } });
+    const emptyBytes = Buffer.byteLength(emptyPayload, "utf8");
+    if (emptyBytes > limit) {
+      return {
+        content: [{ type: "text", text: '{"ok":false}' }],
+        isError: true,
+      };
+    }
+    const msgBudget = Math.max(0, limit - emptyBytes);
+    const trimmedMessage = sliceJsonEscapedStringToBytes(message, msgBudget);
+    payload = JSON.stringify({ ok: false, error: { code, message: trimmedMessage } });
+  }
   return {
-    content: [{ type: "text", text: truncateUtf8Text(payload, maxResponseBytes) }],
+    content: [{ type: "text", text: payload }],
     isError: true,
   };
 }
