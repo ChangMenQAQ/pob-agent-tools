@@ -272,6 +272,15 @@ export async function orchestrateCraftV2(
     buildQuoteTargetInputs(resolvedGoal);
   const baseRarity: CraftBaseQuoteRarity = input.baseRarity ?? "normal";
 
+  if (input.pricer === undefined && baseRarity !== "normal") {
+    const hasStartingState = input.startingState !== undefined && input.startingState !== null;
+    warnings.push(
+      hasStartingState
+        ? `[base-rarity-ignored] --base-rarity ${baseRarity} 仅在配合 --compare-market 查询重开底材参考价时生效；当前未开启 --compare-market，求解仍基于当前物品状态继续。如需查询非白底参考行情请补加 --compare-market，或手动传入 --base-cost <ex>。`
+        : `[base-rarity-ignored] --base-rarity ${baseRarity} 仅在配合 --compare-market 查询市集参考价时生效；当前未开启 --compare-market，已按白底起手求解。如需查询非白底参考行情请补加 --compare-market，或手动传入 --base-cost <ex> / 使用 craft next-v2 从已有蓝底继续做装。`,
+    );
+  }
+
   if (input.pricer !== undefined) {
     const req: SecurableQuoteRequest = {
       baseName: baseEntry.name,

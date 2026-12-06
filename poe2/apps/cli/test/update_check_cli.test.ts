@@ -277,7 +277,14 @@ describe("pob2 update --check --cli", () => {
     assert.equal(cliSection(record(ghExplicit.stdout)).releasesUrl, RELEASES_URL);
 
     assert.equal(
-      seenCalls.filter((c) => c.url === POB2_GITCODE_CHANNEL_JSON_URL && c.method === "GET").length,
+      seenCalls.filter((c) => {
+        const parsed = new URL(c.url);
+        return (
+          `${parsed.origin}${parsed.pathname}` === POB2_GITCODE_CHANNEL_JSON_URL &&
+          /^\d+$/.test(parsed.searchParams.get("t") ?? "") &&
+          c.method === "GET"
+        );
+      }).length,
       2,
     );
     assert.deepEqual(

@@ -28,7 +28,7 @@ pob2 craft next (--text "<txt>" | --file f) --want "<mod>" [--want ...] [--prote
 # Standalone Hypergraph SSP v2 alternative (accepts --want, --flex, or both; --base-rarity magic|any requires --compare-market and is reference-only—pass --base-cost <ex> manually or use craft next-v2 for an existing magic item)
 pob2 craft plan-v2 --base "<Base>" --ilvl 82 [--want "<mod>"]... [--flex "[K:]<a|b>"]... [--base-cost N] [--compare-market [--base-rarity normal|magic|any]] [--buy-price P] [--fractured-buyout P [--fractured-target "<mod>"]] [--jackpot] [--jackpot-resale <id>=<ex>] [--compare-v1]
 pob2 craft plan-v2 --base "<Base>" --ilvl 82 --want "T2 maximum Life" --flex "2:T1 Fire Resistance|T1 Cold Resistance|T1 Lightning Resistance"
-pob2 craft next-v2 (--text "<txt>" | --file f | --clipboard) [--want "<mod>"]... [--flex "[K:]<a|b>"]... [--buy-price P] [--jackpot] [--compare-v1]
+pob2 craft next-v2 (--text "<txt>" | --file f | --clipboard) [--want "<mod>"]... [--flex "[K:]<a|b>"]... [--base-cost N] [--compare-market [--base-rarity normal|magic|any]] [--buy-price P] [--fractured-buyout P [--fractured-target "<mod>"]] [--jackpot] [--compare-v1]
 ```
 
 ## 3. PoE2 `0.5.5+` Crafting Legality & Clipboard Guardrails

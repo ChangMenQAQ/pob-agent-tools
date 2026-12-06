@@ -1,5 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import type { CraftPlan, ItemInspectionReport, SweetspotReport } from "@pob4agents/craft";
+import type {
+  BasePoolInspectionReport,
+  CraftPlan,
+  ItemInspectionReport,
+  SweetspotReport,
+} from "@pob4agents/craft";
+
+export function formatBasePoolMarkdown(baseReport: BasePoolInspectionReport): string {
+  const lines: string[] = [
+    `### PoE2 ${baseReport.patch} Base Pool — ${baseReport.baseType} (\`${baseReport.baseSlug}\`, ilvl ${baseReport.ilvl})`,
+    `- Category: ${baseReport.itemCategory} | Slots: ${baseReport.maxPrefixes}P/${baseReport.maxSuffixes}S | Measured weights: ${baseReport.hasMeasuredWeights}`,
+    `- Families: ${baseReport.outcomesReport.familyCount} | Total weight: ${baseReport.outcomesReport.totalPoolWeight}`,
+  ];
+  for (const w of baseReport.warnings) {
+    lines.push(`- [Warning] ${w}`);
+  }
+  return lines.join("\n");
+}
 
 export function serializeInspectionReport(rep: ItemInspectionReport): Record<string, unknown> {
   return {

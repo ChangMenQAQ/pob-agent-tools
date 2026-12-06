@@ -6,6 +6,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import zlib from "node:zlib";
 import { orchestrateCraftV2 } from "@pob4agents/analyzer";
+import { isRecord } from "@pob4agents/core";
 import { createCraftingState } from "@pob4agents/craft";
 import { buildItemPricerQuery } from "@pob4agents/importers";
 import { loadCraftEngine, loadCraftJackpotWhitelist } from "../src/assets/data_loader.js";
@@ -443,6 +444,209 @@ describe("pob2 craft plan-v2 / next-v2 round-4 CLI & pricer guards", () => {
       assert.equal(jpCompare.plan.jackpotValuationSource, "user_assumption");
       assert.equal(jpCompare.v1Comparison, null);
       assert.ok(jpCompare.warnings.some((w) => w.includes("compare-v1-skipped")));
+    } finally {
+      fs.rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
+
+  it("documents market flags in craft plan-v2 / next-v2 --help", async () => {
+    const expectedFlags = [
+      "--compare-market",
+      "--buy-price",
+      "--base-cost",
+      "--fractured-buyout",
+      "--fractured-target",
+    ] as const;
+    for (const sub of ["plan-v2", "next-v2"] as const) {
+      const res = await captureCli(["craft", sub, "--help"], {
+        env: { POB2_NO_CHANGELOG_NOTICE: "1" },
+      });
+      assert.equal(res.code, 0, res.stderr || res.stdout);
+      for (const flag of expectedFlags) {
+        assert.ok(res.stdout.includes(flag), `craft ${sub} --help missing ${flag}:\n${res.stdout}`);
+      }
+    }
+  });
+
+  it("warns when --base-rarity magic|any is used without --compare-market while staying quiet for normal or with --compare-market", async () => {
+    const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-craft-v2-base-rarity-"));
+    try {
+      const env = {
+        POB2_RUNTIME_DIR: runtimeDir,
+        POB2_OFFLINE: "1",
+        POB2_NO_CHANGELOG_NOTICE: "1",
+      };
+
+      const readWarnings = (rawJson: string): readonly string[] => {
+        const parsed: unknown = JSON.parse(rawJson);
+        assert.ok(isRecord(parsed) && Array.isArray(parsed.warnings));
+        return parsed.warnings.filter((w): w is string => typeof w === "string");
+      };
+
+      for (const rarity of ["magic", "any"] as const) {
+        const jsonRes = await captureCli(
+          [
+            "craft",
+            "plan-v2",
+            "--base",
+            "Attuned Wand",
+            "--want",
+            "T2 Spell Damage",
+            "--base-rarity",
+            rarity,
+            "--sims",
+            "40",
+            "--json",
+          ],
+          { env },
+        );
+        assert.equal(jsonRes.code, 0, jsonRes.stderr || jsonRes.stdout);
+        const warnings = readWarnings(jsonRes.stdout);
+        assert.ok(
+          warnings.some(
+            (w) =>
+              w.includes("[base-rarity-ignored]") &&
+              w.includes(`--base-rarity ${rarity}`) &&
+              w.includes("--compare-market"),
+          ),
+          `Expected [base-rarity-ignored] warning in JSON for --base-rarity ${rarity}: ${JSON.stringify(warnings)}`,
+        );
+
+        const mdRes = await captureCli(
+          [
+            "craft",
+            "plan-v2",
+            "--base",
+            "Attuned Wand",
+            "--want",
+            "T2 Spell Damage",
+            "--base-rarity",
+            rarity,
+            "--sims",
+            "40",
+          ],
+          { env },
+        );
+        assert.equal(mdRes.code, 0, mdRes.stderr || mdRes.stdout);
+        assert.ok(
+          mdRes.stdout.includes("[base-rarity-ignored]") &&
+            mdRes.stdout.includes(`--base-rarity ${rarity}`),
+          `Expected [base-rarity-ignored] warning in Markdown for --base-rarity ${rarity}:\n${mdRes.stdout}`,
+        );
+      }
+
+      // --base-rarity normal without --compare-market must NOT emit [base-rarity-ignored].
+      const normalRes = await captureCli(
+        [
+          "craft",
+          "plan-v2",
+          "--base",
+          "Attuned Wand",
+          "--want",
+          "T2 Spell Damage",
+          "--base-rarity",
+          "normal",
+          "--sims",
+          "40",
+          "--json",
+        ],
+        { env },
+      );
+      assert.equal(normalRes.code, 0, normalRes.stderr || normalRes.stdout);
+      assert.equal(
+        readWarnings(normalRes.stdout).some((w) => w.includes("[base-rarity-ignored]")),
+        false,
+      );
+
+      // With --compare-market active, --base-rarity magic must NOT emit [base-rarity-ignored].
+      const withMarketRes = await captureCli(
+        [
+          "craft",
+          "plan-v2",
+          "--base",
+          "Attuned Wand",
+          "--want",
+          "T2 Spell Damage",
+          "--base-rarity",
+          "magic",
+          "--compare-market",
+          "--sims",
+          "40",
+          "--json",
+        ],
+        { env },
+      );
+      assert.equal(withMarketRes.code, 0, withMarketRes.stderr || withMarketRes.stdout);
+      const marketWarnings = readWarnings(withMarketRes.stdout);
+      assert.equal(
+        marketWarnings.some((w) => w.includes("[base-rarity-ignored]")),
+        false,
+      );
+      assert.ok(
+        marketWarnings.some((w) => w.includes("[base-rarity-reference]")),
+        `Expected [base-rarity-reference] when --compare-market is active: ${JSON.stringify(marketWarnings)}`,
+      );
+
+      // craft next-v2 with --base-rarity magic and without --compare-market must warn without
+      // falsely claiming white-base start or self-referentially suggesting `craft next-v2`.
+      const magicWandFile = path.join(runtimeDir, "magic_wand.txt");
+      fs.writeFileSync(
+        magicWandFile,
+        [
+          "Rarity: Magic",
+          "Attuned Wand",
+          "Item Level: 82",
+          "--------",
+          "18% increased Cast Speed",
+        ].join("\n"),
+        "utf8",
+      );
+      const nextJsonRes = await captureCli(
+        [
+          "craft",
+          "next-v2",
+          "--file",
+          magicWandFile,
+          "--want",
+          "T2 Spell Damage",
+          "--base-rarity",
+          "magic",
+          "--sims",
+          "40",
+          "--json",
+        ],
+        { env },
+      );
+      assert.equal(nextJsonRes.code, 0, nextJsonRes.stderr || nextJsonRes.stdout);
+      const nextWarnings = readWarnings(nextJsonRes.stdout);
+      const nextIgnored = nextWarnings.find((w) => w.includes("[base-rarity-ignored]"));
+      assert.ok(
+        nextIgnored !== undefined,
+        `Expected [base-rarity-ignored] warning in next-v2 JSON: ${JSON.stringify(nextWarnings)}`,
+      );
+      assert.equal(nextIgnored.includes("已按白底起手求解"), false, nextIgnored);
+      assert.equal(nextIgnored.includes("craft next-v2"), false, nextIgnored);
+      assert.ok(nextIgnored.includes("当前物品状态"), nextIgnored);
+
+      const nextMdRes = await captureCli(
+        [
+          "craft",
+          "next-v2",
+          "--file",
+          magicWandFile,
+          "--want",
+          "T2 Spell Damage",
+          "--base-rarity",
+          "magic",
+          "--sims",
+          "40",
+        ],
+        { env },
+      );
+      assert.equal(nextMdRes.code, 0, nextMdRes.stderr || nextMdRes.stdout);
+      assert.ok(nextMdRes.stdout.includes("[base-rarity-ignored]"), nextMdRes.stdout);
+      assert.equal(nextMdRes.stdout.includes("已按白底起手求解"), false, nextMdRes.stdout);
+      assert.equal(nextMdRes.stdout.includes("craft next-v2"), false, nextMdRes.stdout);
     } finally {
       fs.rmSync(runtimeDir, { recursive: true, force: true });
     }

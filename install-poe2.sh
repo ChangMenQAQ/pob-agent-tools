@@ -36,7 +36,8 @@ resolve_release_source() {
 
 channel_manifest_url() {
   if [ "$1" = "gitcode" ]; then
-    printf 'https://raw.gitcode.com/%s/raw/main/bucket/pob2.json' "$REPO"
+    local ts="${2:-$(date +%s)}"
+    printf 'https://raw.gitcode.com/%s/raw/main/bucket/pob2.json?t=%s' "$REPO" "$ts"
   else
     printf 'https://raw.githubusercontent.com/%s/main/bucket/pob2.json' "$REPO"
   fi
@@ -415,8 +416,17 @@ self_test() {
     die "Mirror self-test: invalid non-http(s) prefix was accepted."
   fi
   [ "$(resolve_release_source "GitCode")" = "gitcode" ] || die "Source self-test: gitcode normalization failed."
-  [ "$(github_url "$(channel_manifest_url gitcode)" "https://mirror.example")" = "https://raw.gitcode.com/$REPO/raw/main/bucket/pob2.json" ] ||
-    die "Source self-test: gitcode manifest URL mismatch or unexpectedly rewritten."
+  local gc_manifest gh_manifest
+  gc_manifest="$(channel_manifest_url gitcode)"
+  case "$gc_manifest" in
+    "https://raw.gitcode.com/$REPO/raw/main/bucket/pob2.json?t="[0-9]*) ;;
+    *) die "Source self-test: gitcode manifest URL missing cache-bust query ($gc_manifest)." ;;
+  esac
+  [ "$(github_url "$gc_manifest" "https://mirror.example")" = "$gc_manifest" ] ||
+    die "Source self-test: gitcode manifest URL was unexpectedly rewritten."
+  gh_manifest="$(channel_manifest_url github)"
+  [ "$gh_manifest" = "https://raw.githubusercontent.com/$REPO/main/bucket/pob2.json" ] ||
+    die "Source self-test: github manifest URL mismatch."
   [ "$(release_base_url gitcode poe2-v0.1.0)" = "https://gitcode.com/$REPO/releases/download/poe2-v0.1.0" ] ||
     die "Source self-test: gitcode release base URL mismatch."
   if (resolve_release_source "gitlab" >/dev/null 2>&1); then

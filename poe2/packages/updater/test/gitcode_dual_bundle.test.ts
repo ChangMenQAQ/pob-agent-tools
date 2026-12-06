@@ -223,7 +223,7 @@ describe("@pob4agents/updater GitCode dual-archive bootstrap and update (zero Gi
     const server = await startLocalServer((req, res) => {
       const reqUrl = req.url ?? "/";
       seenPaths.push(`${req.method ?? "GET"} ${reqUrl}`);
-      if (reqUrl === "/raw/main/bucket/pob2.json") {
+      if (/^\/raw\/main\/bucket\/pob2\.json\?t=\d+$/.test(reqUrl)) {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(req.method === "HEAD" ? undefined : JSON.stringify({ version: activeVersion }));
         return;
@@ -407,7 +407,7 @@ describe("@pob4agents/updater GitCode dual-archive bootstrap and update (zero Gi
 
     const server = await startLocalServer((req, res) => {
       const reqUrl = req.url ?? "/";
-      if (reqUrl === "/raw/main/bucket/pob2.json") {
+      if (/^\/raw\/main\/bucket\/pob2\.json\?t=\d+$/.test(reqUrl)) {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(req.method === "HEAD" ? undefined : JSON.stringify({ version: "0.2.0" }));
         return;
@@ -725,7 +725,7 @@ describe("@pob4agents/updater GitCode dual-archive bootstrap and update (zero Gi
 
     const server = await startLocalServer((req, res) => {
       const reqUrl = req.url ?? "/";
-      if (reqUrl === "/raw/main/bucket/pob2.json") {
+      if (/^\/raw\/main\/bucket\/pob2\.json\?t=\d+$/.test(reqUrl)) {
         if (failChannel) {
           res.writeHead(503);
           res.end();

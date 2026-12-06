@@ -71,7 +71,7 @@ describe("@pob4agents/updater Releases, Mirrors, Bootstrap, Incremental SHA-1 & 
     const fetcher: HttpFetcher = async (url) => {
       seen.push(url);
       assert.equal(url.startsWith("https://gh-proxy.example/"), false);
-      if (url === POB2_GITCODE_CHANNEL_JSON_URL) {
+      if (url.startsWith(`${POB2_GITCODE_CHANNEL_JSON_URL}?t=`)) {
         return {
           status: 200,
           url,
@@ -88,7 +88,10 @@ describe("@pob4agents/updater Releases, Mirrors, Bootstrap, Incremental SHA-1 & 
       assetUrl("poe2-v0.3.0", "app.zip", { env }),
       `${POB2_GITCODE_DOWNLOAD_BASE}/poe2-v0.3.0/app.zip`,
     );
-    assert.deepEqual(seen, [POB2_GITCODE_CHANNEL_JSON_URL]);
+    assert.equal(seen.length, 1);
+    const parsedGcUrl = new URL(seen[0] ?? "");
+    assert.equal(`${parsedGcUrl.origin}${parsedGcUrl.pathname}`, POB2_GITCODE_CHANNEL_JSON_URL);
+    assert.match(parsedGcUrl.searchParams.get("t") ?? "", /^\d+$/);
 
     // GitHub URLs are rewritten by POB2_GITHUB_MIRROR
     assert.equal(

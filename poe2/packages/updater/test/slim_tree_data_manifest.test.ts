@@ -671,7 +671,7 @@ process.stdout.write(JSON.stringify(parsed.files.map((f) => f.localRel).sort()))
     }
   });
 
-  it("keeps ETag reuse for modified or 0-byte non-TreeData files, while rejecting missing files and empty/tampered TreeData", async () => {
+  it("keeps ETag reuse for locally modified non-empty or legitimately 0-byte non-TreeData files, while rejecting missing/truncated files and empty/tampered TreeData", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-slim-sha-scope-"));
     try {
       const rtDir = path.join(tmp, "runtime");
@@ -683,6 +683,7 @@ process.stdout.write(JSON.stringify(parsed.files.map((f) => f.localRel).sort()))
       const files = [
         { name: "Launch.lua", part: "program", content: "-- launch 0.23.1\n" },
         { name: "UpdateCheck.lua", part: "program", content: "-- upstream update check\n" },
+        { name: "EmptyStub.lua", part: "program", content: "" },
         { name: "lua51.dll", part: "runtime", content: "MZ-lua51" },
         { name: "zlib1.dll", part: "runtime", content: "MZ-zlib1" },
         { name: "TreeData/0_1/tree.lua", part: "tree", content: "return { v = '0_1' }\n" },
@@ -696,8 +697,8 @@ process.stdout.write(JSON.stringify(parsed.files.map((f) => f.localRel).sort()))
       }
       fs.writeFileSync(path.join(engDir, "Data", "bridge", "bridge.lua"), "-- bridge\n", "utf8");
 
-      // Non-TreeData file modified locally or legitimately 0-byte must NOT force ETag bypass.
-      fs.writeFileSync(path.join(poe2Dir, "UpdateCheck.lua"), "", "utf8");
+      // Non-TreeData file modified locally (non-empty) or legitimately 0-byte in manifest must NOT force ETag bypass.
+      fs.writeFileSync(path.join(poe2Dir, "UpdateCheck.lua"), "-- local edit\n", "utf8");
       assert.equal(hasIncompleteLocalSlimFiles(poe2Dir, { includeWin32Runtime: true }), false);
 
       seedEtagState(rtDir, engDir, '"etag-keep"');
@@ -714,12 +715,16 @@ process.stdout.write(JSON.stringify(parsed.files.map((f) => f.localRel).sort()))
       assert.equal(steady.state, STATE_UP_TO_DATE);
       assert.equal(seenInm[0], '"etag-keep"');
 
+      // Non-TreeData file with non-empty manifest SHA-1 truncated to 0 bytes IS incomplete.
+      fs.writeFileSync(path.join(poe2Dir, "UpdateCheck.lua"), "", "utf8");
+      assert.equal(hasIncompleteLocalSlimFiles(poe2Dir, { includeWin32Runtime: true }), true);
+
       // Missing non-TreeData file IS incomplete.
       fs.rmSync(path.join(poe2Dir, "UpdateCheck.lua"));
       assert.equal(hasIncompleteLocalSlimFiles(poe2Dir, { includeWin32Runtime: true }), true);
 
       // Empty (0-byte) or tampered TreeData/0_1/tree.lua IS incomplete.
-      fs.writeFileSync(path.join(poe2Dir, "UpdateCheck.lua"), "", "utf8");
+      fs.writeFileSync(path.join(poe2Dir, "UpdateCheck.lua"), "-- restored\n", "utf8");
       fs.writeFileSync(path.join(poe2Dir, "TreeData", "0_1", "tree.lua"), "", "utf8");
       assert.equal(hasIncompleteLocalSlimFiles(poe2Dir, { includeWin32Runtime: true }), true);
       fs.writeFileSync(path.join(poe2Dir, "TreeData", "0_1", "tree.lua"), "-- tampered\n", "utf8");

@@ -267,6 +267,7 @@ describe("@pob4agents/pob2-cli craft plan-v2 / next-v2 standalone alternative", 
         { env },
       );
       assert.equal(magicRarityRes.code, 0, magicRarityRes.stderr || magicRarityRes.stdout);
+      assert.ok(magicRarityRes.stdout.includes("[base-rarity-ignored]"));
 
       const badRarityRes = await captureCli(
         [

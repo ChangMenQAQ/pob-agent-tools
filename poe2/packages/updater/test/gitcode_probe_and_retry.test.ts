@@ -65,10 +65,12 @@ describe("@pob4agents/updater GitCode cold-cache HEAD guard, empty-body retry, a
     assert.equal(isHeadForbiddenUrl("https://example.com/raw.gitcode.com/bucket/pob2.json"), false);
     assert.equal(isHeadForbiddenUrl("not-a-valid-url"), false);
 
-    // Real local server: runBootstrapPrecheck(source=gitcode) must send GET only, never HEAD.
+    // Real local server: runBootstrapPrecheck(source=gitcode) must send GET with cache-bust ?t=<ts>, never HEAD.
     const methods: string[] = [];
+    const reqUrls: string[] = [];
     const server = await startLocalServer((req, res) => {
       methods.push(req.method ?? "");
+      reqUrls.push(req.url ?? "");
       if (req.method === "HEAD") {
         res.writeHead(500);
         res.end();
@@ -88,6 +90,7 @@ describe("@pob4agents/updater GitCode cold-cache HEAD guard, empty-body retry, a
       assert.equal(precheck.ok, true);
       assert.equal(precheck.status, 200);
       assert.deepEqual(methods, ["GET"]);
+      assert.match(reqUrls[0] ?? "", /^\/raw\/main\/bucket\/pob2\.json\?t=\d+$/);
 
       // Direct probeHeadOrRangeGet with avoidHead=true sends GET (and Range GET when requested).
       const rangeHeaders: Array<string | undefined> = [];
@@ -184,11 +187,13 @@ describe("@pob4agents/updater GitCode cold-cache HEAD guard, empty-body retry, a
       assert.deepEqual(seenMethods, ["GET", "GET"]);
       assert.equal(sleepCalls.length, 1);
 
-      // 2. latestReleaseTag also recovers from a transient 200 + 0-byte response.
+      // 2. latestReleaseTag also recovers from a transient 200 + 0-byte response and appends ?t=<unix_ts> for GitCode only.
       calls = 0;
       sleepCalls.length = 0;
+      const seenLatestUrls: string[] = [];
       const redirectedFetcher: HttpFetcher = (url, init) => {
-        if (url === POB2_GITCODE_CHANNEL_JSON_URL) {
+        seenLatestUrls.push(url);
+        if (url.startsWith(`${POB2_GITCODE_CHANNEL_JSON_URL}?t=`)) {
           return realFetcher(`${server.url}/raw/main/bucket/pob2.json`, init);
         }
         return realFetcher(url, init);
@@ -204,6 +209,12 @@ describe("@pob4agents/updater GitCode cold-cache HEAD guard, empty-body retry, a
       assert.equal(latest, "poe2-v0.1.3");
       assert.equal(calls, 2);
       assert.equal(sleepCalls.length, 1);
+      assert.match(
+        seenLatestUrls[0] ?? "",
+        new RegExp(
+          `^${POB2_GITCODE_CHANNEL_JSON_URL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\?t=\\d+$`,
+        ),
+      );
 
       // 3. Persistent 200 + 0-byte exhausts bounded attempts and throws a network error, never "not valid JSON".
       scenario = "always_empty";
