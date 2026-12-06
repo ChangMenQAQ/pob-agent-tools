@@ -12,7 +12,6 @@ import {
   checkAndApplyUpdates,
   type HttpFetcher,
   loadUpdateState,
-  POB2_DEFAULT_BRANCH,
   POB2_MANIFEST_URL,
   POBTOOLS_DOWNLOAD_BASE,
   POBTOOLS_LATEST_URL,
@@ -22,6 +21,7 @@ import {
   STATE_UPDATED,
   UpdateAppError,
 } from "@pob4agents/updater";
+import { POB2_DEFAULT_BRANCH } from "../src/constants.js";
 import { makePobToolsTestKeypair } from "./pobtools_test_keys.js";
 
 function sha1(text: string): string {
@@ -224,6 +224,10 @@ describe("@pob4agents/updater --engine-ref override", () => {
       "dev.",
       "a/.b",
       "a./b",
+      "dev.lock",
+      "foo.LOCK",
+      "feature/foo.lock/bar",
+      "feature/sub.Lock",
       "dev?x=1",
       "dev#frag",
       "dev%2f..",

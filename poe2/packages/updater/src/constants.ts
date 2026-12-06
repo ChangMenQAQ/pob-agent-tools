@@ -309,11 +309,12 @@ export function resolveEngineRef(engineRef?: string | null | undefined): string 
     engineRef.startsWith(".") ||
     engineRef.endsWith(".") ||
     engineRef.includes("/.") ||
-    engineRef.includes("./")
+    engineRef.includes("./") ||
+    engineRef.split("/").some((segment) => segment.toLowerCase().endsWith(".lock"))
   ) {
     throw new UpdateAppError(
       "POE2-INVALID-ARGS",
-      `Invalid engine ref '${echoArg(engineRef)}': expected a git branch or ref matching [A-Za-z0-9._/-] without '..', leading '-'/'/', trailing '/', '//', dot segments, or whitespace.`,
+      `Invalid engine ref '${echoArg(engineRef)}': expected a git branch or ref matching [A-Za-z0-9._/-] without '..', leading '-'/'/', trailing '/', '//', dot/'.lock' segments, or whitespace.`,
       { exitCode: EXIT_CODES.INVALID_ARGS },
       "POE2-INVALID-ARGS",
     );
