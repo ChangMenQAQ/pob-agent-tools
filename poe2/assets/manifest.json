@@ -4,9 +4,9 @@
   "license": "GPL-3.0-only",
   "assetRoot": "assets",
   "counts": {
-    "lua": 19,
+    "lua": 20,
     "data": 10,
-    "total": 29
+    "total": 30
   },
   "requiredRuntimeEntries": {
     "lua": [
@@ -66,8 +66,8 @@
     },
     {
       "file": "lua/node_power_kernel.lua",
-      "bytes": 17357,
-      "sha256": "ce3912ff80e867c9dae407d3acf66394db48e1f8895106040670027d17813abb"
+      "bytes": 17505,
+      "sha256": "6c2df9f8bd0ade6c3fd195a33f8c36d5bebe7ce2c78c0e5e1a211bdcfef75ccb"
     },
     {
       "file": "lua/pob_host.lua",
@@ -76,8 +76,13 @@
     },
     {
       "file": "lua/poe2_shields.lua",
-      "bytes": 23274,
-      "sha256": "db27908ac13fb101d63123ac9b883c6b89a9d74067e9614843c224758d4b3f9f"
+      "bytes": 18827,
+      "sha256": "752dd448f05b730889ceadda4553a518fb757bc9a479c09ae34ee9346e6b8713"
+    },
+    {
+      "file": "lua/poe2_tree_fallback_shield.lua",
+      "bytes": 5385,
+      "sha256": "f1160082efbe61053cd16b974f419d3968c70dbc8a51d4cc7f52b1cd9eec0038"
     },
     {
       "file": "lua/red_text_probe.lua",

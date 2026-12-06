@@ -68,10 +68,12 @@ end
 
 local function resolve_spec_class(spec)
 	local cid = spec and spec.curClassId
-	local classes = spec and spec.tree and type(spec.tree.classes) == "table" and spec.tree.classes or nil
-	local cname = (spec and spec.curClassName)
-		or (classes and cid ~= nil and classes[cid] and classes[cid].name)
-		or "Unknown"
+	local cname = spec and spec.curClassName
+	if type(cname) ~= "string" or cname == "" then
+		local classes = spec and spec.tree and type(spec.tree.classes) == "table" and spec.tree.classes or nil
+		local entry = classes and cid ~= nil and classes[cid] or nil
+		cname = (type(entry) == "table" and type(entry.name) == "string" and entry.name ~= "") and entry.name or "Unknown"
+	end
 	return cid, cname
 end
 
