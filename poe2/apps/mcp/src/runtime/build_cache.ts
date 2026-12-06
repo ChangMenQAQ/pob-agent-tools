@@ -8,10 +8,13 @@ import { atomicWriteFile } from "@pob4agents/updater";
 import { McpGuardError } from "../security.js";
 
 export const MAX_BUILD_XML_BYTES = 2 * 1024 * 1024;
+export const DEFAULT_MAX_LOCK_QUEUE_DEPTH = 16 as const;
 
 export interface CachedBuildRecord {
   readonly userId: string;
   readonly buildId: string;
+  readonly revision: number;
+  readonly contentHash: string;
   readonly code: string;
   readonly xml: string;
   readonly buildInfo: Readonly<Record<string, unknown>>;
@@ -26,6 +29,8 @@ export interface CachedBuildRecord {
 
 export interface PutCachedBuildInput {
   readonly userId: string;
+  readonly buildId?: string | undefined;
+  readonly expectedRevision?: number | undefined;
   readonly code: string;
   readonly xml: string;
   readonly buildInfo: Readonly<Record<string, unknown>>;
@@ -39,6 +44,7 @@ export interface BuildCacheStoreOptions {
   readonly maxEntries: number;
   readonly maxTotalBytes: number;
   readonly ttlMs: number;
+  readonly maxLockQueueDepth?: number | undefined;
 }
 
 export interface BuildCacheStats {
@@ -52,6 +58,7 @@ interface PersistedBuildFile {
   readonly version: 1;
   readonly userId: string;
   readonly buildId: string;
+  readonly revision: number;
   readonly code: string;
   readonly xml: string;
   readonly buildInfo: Readonly<Record<string, unknown>>;
@@ -62,13 +69,16 @@ interface PersistedBuildFile {
   readonly lastAccessMs: number;
 }
 
+function sha256Digest(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
 function tenantKey(userId: string, buildId: string): string {
   return `${userId}\0${buildId}`;
 }
 
 function safeDiskFileName(userId: string, buildId: string): string {
-  const hash = createHash("sha256").update(`${userId}\0${buildId}`).digest("hex");
-  return `${hash}.json`;
+  return `${sha256Digest(`${userId}\0${buildId}`)}.json`;
 }
 
 function safeUnlink(filePath: string): void {
@@ -92,6 +102,7 @@ function parsePersistedFile(raw: unknown): PersistedBuildFile | null {
   const xmlBytes = readOptionalNumber(raw, "xmlBytes");
   const createdAtMs = readOptionalNumber(raw, "createdAtMs");
   const lastAccessMs = readOptionalNumber(raw, "lastAccessMs");
+  const rawRevision = readOptionalNumber(raw, "revision");
   if (
     !userId ||
     !buildId ||
@@ -102,6 +113,7 @@ function parsePersistedFile(raw: unknown): PersistedBuildFile | null {
     xmlBytes === undefined ||
     createdAtMs === undefined ||
     lastAccessMs === undefined ||
+    (rawRevision !== undefined && (!Number.isInteger(rawRevision) || rawRevision < 1)) ||
     !isRecord(raw.buildInfo)
   ) {
     return null;
@@ -113,6 +125,7 @@ function parsePersistedFile(raw: unknown): PersistedBuildFile | null {
     version: 1,
     userId,
     buildId,
+    revision: rawRevision ?? 1,
     code,
     xml,
     buildInfo: raw.buildInfo,
@@ -134,7 +147,10 @@ export class BuildCacheStore {
   private readonly maxEntries: number;
   private readonly maxTotalBytes: number;
   private readonly ttlMs: number;
+  private readonly maxLockQueueDepth: number;
   private readonly entries = new Map<string, CachedBuildRecord>();
+  private readonly buildLocks = new Map<string, Promise<void>>();
+  private readonly buildLockDepths = new Map<string, number>();
   private totalBytes = 0;
 
   constructor(options: BuildCacheStoreOptions) {
@@ -142,6 +158,10 @@ export class BuildCacheStore {
     this.maxEntries = Math.max(1, Math.trunc(options.maxEntries));
     this.maxTotalBytes = Math.max(1024, Math.trunc(options.maxTotalBytes));
     this.ttlMs = Math.max(1000, Math.trunc(options.ttlMs));
+    this.maxLockQueueDepth = Math.max(
+      0,
+      Math.trunc(options.maxLockQueueDepth ?? DEFAULT_MAX_LOCK_QUEUE_DEPTH),
+    );
     this.hydrateFromDisk(Date.now());
   }
 
@@ -177,6 +197,8 @@ export class BuildCacheStore {
         loaded.push({
           userId: doc.userId,
           buildId: doc.buildId,
+          revision: doc.revision,
+          contentHash: sha256Digest(doc.xml),
           code: doc.code,
           xml: doc.xml,
           buildInfo: doc.buildInfo,
@@ -186,7 +208,7 @@ export class BuildCacheStore {
           recordBytes,
           createdAtMs: doc.createdAtMs,
           lastAccessMs: doc.lastAccessMs,
-          redTextState: { rev: 1 },
+          redTextState: { rev: doc.revision },
         });
       } catch {
         safeUnlink(absPath);
@@ -226,13 +248,57 @@ export class BuildCacheStore {
     return removed;
   }
 
+  /**
+   * Serialize operations targeting the same `(userId, buildId)` with a bounded per-build wait
+   * queue (`maxLockQueueDepth`) so concurrent commits, exports, and reads observe the latest
+   * committed revision without lost updates or unbounded queue bypass of engine pool limits.
+   */
+  async withBuildLock<T>(userId: string, buildId: string, fn: () => Promise<T>): Promise<T> {
+    const key = tenantKey(userId.trim(), buildId.trim());
+    const currentDepth = this.buildLockDepths.get(key) ?? 0;
+    if (currentDepth >= 1 + this.maxLockQueueDepth) {
+      throw new McpGuardError(
+        "POE2-POOL-BUSY",
+        `Too many concurrent requests queued for this build (queued=${Math.max(0, currentDepth - 1)}/${this.maxLockQueueDepth}); retry shortly.`,
+      );
+    }
+    this.buildLockDepths.set(key, currentDepth + 1);
+
+    const prev = this.buildLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => gate);
+    this.buildLocks.set(key, tail);
+    try {
+      await prev;
+      return await fn();
+    } finally {
+      release();
+      if (this.buildLocks.get(key) === tail) {
+        this.buildLocks.delete(key);
+      }
+      const remaining = (this.buildLockDepths.get(key) ?? 1) - 1;
+      if (remaining <= 0) {
+        this.buildLockDepths.delete(key);
+      } else {
+        this.buildLockDepths.set(key, remaining);
+      }
+    }
+  }
+
   put(input: PutCachedBuildInput): CachedBuildRecord {
     const nowMs = input.nowMs ?? Date.now();
     this.purgeExpired(nowMs);
 
     const userId = input.userId.trim();
-    if (userId.length === 0) {
+    if (userId.length === 0 || userId.includes("\0")) {
       throw new McpGuardError("POE2-INVALID-ARGS", "Authenticated userId is required.");
+    }
+    const customBuildId = input.buildId?.trim();
+    if (input.buildId !== undefined && (!customBuildId || customBuildId.includes("\0"))) {
+      throw new McpGuardError("POE2-INVALID-ARGS", "buildId must be a non-empty string.");
     }
     const xmlBytes = Buffer.byteLength(input.xml, "utf8");
     if (xmlBytes > MAX_BUILD_XML_BYTES) {
@@ -242,18 +308,38 @@ export class BuildCacheStore {
       );
     }
 
-    const buildId = `bld_${randomBytes(8).toString("hex")}`;
+    const buildId = customBuildId ?? `bld_${randomBytes(8).toString("hex")}`;
+    const key = tenantKey(userId, buildId);
+    const existing = this.entries.get(key);
+    if (input.expectedRevision !== undefined) {
+      if (existing === undefined) {
+        throw new McpGuardError(
+          "POE2-BUILD-NOT-FOUND",
+          "Build not found or expired before commit could be written back.",
+        );
+      }
+      if (existing.revision !== input.expectedRevision) {
+        throw new McpGuardError(
+          "POE2-INVALID-ARGS",
+          `Concurrent modification detected for build '${buildId}' (expected revision ${input.expectedRevision}, found ${existing.revision}).`,
+        );
+      }
+    }
+    const revision = existing !== undefined ? existing.revision + 1 : 1;
+    const createdAtMs = existing !== undefined ? existing.createdAtMs : nowMs;
+    const contentHash = sha256Digest(input.xml);
     const persisted: PersistedBuildFile = {
       version: 1,
       userId,
       buildId,
+      revision,
       code: input.code,
       xml: input.xml,
       buildInfo: { ...input.buildInfo },
       sourceKind: input.sourceKind,
       sourceLabel: input.sourceLabel,
       xmlBytes,
-      createdAtMs: nowMs,
+      createdAtMs,
       lastAccessMs: nowMs,
     };
     const serialized = JSON.stringify(persisted);
@@ -268,6 +354,8 @@ export class BuildCacheStore {
     const record: CachedBuildRecord = {
       userId,
       buildId,
+      revision,
+      contentHash,
       code: persisted.code,
       xml: persisted.xml,
       buildInfo: persisted.buildInfo,
@@ -275,16 +363,19 @@ export class BuildCacheStore {
       sourceLabel: persisted.sourceLabel,
       xmlBytes,
       recordBytes,
-      createdAtMs: nowMs,
+      createdAtMs,
       lastAccessMs: nowMs,
-      redTextState: { rev: 1 },
+      redTextState: { rev: revision },
     };
 
-    const key = tenantKey(userId, buildId);
     atomicWriteFile(this.diskPath(userId, buildId), serialized, {
       guardRuntimePermission: false,
     });
 
+    if (existing !== undefined) {
+      this.entries.delete(key);
+      this.totalBytes = Math.max(0, this.totalBytes - existing.recordBytes);
+    }
     this.entries.set(key, record);
     this.totalBytes += recordBytes;
     this.evictIfNeeded();

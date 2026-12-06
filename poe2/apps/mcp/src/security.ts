@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import type { CallToolResult } from "@modelcontextprotocol/server";
-import { AppError, isRecord, redactSecrets } from "@pob4agents/core";
+import { AppError, isRecord, redactSecrets, validateBuildXml } from "@pob4agents/core";
 
 export type McpGuardErrorCode =
   | "POE2-PATH-REJECTED"
   | "POE2-POE1-XML"
   | "POE2-COOKIE-REJECTED"
+  | "POE2-RED-TEXT-GATE"
   | "POE2-BUILD-NOT-FOUND"
   | "POE2-POOL-BUSY"
   | "POE2-REQUEST-TIMEOUT"
@@ -32,9 +33,44 @@ const FILE_EXT_PATH_RE = /[/\\][^/\\]+\.(?:xml|json|txt|lua|gz|env|pem|key|sqlit
 const POE1_XML_ROOT_RE = /<\s*PathOfBuilding(?:\s|>|\/)/i;
 const COOKIE_OR_SECRET_RE =
   /\b(?:POESESSID|POB2_POESESSID|POB2_CN_POESESSID|POB2_POE_COOKIE|cf_clearance)\b|(?:^|\s)(?:set-)?cookie\s*:/im;
+const BUILD_XML_COOKIE_OR_SECRET_RE =
+  /\b(?:POESESSID|POB2_POESESSID|POB2_CN_POESESSID|POB2_POE_COOKIE|cf_clearance)["']?\s*[:=]\s*["']?[^\s;"'<>]+|(?:^|[\s>])(?:set-)?cookie\s*:/im;
 
 const HOST_PATH_SANITIZE_RE =
-  /(?:[a-zA-Z]:[/\\][^\s"'`<>|]+|\/(?:Users|home|root|var|etc|opt|srv|tmp|proc|mnt)\/[^\s"'`<>|]+|\\\\[^\s"'`<>|]+)/g;
+  /(?:(?<![a-zA-Z0-9_])[a-zA-Z]:(?:\\|\/(?!\/))[^\s"'`<>|]+|(?<![a-zA-Z0-9_.:/])\/(?:Users|home|root|var|etc|opt|srv|tmp|proc|mnt)\/[^\s"'`<>|]+|(?<![a-zA-Z0-9_.:])\\\\[^\s"'`<>|]+)/g;
+
+const XML_URL_USERINFO_SECRET_RE = /:\/\/[^/@?#\s<>]+@/g;
+const XML_COOKIE_QUOTED_HEADER_RE = /(\bCookie["']\s*[:=]\s*["'])([^\r\n"'<>]+)/gi;
+const XML_COOKIE_PLAIN_HEADER_RE = /(\bCookie\s*:\s*)([^\r\n<>]+)/gi;
+const XML_COOKIE_PAIR_RE = /\b([A-Za-z0-9_.-]+)=(?:"[^\r\n"<>]*"|'[^\r\n'<>]*'|[^;\s"'<>},]+)/g;
+const XML_POESESSID_RE = /\b(POESESSID)=(?:"[^\r\n"<>]*"|'[^\r\n'<>]*'|[^;\s"'<>},]+)/gi;
+const XML_OTHER_COOKIE_SECRET_RE =
+  /\b(POE_CN_SESSID|POB2_POESESSID|POB2_CN_POESESSID|POB2_POE_COOKIE|cf_clearance|skey|p_skey)=(?:"[^\r\n"<>]*"|'[^\r\n'<>]*'|[^;\s"'<>},]+)/gi;
+const XML_AUTH_HEADER_RE =
+  /((?<![a-zA-Z0-9_./\\?#&-])(?:Authorization|Proxy-Authorization|X-PoB2?-Token)["']?\s*[:=]\s*["']?)(?:(?:Bearer|Basic|Token)\s+)?[^\s,;"'<>}]+/gi;
+const XML_BEARER_RE = /\bBearer\s+[^\s,;"'<>]+/gi;
+
+const CLIENT_INPUT_ERROR_CATEGORIES: ReadonlySet<string> = new Set([
+  "InvalidArgs",
+  "SchemaValidationError",
+  "NoOp",
+  "InvalidSlot",
+  "InvalidClipboard",
+  "InvalidField",
+  "InvalidSection",
+  "UnknownBase",
+  "UnknownTarget",
+  "CraftRuleViolation",
+  "InputTooLarge",
+  "LegacyPatchTrap",
+  "ImportError",
+]);
+
+const ENGINE_UNAVAILABLE_CATEGORIES: ReadonlySet<string> = new Set([
+  "EngineUnavailable",
+  "AssetMissing",
+  "BridgeError",
+]);
 
 export function assertNoLocalFilePath(rawValue: string, fieldName = "source"): void {
   const trimmed = rawValue.trim();
@@ -89,8 +125,21 @@ export function assertNoCookiesOrSecrets(rawValue: string, fieldName = "input"):
   }
 }
 
+export function assertNoCookiesOrSecretsInBuildXml(xml: string, fieldName = "source"): void {
+  if (BUILD_XML_COOKIE_OR_SECRET_RE.test(xml)) {
+    throw new McpGuardError(
+      "POE2-COOKIE-REJECTED",
+      `Session cookies or credential headers are forbidden in remote MCP parameter '${fieldName}'.`,
+    );
+  }
+}
+
 export function assertSafeBuildSource(rawSource: string): void {
-  assertNoCookiesOrSecrets(rawSource, "source");
+  if (rawSource.trimStart().startsWith("<")) {
+    assertNoCookiesOrSecretsInBuildXml(rawSource, "source");
+  } else {
+    assertNoCookiesOrSecrets(rawSource, "source");
+  }
   assertNoLocalFilePath(rawSource, "source");
   assertNotPoe1Xml(rawSource);
 }
@@ -98,6 +147,23 @@ export function assertSafeBuildSource(rawSource: string): void {
 export function assertSafeTextInput(rawText: string, fieldName = "item_text"): void {
   assertNoCookiesOrSecrets(rawText, fieldName);
   assertNotPoe1Xml(rawText);
+}
+
+export function assertValidatedPoe2BuildXml(
+  xml: string,
+  maxBuildXmlBytes: number,
+  sourceHint: string,
+): number {
+  assertNotPoe1Xml(xml);
+  const xmlBytes = Buffer.byteLength(xml, "utf8");
+  if (xmlBytes > maxBuildXmlBytes) {
+    throw new McpGuardError(
+      "POE2-INVALID-ARGS",
+      `Build XML exceeds the ${maxBuildXmlBytes} byte limit.`,
+    );
+  }
+  validateBuildXml(xml, { expectedGame: "poe2", sourceHint });
+  return xmlBytes;
 }
 
 export function sanitizeErrorMessage(err: unknown, maxChars = 400): string {
@@ -120,10 +186,18 @@ export function classifyErrorCode(err: unknown): McpGuardErrorCode {
     if (err.code === "POE2-CROSS-GAME-BLOCK" || err.category === "CrossGameBlock") {
       return "POE2-POE1-XML";
     }
-    if (err.category === "EngineUnavailable" || err.category === "AssetMissing") {
+    if (err.code === "POE2-COOKIE-LEAK-BLOCK") {
+      return "POE2-COOKIE-REJECTED";
+    }
+    if (err.code === "POE2-BRIDGE-ERROR" || ENGINE_UNAVAILABLE_CATEGORIES.has(err.category)) {
       return "POE2-ENGINE-UNAVAILABLE";
     }
-    if (err.category === "InvalidArgs" || err.category === "SchemaValidationError") {
+    if (
+      err.code === "POE2-NO-OP" ||
+      err.code === "POE2-INVALID-SLOT" ||
+      err.code === "POE2-INVALID-CLIPBOARD" ||
+      CLIENT_INPUT_ERROR_CATEGORIES.has(err.category)
+    ) {
       return "POE2-INVALID-ARGS";
     }
   }
@@ -155,6 +229,36 @@ export function truncateUtf8Text(text: string, maxBytes: number): string {
   return `${text.slice(0, cutIndex)}${suffix}`;
 }
 
+/**
+ * Redact credentials, cookies, and bearer tokens inside XML text using XML-safe `[REDACTED]`
+ * placeholders (never `<REDACTED>`) and stopping before `<`/`>` so XML tags and attributes
+ * stay well-formed.
+ */
+export function redactSecretsForXml(xml: string): string {
+  if (xml.length === 0) {
+    return "";
+  }
+  const redactPairs = (body: string): string => body.replace(XML_COOKIE_PAIR_RE, "$1=[REDACTED]");
+  try {
+    return xml
+      .replace(XML_URL_USERINFO_SECRET_RE, "://***@")
+      .replace(
+        XML_COOKIE_QUOTED_HEADER_RE,
+        (_match: string, prefix: string, body: string) => `${prefix}${redactPairs(body)}`,
+      )
+      .replace(
+        XML_COOKIE_PLAIN_HEADER_RE,
+        (_match: string, prefix: string, body: string) => `${prefix}${redactPairs(body)}`,
+      )
+      .replace(XML_POESESSID_RE, "$1=[REDACTED]")
+      .replace(XML_OTHER_COOKIE_SECRET_RE, "$1=[REDACTED]")
+      .replace(XML_AUTH_HEADER_RE, "$1[REDACTED]")
+      .replace(XML_BEARER_RE, "Bearer [REDACTED]");
+  } catch {
+    return "[REDACTED]";
+  }
+}
+
 function sanitizeOutputString(raw: string): string {
   if (HTTP_URL_RE.test(raw)) {
     return redactSecrets(raw);
@@ -162,7 +266,7 @@ function sanitizeOutputString(raw: string): string {
   return redactSecrets(raw).replace(HOST_PATH_SANITIZE_RE, "<redacted-path>");
 }
 
-function sanitizeToolPayload(value: unknown, depth = 0): unknown {
+export function sanitizeToolPayload(value: unknown, depth = 0): unknown {
   if (depth > 16 || value === null || value === undefined) {
     return value;
   }

@@ -17,14 +17,20 @@ Stateless, multi-tenant **Model Context Protocol (MCP)** remote server for **Pat
   - Bounded LuaJIT bridge pool (`poolSize` default `1`, max `2`) with bounded wait queue (`POE2-POOL-BUSY`) and per-request timeout (`POE2-REQUEST-TIMEOUT`)
   - Strict `(userId, buildId)` cache isolation, 2 MiB XML limit, TTL + dual count/bytes LRU eviction
   - Security guardrails rejecting local filesystem paths (`POE2-PATH-REJECTED`), cross-game XML (`POE2-POE1-XML`), and session cookies (`POE2-COOKIE-REJECTED`)
-- **7 Strongly-Typed Tools**:
+- **8 Strongly-Typed Tools**:
   1. `poe2_import_build`
   2. `poe2_diagnose_build`
   3. `poe2_inspect_build`
-  4. `poe2_what_if`
-  5. `poe2_ground`
-  6. `poe2_craft_and_item`
-  7. `poe2_trade_and_regex`
+  4. `poe2_what_if` (supports dry-run default `commit: false` and tenant-isolated cache write-back `commit: true` with strict `red_text_ack` gate)
+  5. `poe2_export_build` (`format: "code" | "xml"`, direct MCP payload without local paths)
+  6. `poe2_ground`
+  7. `poe2_craft_and_item`
+  8. `poe2_trade_and_regex`
+
+### Commit & Export Contracts
+
+- **`poe2_export_build` verbatim tenant export**: Returns the current tenant's own build source with XML-safe credential and cookie redaction (`[REDACTED]`), intentionally preserving host-path-like text and `<Notes>` URLs verbatim rather than rewriting paths.
+- **`poe2_what_if(commit: true)` red-text gate parity**: Aligns with the local CLI contract—pre-mutation validates the current revision's red-text gate, and post-mutation probe degradation fails closed (`POE2-RED-TEXT-GATE`) before `cache.put` so the prior cache revision remains intact. When a mutation introduces new core red-text lines while the probe is healthy, the new revision is persisted, surfaced via `redTextGate` + `warnings`, and locked behind the new `gateKey` for subsequent commits (avoiding pre/post `gateKey` deadlock).
 
 ## Environment Variables
 
@@ -95,4 +101,4 @@ Configure at least one upstream identity provider using your canonical `POB2_MCP
 1. Open your MCP client's remote server configuration (e.g., Gemini web MCP / custom connector settings).
 2. Enter the MCP endpoint URL: `https://mcp.example.com/mcp`.
 3. Select OAuth authentication; the client automatically discovers `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-authorization-server`, registers via CIMD or `/oauth/register`, and opens the GitHub/Google sign-in screen.
-4. Once authorized, invoke `poe2_import_build`, `poe2_diagnose_build`, `poe2_craft_and_item`, or `poe2_trade_and_regex` directly in chat.
+4. Once authorized, invoke `poe2_import_build`, `poe2_diagnose_build`, `poe2_inspect_build`, `poe2_what_if`, `poe2_export_build`, `poe2_ground`, `poe2_craft_and_item`, or `poe2_trade_and_regex` directly in chat.

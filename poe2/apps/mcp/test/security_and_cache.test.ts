@@ -4,13 +4,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { isRecord, xmlToShareCode } from "@pob4agents/core";
+import { AppError, isRecord, xmlToShareCode } from "@pob4agents/core";
 import {
   assertNoCookiesOrSecrets,
   assertNoLocalFilePath,
   assertNotPoe1Xml,
   assertSafeBuildSource,
   BuildCacheStore,
+  classifyErrorCode,
   formatToolSuccess,
   loadMcpServerConfig,
   MAX_BUILD_XML_BYTES,
@@ -18,6 +19,7 @@ import {
   sanitizeErrorMessage,
   truncateUtf8Text,
 } from "../src/index.js";
+import { assertNoCookiesOrSecretsInBuildXml, redactSecretsForXml } from "../src/security.js";
 
 const SAMPLE_XML = [
   '<?xml version="1.0" encoding="UTF-8"?>',
@@ -112,6 +114,106 @@ describe("MCP security guardrails", () => {
     assert.equal(
       parsedToolRes.tradeUrl,
       "https://www.pathofexile.com/trade2/search/poe2/Standard?q=abc",
+    );
+
+    // Embedded http(s) URLs inside prose/XML text are preserved while Windows/Unix host paths are redacted.
+    const mixedRes = formatToolSuccess(
+      {
+        notes: `Guide: https://pobb.in/abc123 and http://youtu.be/xyz plus https://example.com/home/docs vs ${secretHomePath}`,
+      },
+      4096,
+    );
+    const mixedBlock = mixedRes.content[0];
+    assert.ok(mixedBlock !== undefined && mixedBlock.type === "text");
+    const parsedMixed: unknown = JSON.parse(mixedBlock.text);
+    assert.ok(isRecord(parsedMixed));
+    assert.equal(
+      parsedMixed.notes,
+      "Guide: https://pobb.in/abc123 and http://youtu.be/xyz plus https://example.com/home/docs vs <redacted-path>",
+    );
+  });
+
+  it("redacts secrets in XML using XML-safe [REDACTED] tokens without corrupting tags, query @, or URL paths", () => {
+    const rawXml = [
+      "<PathOfBuilding2><Notes>",
+      "Bearer sample-token-123456",
+      "Cookie: POESESSID=deadbeef1234; sid=xyz",
+      "Authorization: Bearer header-secret-1",
+      "Authorization=kv-secret-2",
+      '"Authorization": "quoted-secret-3"',
+      "https://user:pass@example.com/path",
+      "https://example.com?contact=alice@example.org",
+      "https://example.com/page#mention@user",
+      "https://example.com/docs/Authorization=Guide",
+      "https://pobb.in/ok123",
+      '</Notes><Build level="94" className="Witch"/></PathOfBuilding2>',
+    ].join("\n");
+    const safeXml = redactSecretsForXml(rawXml);
+    assert.ok(!safeXml.includes("<REDACTED>"));
+    assert.ok(!safeXml.includes("sample-token-123456"));
+    assert.ok(!safeXml.includes("deadbeef1234"));
+    assert.ok(!safeXml.includes("header-secret-1"));
+    assert.ok(!safeXml.includes("kv-secret-2"));
+    assert.ok(!safeXml.includes("quoted-secret-3"));
+    assert.ok(!safeXml.includes("user:pass"));
+    assert.equal(
+      safeXml,
+      [
+        "<PathOfBuilding2><Notes>",
+        "Bearer [REDACTED]",
+        "Cookie: POESESSID=[REDACTED]; sid=[REDACTED]",
+        "Authorization: [REDACTED]",
+        "Authorization=[REDACTED]",
+        '"Authorization": "[REDACTED]"',
+        "https://***@example.com/path",
+        "https://example.com?contact=alice@example.org",
+        "https://example.com/page#mention@user",
+        "https://example.com/docs/Authorization=Guide",
+        "https://pobb.in/ok123",
+        '</Notes><Build level="94" className="Witch"/></PathOfBuilding2>',
+      ].join("\n"),
+    );
+
+    // Narrow XML cookie guard allows prose mentioning POESESSID while rejecting real assignments/headers.
+    assert.doesNotThrow(() =>
+      assertNoCookiesOrSecretsInBuildXml(
+        "<PathOfBuilding2><Notes>Never share your POESESSID</Notes></PathOfBuilding2>",
+      ),
+    );
+    for (const leakedXml of [
+      "<PathOfBuilding2><Notes>POESESSID=deadbeef1234</Notes></PathOfBuilding2>",
+      '<PathOfBuilding2><Notes>"cf_clearance": "tok123"</Notes></PathOfBuilding2>',
+      "<PathOfBuilding2><Notes>Cookie: sid=abc</Notes></PathOfBuilding2>",
+    ]) {
+      assert.throws(
+        () => assertNoCookiesOrSecretsInBuildXml(leakedXml),
+        (err: unknown) => err instanceof McpGuardError && err.code === "POE2-COOKIE-REJECTED",
+      );
+    }
+  });
+
+  it("classifies AppError client/bridge codes without falling through to POE2-INTERNAL-ERROR", () => {
+    assert.equal(
+      classifyErrorCode(new AppError("POE2-NO-OP", "NoOp", "no op")),
+      "POE2-INVALID-ARGS",
+    );
+    assert.equal(
+      classifyErrorCode(new AppError("POE2-INVALID-SLOT", "InvalidSlot", "bad slot")),
+      "POE2-INVALID-ARGS",
+    );
+    assert.equal(
+      classifyErrorCode(
+        new AppError("POE2-INVALID-CLIPBOARD", "InvalidClipboard", "bad clipboard"),
+      ),
+      "POE2-INVALID-ARGS",
+    );
+    assert.equal(
+      classifyErrorCode(new AppError("POE2-BRIDGE-ERROR", "BridgeError", "bridge down")),
+      "POE2-ENGINE-UNAVAILABLE",
+    );
+    assert.equal(
+      classifyErrorCode(new AppError("POE2-COOKIE-LEAK-BLOCK", "SecurityBlock", "cookie leak")),
+      "POE2-COOKIE-REJECTED",
     );
   });
 });
@@ -268,6 +370,66 @@ describe("BuildCacheStore multi-tenant isolation, TTL, and dual-bound LRU", () =
           }),
         (err: unknown) => err instanceof McpGuardError && err.code === "POE2-INVALID-ARGS",
       );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("caps per-build lock queue depth with POE2-POOL-BUSY and recovers after in-flight work settles", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-mcp-cache-lock-"));
+    try {
+      const store = new BuildCacheStore({
+        dataDir: dir,
+        maxEntries: 10,
+        maxTotalBytes: 1024 * 1024,
+        ttlMs: 60_000,
+        maxLockQueueDepth: 1,
+      });
+
+      const order: string[] = [];
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      let firstEntered!: () => void;
+      const firstStarted = new Promise<void>((resolve) => {
+        firstEntered = resolve;
+      });
+
+      const firstTask = store.withBuildLock("u1", "bld_busy", async () => {
+        order.push("first:start");
+        firstEntered();
+        await firstGate;
+        order.push("first:end");
+        return "first";
+      });
+      await firstStarted;
+
+      // Second caller occupies the single allowed waiting slot (maxLockQueueDepth=1).
+      const secondTask = store.withBuildLock("u1", "bld_busy", async () => {
+        order.push("second");
+        return "second";
+      });
+
+      // Third concurrent caller exceeds maxLockQueueDepth -> immediately rejected with POE2-POOL-BUSY.
+      await assert.rejects(
+        () => store.withBuildLock("u1", "bld_busy", async () => "third"),
+        (err: unknown) => err instanceof McpGuardError && err.code === "POE2-POOL-BUSY",
+      );
+
+      // Independent build_id is unaffected by bld_busy's lock queue.
+      const otherResult = await store.withBuildLock("u1", "bld_other", async () => "other");
+      assert.equal(otherResult, "other");
+
+      releaseFirst();
+      const [r1, r2] = await Promise.all([firstTask, secondTask]);
+      assert.equal(r1, "first");
+      assert.equal(r2, "second");
+      assert.deepEqual(order, ["first:start", "first:end", "second"]);
+
+      // Queue depth resets cleanly once in-flight tasks finish.
+      const recovered = await store.withBuildLock("u1", "bld_busy", async () => "recovered");
+      assert.equal(recovered, "recovered");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
