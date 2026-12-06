@@ -66,8 +66,8 @@
     },
     {
       "file": "lua/node_power_kernel.lua",
-      "bytes": 17629,
-      "sha256": "c73e3b631dcacdc4c872cb6d61e4ae740278af1c1a206c172304656d8503ea34"
+      "bytes": 17357,
+      "sha256": "ce3912ff80e867c9dae407d3acf66394db48e1f8895106040670027d17813abb"
     },
     {
       "file": "lua/pob_host.lua",
@@ -76,8 +76,8 @@
     },
     {
       "file": "lua/poe2_shields.lua",
-      "bytes": 21060,
-      "sha256": "f89d7b3025a101e18ba0674e01c24f6d49a4b31e8c3a1f630ec8d21498a5f66c"
+      "bytes": 23274,
+      "sha256": "db27908ac13fb101d63123ac9b883c6b89a9d74067e9614843c224758d4b3f9f"
     },
     {
       "file": "lua/red_text_probe.lua",
