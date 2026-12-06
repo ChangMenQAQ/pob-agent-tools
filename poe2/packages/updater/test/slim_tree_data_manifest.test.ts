@@ -22,6 +22,7 @@ import {
   checkAndApplyUpdates,
   type HttpFetcher,
   POB2_MANIFEST_URL,
+  POBTOOLS_LATEST_URL,
   STATE_UP_TO_DATE,
   STATE_UPDATED,
 } from "../src/index.js";
@@ -176,7 +177,7 @@ describe("@pob4agents/updater slim TreeData manifest & incremental healing", () 
             body: Buffer.from(manifestXml, "utf8"),
           };
         }
-        if (url === `${POB2_MANIFEST_URL}.sig`) {
+        if (url === `${POB2_MANIFEST_URL}.sig` || url === POBTOOLS_LATEST_URL) {
           return { status: 404, url, headers: {}, body: new Uint8Array() };
         }
         downloadedUrls.push(url);
@@ -363,7 +364,7 @@ describe("@pob4agents/updater slim TreeData manifest & incremental healing", () 
               body: Buffer.from(manifestXml, "utf8"),
             };
           }
-          if (url === `${POB2_MANIFEST_URL}.sig`) {
+          if (url === `${POB2_MANIFEST_URL}.sig` || url === POBTOOLS_LATEST_URL) {
             return { status: 404, url, headers: {}, body: new Uint8Array() };
           }
           downloadedPayloadUrls.push(url);
@@ -450,7 +451,7 @@ describe("@pob4agents/updater slim TreeData manifest & incremental healing", () 
               body: Buffer.from(manifestXml, "utf8"),
             };
           }
-          if (url === `${POB2_MANIFEST_URL}.sig`) {
+          if (url === `${POB2_MANIFEST_URL}.sig` || url === POBTOOLS_LATEST_URL) {
             return { status: 404, url, headers: {}, body: new Uint8Array() };
           }
           downloadedUrls.push(url);
@@ -617,7 +618,7 @@ process.stdout.write(JSON.stringify(parsed.files.map((f) => f.localRel).sort()))
             body: Buffer.from(manifestXml, "utf8"),
           };
         }
-        if (url === `${POB2_MANIFEST_URL}.sig`) {
+        if (url === `${POB2_MANIFEST_URL}.sig` || url === POBTOOLS_LATEST_URL) {
           return { status: 404, url, headers: {}, body: new Uint8Array() };
         }
         downloadedUrls.push(url);

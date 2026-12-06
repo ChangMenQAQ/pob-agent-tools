@@ -26,6 +26,7 @@ import { atomicWriteJson, readJsonRecord } from "../json_io.js";
 import { ensurePosixPermissions } from "./posix_runtime.js";
 
 const VERSION_NUMBER_RE = /<Version\b[^>]*\bnumber\s*=\s*["']([^"']+)["']/i;
+const VERSION_BRANCH_RE = /<Version\b[^>]*\bbranch\s*=\s*["']([^"']+)["']/i;
 const SLIM_ROOT_RUNTIME_NAMES: ReadonlySet<string> = new Set([
   "lua51.dll",
   "zlib1.dll",
@@ -40,7 +41,15 @@ export interface LocalEngineVersions {
   readonly pobToolsVersion: string | null;
   readonly pobToolsTag: string | null;
   readonly dataVersion: string | null;
+  readonly engineRef?: string | null | undefined;
 }
+
+export type PobToolsUpdateStatus =
+  | "updated"
+  | "up_to_date"
+  | "update_available"
+  | "skipped"
+  | "failed";
 
 export interface UpdateStateSnapshot {
   readonly game: "poe2";
@@ -53,6 +62,8 @@ export interface UpdateStateSnapshot {
   readonly userHint: string | null;
   readonly rolledBack?: boolean | undefined;
   readonly source?: string | undefined;
+  readonly engineRef?: string | undefined;
+  readonly remoteEngineRef?: string | undefined;
   readonly releaseTag?: string | null | undefined;
   readonly remoteReleaseTag?: string | null | undefined;
   readonly offline?: boolean | undefined;
@@ -62,6 +73,11 @@ export interface UpdateStateSnapshot {
   readonly pobToolsVersion?: string | null | undefined;
   readonly pobToolsTag?: string | null | undefined;
   readonly dataVersion?: string | null | undefined;
+  readonly remotePobToolsVersion?: string | null | undefined;
+  readonly remotePobToolsTag?: string | null | undefined;
+  readonly remoteDataVersion?: string | null | undefined;
+  readonly pobToolsUpdateStatus?: PobToolsUpdateStatus | undefined;
+  readonly pobToolsUpdateReason?: string | null | undefined;
   readonly updatedFilesCount?: number | undefined;
   readonly deletedFilesCount?: number | undefined;
   readonly pobFilesChanged?: number | undefined;
@@ -107,9 +123,11 @@ export function detectLocalVersions(
   } = {},
 ): LocalEngineVersions {
   let pobVer: string | null = null;
+  let manifestBranch: string | null = null;
   let pobtoolsVer: string | null = null;
   let pobtoolsTag: string | null = null;
   let dataVer: string | null = null;
+  let persistedEngineRef: string | null = null;
 
   if (engineDir) {
     const eng = path.resolve(engineDir);
@@ -120,6 +138,13 @@ export function detectLocalVersions(
         const m = VERSION_NUMBER_RE.exec(xml);
         if (m?.[1]) {
           pobVer = m[1].trim();
+        }
+        const bm = VERSION_BRANCH_RE.exec(xml);
+        if (bm?.[1]) {
+          const trimmedBranch = bm[1].trim();
+          if (trimmedBranch.length > 0) {
+            manifestBranch = trimmedBranch;
+          }
         }
       } catch {
         // Ignore unreadable manifest.
@@ -155,6 +180,10 @@ export function detectLocalVersions(
     pobtoolsVer = pobtoolsVer ?? readOptionalString(prev, "pobToolsVersion") ?? null;
     pobtoolsTag = pobtoolsTag ?? readOptionalString(prev, "pobToolsTag") ?? null;
     dataVer = dataVer ?? readOptionalString(prev, "dataVersion") ?? null;
+    const prevRef = readOptionalString(prev, "engineRef")?.trim();
+    if (prevRef && prevRef.length > 0) {
+      persistedEngineRef = prevRef;
+    }
   }
 
   return {
@@ -162,6 +191,7 @@ export function detectLocalVersions(
     pobToolsVersion: pobtoolsVer,
     pobToolsTag: pobtoolsTag,
     dataVersion: dataVer,
+    engineRef: persistedEngineRef ?? manifestBranch,
   };
 }
 

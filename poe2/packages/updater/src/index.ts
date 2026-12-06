@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 export {
   BOOTSTRAP_PRECHECK_TIMEOUT_MS,
+  buildPob2ManifestUrl,
   OK_STATES,
   PACKAGE_VERSION,
   POB2_CHANNEL_JSON_URL,
@@ -13,6 +14,7 @@ export {
   POSIX_LUAJIT_COMMIT,
   POSIX_LUAUTF8_TAG,
   resolveCacheDir,
+  resolveEngineRef,
   resolveEngineRoot,
   resolveMirror,
   resolveProxy,

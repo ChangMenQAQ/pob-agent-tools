@@ -27,6 +27,7 @@ export interface DownloadStagingOptions {
   readonly fetcher: HttpFetcher;
   readonly mirror?: string | null | undefined;
   readonly skipRawMirror?: boolean | undefined;
+  readonly branchOverride?: string | undefined;
   readonly gameSubdir?: string | undefined;
   readonly env?: Readonly<NodeJS.ProcessEnv> | undefined;
   readonly platform?: NodeJS.Platform | undefined;
@@ -268,6 +269,7 @@ export async function downloadManifestEntriesToStaging(
     const url = buildManifestFileUrl(manifest, item.entry, {
       mirror: options.mirror,
       skipRawMirror: options.skipRawMirror,
+      branchOverride: options.branchOverride,
       env: options.env,
     });
     const resp = await fetchWithRetry(

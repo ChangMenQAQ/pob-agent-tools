@@ -2,8 +2,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  buildPob2ManifestUrl,
   METADATA_FETCH_TIMEOUT_MS,
-  POB2_MANIFEST_URL,
+  resolveEngineRef,
   resolveMirror,
   rewriteGithubUrl,
   STATE_DEGRADED_ROLLBACK,
@@ -41,6 +42,7 @@ export interface GitHubBootstrapParams {
   readonly platform: NodeJS.Platform;
   readonly fetcher: HttpFetcher;
   readonly mirror?: string | null | undefined;
+  readonly engineRef?: string | null | undefined;
   readonly includeZh?: boolean | undefined;
   readonly rawDirectProbe?: boolean | undefined;
   readonly rawDirectProbeUrl?: string | undefined;
@@ -62,15 +64,19 @@ export async function bootstrapEngineFromGitHub(
 ): Promise<UpdateStateSnapshot> {
   const { engDir, rtDir, env, platform: plat, fetcher } = params;
   const effMirror = resolveMirror(params.mirror, env);
+  const effEngineRef = resolveEngineRef(params.engineRef);
+  const rawManifestUrl = buildPob2ManifestUrl(effEngineRef);
+  const explicitBranchOverride =
+    params.engineRef !== undefined && params.engineRef !== null ? effEngineRef : undefined;
   const skipRawMirror = await probeRawDirectReachability({
     fetcher,
     mirror: effMirror,
     env,
-    probeUrl: params.rawDirectProbeUrl,
+    probeUrl: params.rawDirectProbeUrl ?? rawManifestUrl,
     timeoutMs: params.rawDirectProbeTimeoutMs,
     enabled: params.rawDirectProbe,
   });
-  const manifestUrl = rewriteGithubUrl(POB2_MANIFEST_URL, effMirror, env, { skipRawMirror });
+  const manifestUrl = rewriteGithubUrl(rawManifestUrl, effMirror, env, { skipRawMirror });
   const [toolsInfo, mResp] = await runParallelAbortable(
     (signal) =>
       fetchPobToolsLatestInfo({
@@ -139,6 +145,7 @@ export async function bootstrapEngineFromGitHub(
         fetcher,
         mirror: effMirror,
         skipRawMirror,
+        branchOverride: explicitBranchOverride,
         env,
         platform: plat,
         concurrency: params.concurrency,
@@ -167,6 +174,7 @@ export async function bootstrapEngineFromGitHub(
     const errMsg = applyRes.error ?? "gate_result failed";
     makeSnapshotRecord(STATE_DEGRADED_ROLLBACK, engDir, rtDir, env, {
       remotePobVersion: manifest.version,
+      remoteEngineRef: effEngineRef,
       networkError: errMsg,
       rolledBack: applyRes.rolledBack,
     });
@@ -179,6 +187,7 @@ export async function bootstrapEngineFromGitHub(
   return makeSnapshotRecord(STATE_UPDATED, engDir, rtDir, env, {
     localPobVersion: manifest.version,
     remotePobVersion: manifest.version,
+    engineRef: effEngineRef,
     pobToolsVersion: pobToolsRes.pobToolsVersion,
     pobToolsTag: pobToolsRes.pobToolsTag,
     dataVersion: pobToolsRes.dataVersion,

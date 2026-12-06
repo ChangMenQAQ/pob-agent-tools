@@ -2,10 +2,12 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { readOptionalString } from "@pob4agents/core";
+import { EXIT_CODES, readOptionalString } from "@pob4agents/core";
 import { isValidEngineDir } from "@pob4agents/lua-bridge";
 import {
   BOOTSTRAP_PRECHECK_TIMEOUT_MS,
+  POB2_DEFAULT_BRANCH,
+  resolveEngineRef,
   resolveEngineRoot,
   resolveMirror,
   resolveReleaseSource,
@@ -14,7 +16,7 @@ import {
   STATE_UP_TO_DATE,
   STATE_UPDATED,
 } from "../constants.js";
-import { EngineGateError } from "../errors.js";
+import { EngineGateError, UpdateAppError } from "../errors.js";
 import { ensureWritableDir, type WritableDirFsOps } from "../json_io.js";
 import type { SleepFn } from "../net/download_throttle.js";
 import { resolveHttpFetcher } from "../net/http_fetch.js";
@@ -55,6 +57,7 @@ export interface BootstrapEngineOptions {
   readonly proxy?: string | null | undefined;
   readonly mirror?: string | null | undefined;
   readonly source?: string | null | undefined;
+  readonly engineRef?: string | null | undefined;
   readonly releaseTag?: string | undefined;
   readonly gitcodeChannelUrl?: string | undefined;
   readonly gitcodeDownloadBase?: string | undefined;
@@ -88,6 +91,8 @@ export interface IncrementalUpdateOptions {
   readonly proxy?: string | null | undefined;
   readonly mirror?: string | null | undefined;
   readonly source?: string | null | undefined;
+  readonly engineRef?: string | null | undefined;
+  readonly includeZh?: boolean | undefined;
   readonly releaseTag?: string | undefined;
   readonly gitcodeChannelUrl?: string | undefined;
   readonly gitcodeDownloadBase?: string | undefined;
@@ -113,11 +118,32 @@ export interface IncrementalUpdateOptions {
   readonly pobToolsPublicKeys?: readonly string[] | undefined;
 }
 
+function assertEngineRefCompatibleWithSource(
+  source: string,
+  engineRef: string | null | undefined,
+  effectiveRef: string,
+): void {
+  if (
+    source === "gitcode" &&
+    engineRef !== undefined &&
+    engineRef !== null &&
+    effectiveRef !== POB2_DEFAULT_BRANCH
+  ) {
+    throw new UpdateAppError(
+      "POE2-INVALID-ARGS",
+      "Option '--engine-ref' with a non-default branch is only supported with '--source github' (GitCode serves prebuilt release bundles).",
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+      "POE2-INVALID-ARGS",
+    );
+  }
+}
+
 export async function bootstrapEngine(
   options: BootstrapEngineOptions = {},
 ): Promise<UpdateStateSnapshot> {
   const env = options.env ?? process.env;
   const plat = options.platform ?? process.platform;
+  const effEngineRef = resolveEngineRef(options.engineRef);
   const rtDir = ensureWritableDir(resolveRuntimeDir(options.runtimeDir, { env, platform: plat }), {
     checkWrite: true,
     fsOps: options.runtimeDirFsOps,
@@ -131,6 +157,7 @@ export async function bootstrapEngine(
       return makeSnapshotRecord(STATE_UP_TO_DATE, engDir, rtDir, env, {
         localPobVersion: vers.localPobVersion,
         remotePobVersion: vers.localPobVersion,
+        engineRef: vers.engineRef ?? POB2_DEFAULT_BRANCH,
         source: "existing",
       });
     }
@@ -168,17 +195,19 @@ export async function bootstrapEngine(
 
     // Online bootstrap: enforce mandatory <= 5s connectivity precheck BEFORE manifest download!
     // The precheck validates the proxy first, so it fails as a precheck error.
+    const effSource = resolveReleaseSource(options.source, env);
+    assertEngineRefCompatibleWithSource(effSource, options.engineRef, effEngineRef);
     await runBootstrapPrecheck({
       fetcher: options.fetcher,
       proxy: options.proxy,
       mirror: options.mirror,
       source: options.source,
+      engineRef: options.engineRef,
       gitcodeChannelUrl: options.gitcodeChannelUrl,
       env,
       timeoutMs: options.precheckTimeoutMs ?? BOOTSTRAP_PRECHECK_TIMEOUT_MS,
     });
     const fetcher = resolveHttpFetcher({ fetcher: options.fetcher, proxy: options.proxy, env });
-    const effSource = resolveReleaseSource(options.source, env);
     if (effSource === "gitcode") {
       return bootstrapEngineFromGitCode({
         engDir,
@@ -207,6 +236,7 @@ export async function bootstrapEngine(
       platform: plat,
       fetcher,
       mirror: options.mirror,
+      engineRef: options.engineRef,
       includeZh: options.includeZh,
       rawDirectProbe: options.rawDirectProbe,
       rawDirectProbeUrl: options.rawDirectProbeUrl,
@@ -230,6 +260,7 @@ export async function checkAndApplyUpdates(
 ): Promise<UpdateStateSnapshot> {
   const env = options.env ?? process.env;
   const plat = options.platform ?? process.platform;
+  const effEngineRef = resolveEngineRef(options.engineRef);
   const persist = options.checkOnly !== true;
   const resolvedRtDir = path.resolve(
     resolveRuntimeDir(options.runtimeDir, { env, platform: plat }),
@@ -261,6 +292,7 @@ export async function checkAndApplyUpdates(
     }
     if (options.checkOnly) {
       const effSource = resolveReleaseSource(options.source, env);
+      assertEngineRefCompatibleWithSource(effSource, options.engineRef, effEngineRef);
       return makeSnapshotRecord(
         STATE_BOOTSTRAP_MISSING,
         activeDir,
@@ -268,6 +300,7 @@ export async function checkAndApplyUpdates(
         env,
         {
           source: effSource,
+          ...(effSource === "github" ? { engineRef: effEngineRef } : {}),
           updateAvailable: true,
         },
         { persist: false },
@@ -279,6 +312,8 @@ export async function checkAndApplyUpdates(
       proxy: options.proxy,
       mirror: options.mirror,
       source: options.source,
+      engineRef: options.engineRef,
+      includeZh: options.includeZh,
       releaseTag: options.releaseTag,
       gitcodeChannelUrl: options.gitcodeChannelUrl,
       gitcodeDownloadBase: options.gitcodeDownloadBase,
@@ -315,6 +350,7 @@ export async function checkAndApplyUpdates(
       {
         localPobVersion: localVers.localPobVersion,
         remotePobVersion: readOptionalString(prev, "remotePobVersion") ?? localVers.localPobVersion,
+        engineRef: localVers.engineRef ?? POB2_DEFAULT_BRANCH,
         offline: true,
       },
       { persist },
@@ -323,6 +359,7 @@ export async function checkAndApplyUpdates(
 
   const effMirror = resolveMirror(options.mirror, env);
   const effSource = resolveReleaseSource(options.source, env);
+  assertEngineRefCompatibleWithSource(effSource, options.engineRef, effEngineRef);
   const fetcher = resolveHttpFetcher({ fetcher: options.fetcher, proxy: options.proxy, env });
   if (effSource === "gitcode") {
     return checkAndApplyGitCodeUpdates({

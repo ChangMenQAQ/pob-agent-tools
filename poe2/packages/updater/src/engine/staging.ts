@@ -6,8 +6,9 @@ import { boundLongTokens, redactSecrets } from "@pob4agents/core";
 import { isValidEngineDir } from "@pob4agents/lua-bridge";
 import {
   BOOTSTRAP_PRECHECK_TIMEOUT_MS,
+  buildPob2ManifestUrl,
   isRawDirectDisabled,
-  POB2_MANIFEST_URL,
+  resolveEngineRef,
   resolveMirror,
   resolveProxy,
   resolveReleaseSource,
@@ -47,6 +48,7 @@ export interface BootstrapPrecheckOptions {
   readonly proxy?: string | null | undefined;
   readonly mirror?: string | null | undefined;
   readonly source?: string | null | undefined;
+  readonly engineRef?: string | null | undefined;
   readonly env?: Readonly<NodeJS.ProcessEnv> | undefined;
   readonly timeoutMs?: number | undefined;
   readonly probeUrl?: string | undefined;
@@ -103,6 +105,8 @@ export async function runBootstrapPrecheck(
     BOOTSTRAP_PRECHECK_TIMEOUT_MS,
   );
   const effProxy = resolveProxy(options.proxy, env);
+  const effEngineRef = resolveEngineRef(options.engineRef);
+  const rawManifestUrl = buildPob2ManifestUrl(effEngineRef);
   let effSource: string;
   let effMirror: string | null;
 
@@ -132,7 +136,7 @@ export async function runBootstrapPrecheck(
           env,
           gitcodeChannelUrl: options.gitcodeChannelUrl,
         })
-      : rewriteGithubUrl(POB2_MANIFEST_URL, effMirror, env));
+      : rewriteGithubUrl(rawManifestUrl, effMirror, env));
   const fetcher = resolveHttpFetcher({
     fetcher: options.fetcher,
     proxy: effProxy,
@@ -155,12 +159,12 @@ export async function runBootstrapPrecheck(
       const remaining = effTimeout - (Date.now() - started);
       if (remaining > 0) {
         try {
-          const directResp = await probeHeadOrRangeGet(fetcher, POB2_MANIFEST_URL, remaining, {
+          const directResp = await probeHeadOrRangeGet(fetcher, rawManifestUrl, remaining, {
             useRangeFallback: true,
           });
           if (directResp.status >= 200 && directResp.status < 400) {
             resp = directResp;
-            effectiveProbeUrl = POB2_MANIFEST_URL;
+            effectiveProbeUrl = rawManifestUrl;
           }
         } catch {
           // Keep the mirror 429 error below when direct fallback is unreachable.
@@ -342,6 +346,10 @@ export function makeSnapshotRecord(
 ): UpdateStateSnapshot {
   // A network error may name a host built from a pasted --mirror (#TG-TS1).
   const cleanErr = fields.networkError ? boundLongTokens(redactSecrets(fields.networkError)) : null;
+  const cleanPobToolsReason =
+    typeof fields.pobToolsUpdateReason === "string"
+      ? boundLongTokens(redactSecrets(fields.pobToolsUpdateReason))
+      : fields.pobToolsUpdateReason;
   const snapshot: UpdateStateSnapshot = {
     game: "poe2",
     state: stateName,
@@ -360,6 +368,8 @@ export function makeSnapshotRecord(
       }),
     ...(fields.rolledBack !== undefined ? { rolledBack: fields.rolledBack } : {}),
     ...(fields.source !== undefined ? { source: fields.source } : {}),
+    ...(fields.engineRef !== undefined ? { engineRef: fields.engineRef } : {}),
+    ...(fields.remoteEngineRef !== undefined ? { remoteEngineRef: fields.remoteEngineRef } : {}),
     ...(fields.releaseTag !== undefined ? { releaseTag: fields.releaseTag } : {}),
     ...(fields.remoteReleaseTag !== undefined ? { remoteReleaseTag: fields.remoteReleaseTag } : {}),
     ...(fields.offline !== undefined ? { offline: fields.offline } : {}),
@@ -369,6 +379,19 @@ export function makeSnapshotRecord(
     ...(fields.pobToolsVersion !== undefined ? { pobToolsVersion: fields.pobToolsVersion } : {}),
     ...(fields.pobToolsTag !== undefined ? { pobToolsTag: fields.pobToolsTag } : {}),
     ...(fields.dataVersion !== undefined ? { dataVersion: fields.dataVersion } : {}),
+    ...(fields.remotePobToolsVersion !== undefined
+      ? { remotePobToolsVersion: fields.remotePobToolsVersion }
+      : {}),
+    ...(fields.remotePobToolsTag !== undefined
+      ? { remotePobToolsTag: fields.remotePobToolsTag }
+      : {}),
+    ...(fields.remoteDataVersion !== undefined
+      ? { remoteDataVersion: fields.remoteDataVersion }
+      : {}),
+    ...(fields.pobToolsUpdateStatus !== undefined
+      ? { pobToolsUpdateStatus: fields.pobToolsUpdateStatus }
+      : {}),
+    ...(cleanPobToolsReason !== undefined ? { pobToolsUpdateReason: cleanPobToolsReason } : {}),
     ...(fields.updatedFilesCount !== undefined
       ? { updatedFilesCount: fields.updatedFilesCount }
       : {}),

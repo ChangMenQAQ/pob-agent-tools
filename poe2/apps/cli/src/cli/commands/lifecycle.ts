@@ -5,6 +5,7 @@ import {
   bootstrapEngine,
   checkAndApplyUpdates,
   OK_STATES,
+  resolveEngineRef,
   resolveMirror,
   resolveProxy,
   resolveReleaseSource,
@@ -28,10 +29,15 @@ async function handleBootstrapCommand(ctx: CliCommandContext): Promise<number> {
     ctx.subArgs,
     {
       booleans: ["--force"],
-      strings: ["--from-dir", "--proxy", "--mirror", "--source", "--target-dir"],
+      strings: ["--from-dir", "--proxy", "--mirror", "--source", "--target-dir", "--engine-ref"],
     },
     "bootstrap",
   );
+
+  const engineRefRaw = parsed.strings.get("--engine-ref");
+  if (engineRefRaw !== undefined) {
+    resolveEngineRef(engineRefRaw);
+  }
 
   const assetsHealth = assertPackagedAssetsHealth({
     assetsDir: ctx.options.assetsDir,
@@ -51,6 +57,7 @@ async function handleBootstrapCommand(ctx: CliCommandContext): Promise<number> {
     proxy: parsed.strings.get("--proxy"),
     mirror: parsed.strings.get("--mirror"),
     source: parsed.strings.get("--source"),
+    engineRef: engineRefRaw,
     force: parsed.booleans.get("--force") === true,
     fetcher: ctx.options.fetcher,
     platform: ctx.options.platform,
@@ -86,12 +93,16 @@ async function handleUpdateCommand(ctx: CliCommandContext): Promise<number> {
     ctx.subArgs,
     {
       booleans: ["--check", "--cli", "--force"],
-      strings: ["--proxy", "--mirror", "--source", "--engine-dir"],
+      strings: ["--proxy", "--mirror", "--source", "--engine-dir", "--engine-ref"],
     },
     "update",
   );
 
   const engineDirRaw = parsed.strings.get("--engine-dir");
+  const engineRefRaw = parsed.strings.get("--engine-ref");
+  if (engineRefRaw !== undefined) {
+    resolveEngineRef(engineRefRaw);
+  }
   const isOffline = ctx.flags.offline || isTruthyEnv(ctx.env.POB2_OFFLINE);
   const checkOnly = parsed.booleans.get("--check") === true;
   const force = parsed.booleans.get("--force") === true;
@@ -99,6 +110,14 @@ async function handleUpdateCommand(ctx: CliCommandContext): Promise<number> {
   // `--cli` compares the CLI's own version with the release channel; it reads the
   // bucket manifest only and never boots, updates or locks the engine.
   if (parsed.booleans.get("--cli") === true) {
+    if (engineRefRaw !== undefined) {
+      throw new AppError(
+        "POE2-INVALID-ARGS",
+        "InvalidArgs",
+        "Option '--engine-ref' applies to PoB2 engine updates and cannot be combined with '--cli'.",
+        { exitCode: EXIT_CODES.INVALID_ARGS },
+      );
+    }
     if (!checkOnly) {
       throw new AppError(
         "POE2-INVALID-ARGS",
@@ -150,6 +169,7 @@ async function handleUpdateCommand(ctx: CliCommandContext): Promise<number> {
           proxy: resolveProxy(parsed.strings.get("--proxy"), ctx.env),
           mirror: resolveMirror(parsed.strings.get("--mirror"), ctx.env),
           source: resolveReleaseSource(parsed.strings.get("--source"), ctx.env),
+          ...(engineRefRaw !== undefined ? { engine_ref: engineRefRaw } : {}),
         },
         daemonOptions,
       )
@@ -163,6 +183,7 @@ async function handleUpdateCommand(ctx: CliCommandContext): Promise<number> {
           proxy: parsed.strings.get("--proxy"),
           mirror: parsed.strings.get("--mirror"),
           source: parsed.strings.get("--source"),
+          engineRef: engineRefRaw,
           fetcher: ctx.options.fetcher,
           platform: ctx.options.platform,
           env: ctx.env,
@@ -297,7 +318,8 @@ export function registerLifecycleCommands(registry: CliCommandRegistry): void {
   registry.register({
     name: "bootstrap",
     summary: "Install or seed the headless PoB2 Slim LuaJIT engine.",
-    usage: "[--from-dir <dir>] [--proxy <url>] [--mirror <url>] [--source <src>] [--force]",
+    usage:
+      "[--from-dir <dir>] [--proxy <url>] [--mirror <url>] [--source <src>] [--engine-ref <branch>] [--force]",
     handler: handleBootstrapCommand,
   });
 
@@ -305,7 +327,8 @@ export function registerLifecycleCommands(registry: CliCommandRegistry): void {
     name: "update",
     summary:
       "Check for or apply PoB2 engine updates, or with '--check --cli' the CLI's own release.",
-    usage: "[--check [--cli]] [--force] [--proxy <url>] [--mirror <url>] [--source <src>]",
+    usage:
+      "[--check [--cli]] [--force] [--proxy <url>] [--mirror <url>] [--source <src>] [--engine-ref <branch>]",
     handler: handleUpdateCommand,
   });
 

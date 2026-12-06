@@ -65,6 +65,7 @@ async function handleUpdate(
       proxy: readOptionalString(params, "proxy"),
       mirror: readOptionalString(params, "mirror"),
       source: readOptionalString(params, "source"),
+      engineRef: readOptionalString(params, "engine_ref"),
       env: host.getEnv(),
       platform: host.getPlatform(),
     });
