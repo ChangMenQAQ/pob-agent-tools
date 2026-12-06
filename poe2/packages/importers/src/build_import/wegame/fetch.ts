@@ -27,7 +27,8 @@ import {
   type WeGameMethod,
 } from "./sanitize.js";
 import type { ClassSpec } from "./tables.js";
-import { WeGameTranslator } from "./translate.js";
+import { stripEnRangeParens } from "./template_tokens.js";
+import { cleanWeGameText, type WeGameStatTemplateLayer, WeGameTranslator } from "./translate.js";
 
 export const WEGAME_API_BASE =
   "https://www.wegame.com.cn/api/v1/wegame.pallas.poe2.Profile/" as const;
@@ -178,6 +179,10 @@ export async function fetchWeGameShare(
   return sanitizeWeGameResponses(responses);
 }
 
+function hasLocaleDir(dir: string): boolean {
+  return fs.existsSync(path.join(dir, "zh-rCN")) || fs.existsSync(path.join(dir, "zh-rTW"));
+}
+
 function discoverOptionalL10nDir(
   engineDir: string | undefined,
   env: Readonly<NodeJS.ProcessEnv>,
@@ -185,11 +190,11 @@ function discoverOptionalL10nDir(
   for (const envKey of [POB2_ENV_KEYS.DATA_DIR, POB2_ENV_KEYS.L10N_DIR]) {
     const raw = (env[envKey] ?? "").trim();
     if (raw.length > 0) {
-      if (fs.existsSync(path.join(raw, "zh-rCN"))) {
+      if (hasLocaleDir(raw)) {
         return raw;
       }
       const nested = path.join(raw, "Data", "poe2");
-      if (fs.existsSync(path.join(nested, "zh-rCN"))) {
+      if (hasLocaleDir(nested)) {
         return nested;
       }
     }
@@ -197,32 +202,44 @@ function discoverOptionalL10nDir(
   const effEngine = engineDir?.trim() || (env[POB2_ENV_KEYS.ENGINE_DIR] ?? "").trim();
   if (effEngine.length > 0) {
     const cand = path.join(path.dirname(effEngine), "Data", "poe2");
-    if (fs.existsSync(path.join(cand, "zh-rCN"))) {
+    if (hasLocaleDir(cand)) {
       return cand;
     }
   }
   return null;
 }
 
-function readL10nEntries(filePath: string): Readonly<Record<string, string>> {
+function readL10nEntries(filePath: string): ReadonlyArray<readonly [string, string]> {
   if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-    return {};
+    return [];
   }
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(filePath, "utf8"));
     if (!isRecord(parsed) || !isRecord(parsed.entries)) {
-      return {};
+      return [];
     }
-    const out: Record<string, string> = {};
+    const out: Array<readonly [string, string]> = [];
     for (const [k, v] of Object.entries(parsed.entries)) {
       if (typeof v === "string") {
-        out[k] = v;
+        out.push([k, v]);
       }
     }
     return out;
   } catch {
-    return {};
+    return [];
   }
+}
+
+function isBrokenTruncatedStat(zhCleaned: string, enCleaned: string): boolean {
+  return (
+    zhCleaned.length === 0 ||
+    enCleaned.length === 0 ||
+    zhCleaned === "范围内的天赋可以在" ||
+    zhCleaned.includes("\n") ||
+    zhCleaned.includes("\\n") ||
+    enCleaned.includes("\n") ||
+    enCleaned.includes("\\n")
+  );
 }
 
 /**
@@ -240,7 +257,9 @@ export function createWeGameTranslatorFromStore(
       ? getGameDataStore({ engineDir })
       : getGameDataStore());
   const l10n = s.getCraftL10n();
-  const runes = s.getRuneInstillData().runes;
+  const runeInstillData = s.getRuneInstillData();
+  const runes = runeInstillData.runes;
+  const instills = runeInstillData.instills;
   const rawGems = s.getGems();
   const baseTypeBySkillId = new Map<string, string>();
   const gameIdByGemId = new Map<string, string>();
@@ -279,9 +298,12 @@ export function createWeGameTranslatorFromStore(
 
   const validBases = Object.keys(l10n.baseToSlug);
   const validSet = new Set(validBases);
-  const zhToBase: Record<string, string> = { ...l10n.zhToBase };
-  const zhToUnique: Record<string, string> = {};
-  const zhStatsExact: Record<string, string> = {};
+  const zhToBaseMap = new Map<string, string>(Object.entries(l10n.zhToBase));
+  const zhToUniqueMap = new Map<string, string>();
+  const zhToPassiveMap = new Map<string, string>();
+  const zhStatsExactMap = new Map<string, string>();
+  const twTemplates: Array<readonly [string, string]> = [];
+  const cnTemplates: Array<readonly [string, string]> = [];
   const extraRunes: Array<{
     readonly name: string;
     readonly zhCn?: string | undefined;
@@ -297,33 +319,70 @@ export function createWeGameTranslatorFromStore(
         continue;
       }
       const isCn = loc === "zh-rCN";
-      for (const [en, zh] of Object.entries(readL10nEntries(path.join(locDir, "items.json")))) {
-        if ((validSet.size === 0 || validSet.has(en)) && (isCn || zhToBase[zh] === undefined)) {
-          zhToBase[zh] = en;
+      for (const [en, zh] of readL10nEntries(path.join(locDir, "items.json"))) {
+        if ((validSet.size === 0 || validSet.has(en)) && (isCn || !zhToBaseMap.has(zh))) {
+          zhToBaseMap.set(zh, en);
         }
         if (knownRuneNames.has(en)) {
           extraRunes.push(isCn ? { name: en, zhCn: zh } : { name: en, zhTw: zh });
         }
       }
-      for (const [en, zh] of Object.entries(readL10nEntries(path.join(locDir, "uniques.json")))) {
-        if (isCn || zhToUnique[zh] === undefined) {
-          zhToUnique[zh] = en;
+      for (const [en, zh] of readL10nEntries(path.join(locDir, "uniques.json"))) {
+        if (isCn || !zhToUniqueMap.has(zh)) {
+          zhToUniqueMap.set(zh, en);
         }
       }
-      for (const [en, zh] of Object.entries(readL10nEntries(path.join(locDir, "stats.json")))) {
-        if (!zh.includes("{") && !en.includes("{") && (isCn || zhStatsExact[zh] === undefined)) {
-          zhStatsExact[zh] = en;
+      for (const [en, zh] of readL10nEntries(path.join(locDir, "passives.json"))) {
+        const cleanZh = cleanWeGameText(zh);
+        const cleanEn = en.trim();
+        if (cleanZh.length > 0 && cleanEn.length > 0 && (isCn || !zhToPassiveMap.has(cleanZh))) {
+          zhToPassiveMap.set(cleanZh, cleanEn);
+        }
+      }
+      const targetTemplates = isCn ? cnTemplates : twTemplates;
+      for (const [en, zh] of readL10nEntries(path.join(locDir, "stats.json"))) {
+        const cleanZh = cleanWeGameText(zh);
+        const cleanEn = stripEnRangeParens(en);
+        if (isBrokenTruncatedStat(cleanZh, cleanEn)) {
+          continue;
+        }
+        if (!cleanZh.includes("{") && !cleanEn.includes("{")) {
+          if (isCn || !zhStatsExactMap.has(cleanZh)) {
+            zhStatsExactMap.set(cleanZh, cleanEn);
+          }
+        } else {
+          targetTemplates.push([cleanZh, cleanEn]);
         }
       }
     }
   }
 
+  // SSOT instills (874 anointable PoE2 Notables) override passives.json so class/ascendancy names
+  // in passives.json cannot shadow PoE2 Notables (e.g. `猎手` -> Hunter, not Huntress).
+  for (const ins of instills) {
+    const cleanZh = cleanWeGameText(ins.zhCn);
+    const cleanEn = ins.name.trim();
+    if (cleanZh.length > 0 && cleanEn.length > 0) {
+      zhToPassiveMap.set(cleanZh, cleanEn);
+    }
+  }
+
+  const zhStatTemplateLayers: WeGameStatTemplateLayer[] = [];
+  if (twTemplates.length > 0) {
+    zhStatTemplateLayers.push({ priority: 10, entries: twTemplates });
+  }
+  if (cnTemplates.length > 0) {
+    zhStatTemplateLayers.push({ priority: 20, entries: cnTemplates });
+  }
+
   return new WeGameTranslator({
     validBases,
-    zhToBase,
-    zhToUnique,
-    zhStatsExact,
+    zhToBase: Object.fromEntries(zhToBaseMap),
+    zhToUnique: Object.fromEntries(zhToUniqueMap),
+    zhToPassive: Object.fromEntries(zhToPassiveMap),
+    zhStatsExact: Object.fromEntries(zhStatsExactMap),
     zhStatTemplates: l10n.zhStatTemplates,
+    ...(zhStatTemplateLayers.length > 0 ? { zhStatTemplateLayers } : {}),
     runes: extraRunes,
     gems,
   });

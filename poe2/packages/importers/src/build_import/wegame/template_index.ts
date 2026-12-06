@@ -1,208 +1,455 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { foldHan, normalizeZhPunct, stripRichLinks } from "@pob4agents/core";
+import {
+  buildStatSkeleton,
+  LOCAL_PREFIX_RE,
+  type ParsedNumberVal,
+  type SignKind,
+  SLOT_RE,
+  type SplitTagsResult,
+  splitLeadingModTags,
+  stripDupSign,
+  stripEnRangeParens,
+  type TemplateToken,
+  tokenizeStatText,
+} from "./template_tokens.js";
 
-const SLOT_RE = /\{(\d+)\}/g;
-const PLUS_SPACE_RE = /[+\s]+/g;
+export {
+  buildStatSkeleton,
+  LOCAL_PREFIX_RE,
+  type SplitTagsResult,
+  splitLeadingModTags,
+  stripDupSign,
+};
+
 const LEADING_TO_RE = /^\d+(?:\.\d+)?%?\s+to\s+/i;
-/** The CN local-mod prefixes WeGame stat lines carry (the oracle's `_LOCAL_PREFIX_RE`). */
-export const LOCAL_PREFIX_RE = /^(?:该装备的|此物品的|此装备的|该物品的)/;
-const ROLL_RANGE_RE = / \(([0-9.+-]+)\)/g;
-const RANGE_SEPARATORS = "-–~至到";
+const EN_POE1_DEPRECATED_RE =
+  /\b(?:Critical Strike|Abyssal Sockets?|Crucible|Heist|Blighted|Delve|Sulphite|Metamorphs?|Scourge|Betrayal|Labyrinth|Harvest|Synthesised|Elder|Shaper|Maven|Watchstone|Sextant|Cluster Jewels?|Traps?|Mines?|dex|int|str)\b/i;
+const EN_MALFORMED_RE = /[@<>]|\{\}|\r|\n|\\n/;
 
-function isAsciiDigit(code: number): boolean {
-  return code >= 48 && code <= 57;
+export interface RegisterTemplateOptions {
+  readonly overwrite?: boolean | undefined;
+  readonly priority?: number | undefined;
 }
 
-function scanUnsignedNumberEnd(text: string, start: number): number {
-  let i = start;
-  while (i < text.length && isAsciiDigit(text.charCodeAt(i))) {
-    i += 1;
-  }
-  if (i === start) {
-    return start;
-  }
-  if (i + 1 < text.length && text.charCodeAt(i) === 46 && isAsciiDigit(text.charCodeAt(i + 1))) {
-    i += 1;
-    while (i < text.length && isAsciiDigit(text.charCodeAt(i))) {
-      i += 1;
-    }
-  }
-  return i;
-}
-
-function replaceNumericRanges(text: string, outVals: string[]): string {
-  let out = "";
-  let cursor = 0;
-  let i = 0;
-  const len = text.length;
-  while (i < len) {
-    if (!isAsciiDigit(text.charCodeAt(i))) {
-      i += 1;
-      continue;
-    }
-    const aStart = i;
-    const aEnd = scanUnsignedNumberEnd(text, aStart);
-    let j = aEnd;
-    while (j < len && /\s/.test(text.charAt(j))) {
-      j += 1;
-    }
-    if (j >= len || !RANGE_SEPARATORS.includes(text.charAt(j))) {
-      i = aEnd;
-      continue;
-    }
-    let k = j + 1;
-    while (k < len && /\s/.test(text.charAt(k))) {
-      k += 1;
-    }
-    if (k >= len || !isAsciiDigit(text.charCodeAt(k))) {
-      i = aEnd;
-      continue;
-    }
-    const bEnd = scanUnsignedNumberEnd(text, k);
-    out += text.slice(cursor, aStart);
-    out += "__RNG__-__RNG__";
-    outVals.push(text.slice(aStart, aEnd), text.slice(k, bEnd));
-    cursor = bEnd;
-    i = bEnd;
-  }
-  return cursor === 0 ? text : out + text.slice(cursor);
-}
-
-export interface SplitTagsResult {
-  readonly tags: string;
-  readonly body: string;
-}
-
-/**
- * Strip leading PoB2 modifier tags (e.g. `{enchant}{rune}`, `{crafted}`, `{ corrupt }`)
- * so CN normalization and template matching operate on the inner stat text.
- */
-export function splitLeadingModTags(raw: string): SplitTagsResult {
-  const trimmed = raw.trim();
-  let pos = 0;
-  while (pos < trimmed.length && trimmed.charCodeAt(pos) === 123) {
-    const close = trimmed.indexOf("}", pos + 1);
-    if (close <= pos + 1) {
-      break;
-    }
-    const nestedOpen = trimmed.indexOf("{", pos + 1);
-    if (nestedOpen !== -1 && nestedOpen < close) {
-      break;
-    }
-    pos = close + 1;
-  }
-  if (pos > 0) {
-    return { tags: trimmed.slice(0, pos), body: trimmed.slice(pos).trim() };
-  }
-  return { tags: "", body: trimmed };
-}
-
-export function stripDupSign(tmpl: string): string {
-  return tmpl.replaceAll("++", "+").replaceAll("+-", "-").replaceAll("-+", "-");
-}
-
-function cleanMarkupForPattern(raw: string): string {
-  if (!raw.includes("[") && !raw.includes(" (")) {
-    return raw;
-  }
-  const unlinked = stripRichLinks(raw);
-  return unlinked
-    .replace(ROLL_RANGE_RE, (full, inner: string) => (inner.includes("-") ? "" : full))
-    .trim();
-}
-
-export function buildStatSkeleton(text: string): {
-  readonly pat: string;
-  readonly vals: readonly string[];
-} {
-  const folded = foldHan(cleanMarkupForPattern(text)).trim();
-  const vals: string[] = [];
-  let pat: string;
-  SLOT_RE.lastIndex = 0;
-  if (folded.includes("{") && SLOT_RE.test(folded)) {
-    SLOT_RE.lastIndex = 0;
-    pat = folded.replace(SLOT_RE, "#");
-  } else {
-    // Handle `min - max` ranges first so `- max` is not captured as a negative number.
-    const rangeMarked = replaceNumericRanges(folded, vals);
-    const finalVals: string[] = [];
-    let rangeIdx = 0;
-    pat = rangeMarked.replace(/__RNG__|[+-]?\d+(?:\.\d+)?/g, (tok) => {
-      if (tok === "__RNG__") {
-        finalVals.push(vals[rangeIdx] ?? "0");
-        rangeIdx += 1;
-        return "#";
-      }
-      finalVals.push(tok);
-      return "#";
-    });
-    vals.length = 0;
-    vals.push(...finalVals);
-  }
-  pat = normalizeZhPunct(pat.replace(PLUS_SPACE_RE, "").toLowerCase());
-  return { pat, vals };
-}
+type TemplateMode = "indexed" | "hash" | "literal";
 
 interface StatTemplateEntry {
   readonly enTmpl: string;
-  readonly mode: "indexed" | "hash" | "literal";
-  readonly slotOrder: readonly number[];
+  readonly enNorm: string;
+  readonly mode: TemplateMode;
+  readonly tokens: readonly TemplateToken[];
+  readonly literalCount: number;
+  readonly priority: number;
+  readonly qualityScore: number;
+  readonly ambiguous: boolean;
+}
+
+function buildConstraintKey(tokens: readonly TemplateToken[]): string {
+  return tokens
+    .map((t) => (t.kind === "literal" ? `L:${t.sign}${t.value}` : `S:${t.sign}`))
+    .join("|");
+}
+
+function canonicalizeEnForCompare(en: string, tokens: readonly TemplateToken[]): string {
+  const slotPos = new Map<number, number>();
+  let pos = 0;
+  for (const t of tokens) {
+    if (t.kind === "slot") {
+      if (!slotPos.has(t.slotIndex)) {
+        slotPos.set(t.slotIndex, pos);
+      }
+      pos += 1;
+    } else if (t.kind === "hash") {
+      pos += 1;
+    }
+  }
+  SLOT_RE.lastIndex = 0;
+  const canonical = en.replace(SLOT_RE, (_m, g1: string) => {
+    const p = slotPos.get(Number.parseInt(g1, 10));
+    return p !== undefined ? `$${p}` : `{${g1}}`;
+  });
+  return canonical.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function isPluralVariantPair(a: string, b: string): number {
+  const stripArticles = (s: string): string[] =>
+    s
+      .replace(/\$(\d+)/g, "{#}")
+      .split(" ")
+      .filter((w) => w !== "a" && w !== "an");
+  const tokensA = stripArticles(a);
+  const tokensB = stripArticles(b);
+  if (tokensA.length !== tokensB.length) {
+    return 0;
+  }
+  let dir = 0;
+  for (let i = 0; i < tokensA.length; i += 1) {
+    const wa = tokensA[i] ?? "";
+    const wb = tokensB[i] ?? "";
+    if (wa === wb) {
+      continue;
+    }
+    if (wa === `${wb}s` || wa === `${wb}es` || (wb === "is" && wa === "are")) {
+      if (dir === -1) return 0;
+      dir = 1;
+    } else if (wb === `${wa}s` || wb === `${wa}es` || (wa === "is" && wb === "are")) {
+      if (dir === 1) return 0;
+      dir = -1;
+    } else {
+      return 0;
+    }
+  }
+  return dir;
+}
+
+const CONFLICT_OPPOSITE_PAIRS: ReadonlyArray<readonly [RegExp, RegExp]> = [
+  [/\bgains?\b/, /\bloses?\b/],
+  [/\bincreased\b/, /\breduced\b/],
+  [/\bmore\b/, /\bless\b/],
+  [/\badditional\b/, /\bfewer\b/],
+  [/\bdeals?\b/, /\btakes?\b/],
+  [/\brecover\b/, /\blose\b/],
+  [/\bcannot\b/, /\bcan\b/],
+  [/\bmaximum\b/, /\bminimum\b/],
+];
+
+const CONFLICT_DOMAIN_WORDS = [
+  "fire",
+  "cold",
+  "lightning",
+  "chaos",
+  "physical",
+  "life",
+  "mana",
+  "energy shield",
+  "spirit",
+  "strength",
+  "dexterity",
+  "intelligence",
+  "armour",
+  "evasion",
+] as const;
+
+function extractSlotSequence(canonicalEn: string): string {
+  const seq: string[] = [];
+  for (const m of canonicalEn.matchAll(/\$\d+/g)) {
+    seq.push(m[0]);
+  }
+  return seq.join(",");
+}
+
+function hasTrueSemanticConflict(a: string, b: string): boolean {
+  if (extractSlotSequence(a) !== extractSlotSequence(b)) {
+    return true;
+  }
+  for (const [r1, r2] of CONFLICT_OPPOSITE_PAIRS) {
+    if ((r1.test(a) && r2.test(b)) || (r2.test(a) && r1.test(b))) {
+      return true;
+    }
+  }
+  if (/\bcannot\b/.test(a) !== /\bcannot\b/.test(b)) {
+    return true;
+  }
+  if (/\bresistance is \$\d+%/.test(a) !== /\bresistance is \$\d+%/.test(b)) {
+    return true;
+  }
+  for (const word of CONFLICT_DOMAIN_WORDS) {
+    const re = new RegExp(`\\b${word}\\b`);
+    if (re.test(a) !== re.test(b)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function countChar(text: string, code: number): number {
+  let n = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === code) {
+      n += 1;
+    }
+  }
+  return n;
+}
+
+function scoreEnglishTemplate(en: string, zhPercentCount: number, mode: TemplateMode): number {
+  let score = 0;
+  if (mode === "indexed") {
+    score += 20;
+  } else if (mode === "hash") {
+    score += 10;
+  }
+  const enPercentCount = countChar(en, 37);
+  if (zhPercentCount > 0 && enPercentCount === zhPercentCount) {
+    score += 10;
+  } else if (zhPercentCount > 0 && enPercentCount !== zhPercentCount) {
+    score -= 10;
+  }
+  if (/\bCritical Hit\b/i.test(en)) {
+    score += 12;
+  }
+  if (/\bto (?:Fire|Cold|Lightning|Chaos|all Elemental) Resistances?\b/i.test(en)) {
+    score += 8;
+  }
+  if (/\bto (?:Strength|Dexterity|Intelligence|all Attributes)\b/i.test(en)) {
+    score += 8;
+  }
+  if (/\{\d+\}\s+of\s+(?:Life|Mana|Energy Shield)\b/i.test(en)) {
+    score -= 12;
+  }
+  if (EN_POE1_DEPRECATED_RE.test(en)) {
+    score -= 15;
+  }
+  if (/^\{\d+\}\s+(?:dex|int|str)$/i.test(en.trim())) {
+    score -= 25;
+  }
+  if (/\bResistance is \{\d+\}%/i.test(en)) {
+    score -= 6;
+  }
+  return score;
+}
+
+function isCompatibleSign(tmplSign: SignKind, valSign: SignKind): boolean {
+  if (tmplSign === "-") {
+    return valSign === "-";
+  }
+  if (tmplSign === "+") {
+    return valSign === "+" || valSign === "";
+  }
+  return true;
+}
+
+function validateIndexedSlots(tokens: readonly TemplateToken[], enTmpl: string): boolean {
+  const available = new Set<number>();
+  for (const t of tokens) {
+    if (t.kind === "slot") {
+      available.add(t.slotIndex);
+    }
+  }
+  SLOT_RE.lastIndex = 0;
+  let m = SLOT_RE.exec(enTmpl);
+  let foundInEn = false;
+  while (m !== null) {
+    foundInEn = true;
+    const idx = Number.parseInt(m[1] ?? "-1", 10);
+    if (!available.has(idx)) {
+      return false;
+    }
+    m = SLOT_RE.exec(enTmpl);
+  }
+  return foundInEn;
+}
+
+function countHashes(text: string): number {
+  let n = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 35) {
+      n += 1;
+    }
+  }
+  return n;
+}
+
+function shouldReplaceEntry(
+  existing: StatTemplateEntry,
+  incoming: StatTemplateEntry,
+  overwrite: boolean,
+): "replace" | "keep" | "ambiguous" {
+  // Hard invariant: literal templates may NEVER overwrite indexed/hash templates.
+  if (incoming.mode === "literal" && existing.mode !== "literal") {
+    return "keep";
+  }
+  if (existing.mode === "literal" && incoming.mode !== "literal") {
+    return "replace";
+  }
+  const incomingSlots = incoming.tokens.length - incoming.literalCount;
+  if (incoming.mode === "indexed" && existing.mode === "hash" && incomingSlots >= 2) {
+    return "replace";
+  }
+  if (existing.mode === "indexed" && incoming.mode === "hash" && incomingSlots >= 2) {
+    return "keep";
+  }
+  if (incoming.priority > existing.priority) {
+    return "replace";
+  }
+  if (incoming.priority < existing.priority) {
+    return "keep";
+  }
+  if (existing.enNorm === incoming.enNorm) {
+    return "keep";
+  }
+  if (overwrite) {
+    return "replace";
+  }
+  if (incoming.mode === "indexed" && existing.mode === "hash") {
+    return "replace";
+  }
+  if (existing.mode === "indexed" && incoming.mode === "hash") {
+    return "keep";
+  }
+  const pluralDir = isPluralVariantPair(incoming.enNorm, existing.enNorm);
+  if (pluralDir > 0) {
+    return "replace";
+  }
+  if (pluralDir < 0) {
+    return "keep";
+  }
+  if (incoming.qualityScore > existing.qualityScore) {
+    return "replace";
+  }
+  if (incoming.qualityScore < existing.qualityScore) {
+    return "keep";
+  }
+  if (hasTrueSemanticConflict(existing.enNorm, incoming.enNorm)) {
+    return "ambiguous";
+  }
+  return incoming.enTmpl.length < existing.enTmpl.length ? "replace" : "keep";
 }
 
 /**
- * Pure skeleton-based CN/TW -> EN stat template index fed by SSOT `poe2_craft_l10n.json.gz`.
+ * Skeleton-based CN/TW -> EN stat template index fed by SSOT `poe2_craft_l10n.json.gz`
+ * and optional runtime `Data/poe2/{zh-rTW,zh-rCN}/stats.json` overlays.
+ *
+ * Separates literal numbers from `{N}` slots, preserves `+`/`-` polarity, protects
+ * parameterized templates against literal overwrites, and guards same-level ambiguity.
  */
 export class WeGameStatTemplateIndex {
-  private readonly byPat = new Map<string, StatTemplateEntry>();
+  private readonly buckets = new Map<string, Map<string, StatTemplateEntry>>();
 
-  register(zhTmpl: string, enTmpl: string, overwrite = false): void {
-    if (zhTmpl.length === 0 || enTmpl.length === 0) {
+  register(
+    zhTmpl: string,
+    enTmpl: string,
+    overwriteOrOptions: boolean | RegisterTemplateOptions = false,
+  ): void {
+    const overwrite =
+      typeof overwriteOrOptions === "boolean"
+        ? overwriteOrOptions
+        : overwriteOrOptions.overwrite === true;
+    const priority =
+      typeof overwriteOrOptions === "boolean" ? 100 : (overwriteOrOptions.priority ?? 100);
+
+    const cleanedEn = stripEnRangeParens(enTmpl);
+    if (zhTmpl.length === 0 || cleanedEn.length === 0 || EN_MALFORMED_RE.test(cleanedEn)) {
       return;
     }
-    const { pat } = buildStatSkeleton(zhTmpl);
-    if (pat.length === 0 || (!overwrite && this.byPat.has(pat))) {
+
+    const parsed = tokenizeStatText(zhTmpl, true);
+    if (parsed.unsignedPat.length === 0) {
       return;
     }
-    const slotOrder: number[] = [];
-    SLOT_RE.lastIndex = 0;
-    let sm = SLOT_RE.exec(zhTmpl);
-    while (sm !== null) {
-      slotOrder.push(Number(sm[1]));
-      sm = SLOT_RE.exec(zhTmpl);
+
+    let hasSlot = false;
+    let hasHash = false;
+    let literalCount = 0;
+    for (const t of parsed.tokens) {
+      if (t.kind === "slot") hasSlot = true;
+      else if (t.kind === "hash") hasHash = true;
+      else literalCount += 1;
     }
-    if (slotOrder.length > 0) {
-      this.byPat.set(pat, { enTmpl, mode: "indexed", slotOrder });
+
+    let mode: TemplateMode;
+    if (hasSlot) {
+      if (!validateIndexedSlots(parsed.tokens, cleanedEn)) {
+        return;
+      }
+      mode = "indexed";
+    } else if (hasHash) {
+      const zhHashes = parsed.tokens.length - literalCount;
+      if (zhHashes !== countHashes(cleanedEn)) {
+        return;
+      }
+      mode = "hash";
+    } else {
+      SLOT_RE.lastIndex = 0;
+      if (SLOT_RE.test(cleanedEn) || cleanedEn.includes("#")) {
+        return;
+      }
+      mode = "literal";
+    }
+
+    const constraintKey = buildConstraintKey(parsed.tokens);
+    let bucket = this.buckets.get(parsed.unsignedPat);
+    if (bucket === undefined) {
+      bucket = new Map<string, StatTemplateEntry>();
+      this.buckets.set(parsed.unsignedPat, bucket);
+    }
+
+    const zhPercentCount = countChar(parsed.unsignedPat, 37);
+    const incoming: StatTemplateEntry = {
+      enTmpl: cleanedEn,
+      enNorm: canonicalizeEnForCompare(cleanedEn, parsed.tokens),
+      mode,
+      tokens: parsed.tokens,
+      literalCount,
+      priority,
+      qualityScore: scoreEnglishTemplate(cleanedEn, zhPercentCount, mode),
+      ambiguous: false,
+    };
+
+    const existing = bucket.get(constraintKey);
+    if (existing === undefined) {
+      bucket.set(constraintKey, incoming);
       return;
     }
-    if (zhTmpl.includes("#") && enTmpl.includes("#")) {
-      this.byPat.set(pat, { enTmpl, mode: "hash", slotOrder: [] });
-      return;
+
+    const decision = shouldReplaceEntry(existing, incoming, overwrite);
+    if (decision === "replace") {
+      bucket.set(constraintKey, incoming);
+    } else if (decision === "ambiguous") {
+      bucket.set(constraintKey, { ...existing, ambiguous: true });
     }
-    this.byPat.set(pat, { enTmpl, mode: "literal", slotOrder: [] });
   }
 
-  private render(entry: StatTemplateEntry, vals: readonly string[]): string | null {
+  private render(entry: StatTemplateEntry, vals: readonly ParsedNumberVal[]): string | null {
+    if (entry.ambiguous || vals.length !== entry.tokens.length) {
+      return null;
+    }
     let out: string;
     if (entry.mode === "indexed") {
-      if (vals.length !== entry.slotOrder.length) {
-        return null;
-      }
-      const bySlot = new Map<number, string>();
-      for (let i = 0; i < entry.slotOrder.length; i += 1) {
-        const sIdx = entry.slotOrder[i];
+      const bySlot = new Map<
+        number,
+        { readonly val: ParsedNumberVal; readonly tmplSign: SignKind }
+      >();
+      for (let i = 0; i < entry.tokens.length; i += 1) {
+        const tok = entry.tokens[i];
         const v = vals[i];
-        if (sIdx !== undefined && v !== undefined) {
-          bySlot.set(sIdx, v);
+        if (tok === undefined || v === undefined) {
+          return null;
+        }
+        if (tok.kind === "slot") {
+          bySlot.set(tok.slotIndex, { val: v, tmplSign: tok.sign });
         }
       }
       SLOT_RE.lastIndex = 0;
-      out = entry.enTmpl.replace(SLOT_RE, (_m, g1: string) => bySlot.get(Number(g1)) ?? "0");
+      out = entry.enTmpl.replace(SLOT_RE, (_m, g1: string, offset: number) => {
+        const bound = bySlot.get(Number.parseInt(g1, 10));
+        if (bound === undefined) {
+          return "0";
+        }
+        const prevChar = offset > 0 ? entry.enTmpl.charAt(offset - 1) : "";
+        if (bound.tmplSign !== "" && (prevChar === "+" || prevChar === "-")) {
+          return bound.val.unsigned;
+        }
+        return bound.val.signed;
+      });
     } else if (entry.mode === "hash") {
+      const hashVals: ParsedNumberVal[] = [];
+      for (let i = 0; i < entry.tokens.length; i += 1) {
+        const tok = entry.tokens[i];
+        const v = vals[i];
+        if (tok?.kind === "hash" && v !== undefined) {
+          hashVals.push(v);
+        }
+      }
       let cur = 0;
-      out = entry.enTmpl.replace(/#/g, () => {
-        const v = vals[cur];
+      out = entry.enTmpl.replace(/#/g, (_m, offset: number) => {
+        const v = hashVals[cur];
         cur += 1;
-        return v ?? "#";
+        if (v === undefined) {
+          return "#";
+        }
+        const prevChar = offset > 0 ? entry.enTmpl.charAt(offset - 1) : "";
+        return prevChar === "+" || prevChar === "-" ? v.unsigned : v.signed;
       });
     } else {
       out = entry.enTmpl;
@@ -215,12 +462,61 @@ export class WeGameStatTemplateIndex {
   }
 
   private lookupOnce(foldedLine: string): string | null {
-    const { pat, vals } = buildStatSkeleton(foldedLine);
-    const entry = this.byPat.get(pat);
-    if (entry === undefined) {
+    const parsed = tokenizeStatText(foldedLine, false);
+    const bucket = this.buckets.get(parsed.unsignedPat);
+    if (bucket === undefined) {
       return null;
     }
-    return this.render(entry, vals);
+    let best: StatTemplateEntry | null = null;
+    let bestRank = -1;
+
+    for (const entry of bucket.values()) {
+      if (entry.tokens.length !== parsed.vals.length) {
+        continue;
+      }
+      let ok = true;
+      let exactMinusMatches = 0;
+      let exactPlusMatches = 0;
+      for (let i = 0; i < entry.tokens.length; i += 1) {
+        const tok = entry.tokens[i];
+        const v = parsed.vals[i];
+        if (tok === undefined || v === undefined) {
+          ok = false;
+          break;
+        }
+        if (!isCompatibleSign(tok.sign, v.sign)) {
+          ok = false;
+          break;
+        }
+        if (tok.kind === "literal" && tok.value !== v.unsigned) {
+          ok = false;
+          break;
+        }
+        if (tok.sign === "-" && v.sign === "-") {
+          exactMinusMatches += 1;
+        } else if (tok.sign === "+" && v.sign === "+") {
+          exactPlusMatches += 1;
+        }
+      }
+      if (!ok) {
+        continue;
+      }
+      const rank =
+        exactMinusMatches * 100_000_000 +
+        entry.literalCount * 1_000_000 +
+        entry.priority * 1_000 +
+        exactPlusMatches * 10 +
+        (entry.ambiguous ? 0 : 1);
+      if (rank > bestRank) {
+        bestRank = rank;
+        best = entry;
+      }
+    }
+
+    if (best === null) {
+      return null;
+    }
+    return this.render(best, parsed.vals);
   }
 
   translate(foldedLine: string): string | null {
