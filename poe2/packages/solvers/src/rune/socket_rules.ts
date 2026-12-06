@@ -14,6 +14,13 @@ import {
   type RuneInstillCatalog,
   type RuneSlotEffect,
 } from "./catalog.js";
+import {
+  ARMOUR_TYPES,
+  CASTER_TYPES,
+  inferItemTypeFromText,
+  MARTIAL_WEAPON_TYPES,
+  matchItemTypeInText,
+} from "./item_types.js";
 
 const OVERRIDE_RE = /^this item gains bonuses from socketed items as though it was a? ?(.+)$/i;
 const IMPLICITS_RE = /^Implicits:\s*(\d+)$/i;
@@ -75,36 +82,6 @@ function sumPrecedingIntegers(text: string, suffixLower: string): number {
   }
   return sum;
 }
-
-const CASTER_TYPES: ReadonlySet<string> = new Set(["wand", "staff", "sceptre"]);
-const MARTIAL_WEAPON_TYPES: ReadonlySet<string> = new Set([
-  "bow",
-  "crossbow",
-  "quarterstaff",
-  "warstaff",
-  "one hand mace",
-  "two hand mace",
-  "spear",
-  "talisman",
-  "one hand sword",
-  "two hand sword",
-  "one hand axe",
-  "two hand axe",
-  "claw",
-  "dagger",
-  "flail",
-  "weapon",
-]);
-const ARMOUR_TYPES: ReadonlySet<string> = new Set([
-  "helmet",
-  "body armour",
-  "gloves",
-  "boots",
-  "shield",
-  "buckler",
-  "focus",
-  "armour",
-]);
 
 export interface SocketParityResult {
   readonly baseType: "weapon" | "armour" | "caster" | null;
@@ -168,40 +145,6 @@ export function parseSocketedEffectModifiers(rawText: string): readonly [number,
   return [itemPct, runePct, corePct];
 }
 
-function inferItemTypeFromText(rawText: string, baseLow: string): string {
-  const blob = `${baseLow}\n${rawText.toLowerCase()}`;
-  const pairs: ReadonlyArray<readonly [string, string]> = [
-    ["quarterstaff", "quarterstaff"],
-    ["sceptre", "sceptre"],
-    ["wand", "wand"],
-    ["staff", "staff"],
-    ["crossbow", "crossbow"],
-    ["bow", "bow"],
-    ["buckler", "buckler"],
-    ["shield", "shield"],
-    ["focus", "focus"],
-    ["spear", "spear"],
-    ["talisman", "talisman"],
-    ["two hand mace", "two hand mace"],
-    ["mace", "one hand mace"],
-    ["helmet", "helmet"],
-    ["helm", "helmet"],
-    ["boots", "boots"],
-    ["gloves", "gloves"],
-    ["body armour", "body armour"],
-    ["coat", "body armour"],
-    ["robe", "body armour"],
-    ["jacket", "body armour"],
-    ["armour", "body armour"],
-  ];
-  for (const [needle, mapped] of pairs) {
-    if (blob.includes(needle)) {
-      return mapped;
-    }
-  }
-  return "";
-}
-
 export interface ResolveAugmentTypesOptions {
   readonly itemType: string;
   readonly subType?: string | undefined;
@@ -218,11 +161,19 @@ export function resolveItemAugmentTypes(opts: ResolveAugmentTypesOptions): Socke
 
   if (itLow.length === 0) {
     itLow = inferItemTypeFromText(rawText, bnLow);
-  }
-  if (itLow === "helm") {
+  } else if (itLow === "helm") {
     itLow = "helmet";
   } else if (itLow === "body" || itLow === "chest" || itLow === "bodyarmour") {
     itLow = "body armour";
+  } else if (
+    !CASTER_TYPES.has(itLow) &&
+    !MARTIAL_WEAPON_TYPES.has(itLow) &&
+    !ARMOUR_TYPES.has(itLow)
+  ) {
+    const normalized = matchItemTypeInText(itLow);
+    if (normalized.length > 0) {
+      itLow = normalized;
+    }
   }
 
   const override = parseSocketedAugmentOverride(rawText);
