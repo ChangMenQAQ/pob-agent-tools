@@ -130,14 +130,50 @@ export function extractWeGameItemMods(
     }
 
     const parsedLines: string[] = [];
+    const trimmedLines: string[] = [];
     for (const rawLine of rawDesc.split(/\r?\n/)) {
       const trimmed = rawLine.trim();
-      if (trimmed.length === 0) {
+      if (trimmed.length > 0) {
+        trimmedLines.push(trimmed);
+      }
+    }
+    const maxWindow = Math.min(3, translator.maxMultilineLines);
+    let idx = 0;
+    while (idx < trimmedLines.length) {
+      const trimmed = trimmedLines[idx];
+      if (trimmed === undefined) {
+        idx += 1;
         continue;
+      }
+      if (maxWindow >= 2 && !hasShamanBondedMarker(trimmed)) {
+        let matchedWindow = 0;
+        const maxWinHere = Math.min(maxWindow, trimmedLines.length - idx);
+        for (let win = maxWinHere; win >= 2; win -= 1) {
+          const slice = trimmedLines.slice(idx, idx + win);
+          if (slice.some((ln) => hasShamanBondedMarker(ln))) {
+            continue;
+          }
+          const multiRes = translator.translateMultilineStat(slice.join("\n"));
+          if (multiRes.matched) {
+            for (const outLine of multiRes.translated.split("\n")) {
+              const cleanOut = outLine.trim();
+              if (cleanOut.length > 0) {
+                parsedLines.push(cleanOut);
+              }
+            }
+            matchedWindow = win;
+            break;
+          }
+        }
+        if (matchedWindow > 0) {
+          idx += matchedWindow;
+          continue;
+        }
       }
       if (hasShamanBondedMarker(trimmed)) {
         if (!isShaman) {
           warnings.add("Shaman-only Bonded rune modifier stripped for non-Shaman character.");
+          idx += 1;
           continue;
         }
         const inner = stripShamanBondedPrefix(cleanWeGameText(trimmed));
@@ -146,6 +182,7 @@ export function extractWeGameItemMods(
           warnings.add(`Untranslated mod preserved: ${inner}`);
         }
         parsedLines.push(`Bonded: ${res.translated}`);
+        idx += 1;
         continue;
       }
       const res = translator.translateStatLine(trimmed);
@@ -155,6 +192,7 @@ export function extractWeGameItemMods(
       if (res.translated.length > 0) {
         parsedLines.push(res.translated);
       }
+      idx += 1;
     }
     if (parsedLines.length === 0) {
       continue;
@@ -353,11 +391,15 @@ export function resolveWeGameItemDisplayName(
   item: Readonly<Record<string, unknown>>,
   translator: WeGameTranslator,
 ): string {
-  const rawBase =
-    readNonBlankString(item, "baseType") ?? readNonBlankString(item, "typeLine") ?? "";
-  const baseRes = translator.translateItemName(rawBase, false);
   const frameType = readOptionalNumber(item, "frameType") ?? 2;
   const rarity = RARITY_MAP[Math.trunc(frameType)] ?? "RARE";
+  const rawBaseType = readNonBlankString(item, "baseType");
+  const rawBase = rawBaseType ?? readNonBlankString(item, "typeLine") ?? "";
+  const baseRes = translator.translateItemName(
+    rawBase,
+    false,
+    rarity === "MAGIC" && rawBaseType === undefined,
+  );
   if (rarity === "RARE" || rarity === "UNIQUE") {
     const rawName = (readOptionalString(item, "name") ?? "").trim();
     const nameRes = translator.translateItemName(rawName, rarity === "UNIQUE");
@@ -378,9 +420,15 @@ export function renderWeGameItemText(
   warnings: Set<string>,
   isShaman: boolean,
 ): string {
-  const rawBase =
-    readNonBlankString(item, "baseType") ?? readNonBlankString(item, "typeLine") ?? "";
-  const baseRes = translator.translateItemName(rawBase, false);
+  const frameType = readOptionalNumber(item, "frameType") ?? 2;
+  const rarity = RARITY_MAP[Math.trunc(frameType)] ?? "RARE";
+  const rawBaseType = readNonBlankString(item, "baseType");
+  const rawBase = rawBaseType ?? readNonBlankString(item, "typeLine") ?? "";
+  const baseRes = translator.translateItemName(
+    rawBase,
+    false,
+    rarity === "MAGIC" && rawBaseType === undefined,
+  );
   if (baseRes.translated.length === 0) {
     throw new AppError(
       "POE2-IMPORT-ERROR",
@@ -395,8 +443,6 @@ export function renderWeGameItemText(
     warnings.add(`Untranslated item base preserved: ${baseRes.translated}`);
   }
 
-  const frameType = readOptionalNumber(item, "frameType") ?? 2;
-  const rarity = RARITY_MAP[Math.trunc(frameType)] ?? "RARE";
   const lines: string[] = [`Rarity: ${rarity}`];
 
   if (rarity === "RARE" || rarity === "UNIQUE") {

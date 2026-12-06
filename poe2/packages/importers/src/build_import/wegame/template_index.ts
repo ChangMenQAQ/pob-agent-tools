@@ -32,7 +32,9 @@ export {
 };
 
 const LEADING_TO_RE = /^\d+(?:\.\d+)?%?\s+to\s+/i;
-const EN_MALFORMED_RE = /[@<>]|\{\}|\r|\n/;
+const EN_MALFORMED_RE = /[@<>]|\{\}|\r/;
+const MAX_MULTILINE_ZH_LINES = 3;
+const MAX_MULTILINE_EN_LINES = 4;
 
 export interface RegisterTemplateOptions {
   readonly overwrite?: boolean | undefined;
@@ -146,6 +148,11 @@ function selectBestMatchCandidate(candidates: readonly MatchCandidate[]): MatchC
  */
 export class WeGameStatTemplateIndex {
   private readonly buckets = new Map<string, Map<string, StatTemplateEntry>>();
+  private maxMultiline = 1;
+
+  get maxMultilineLines(): number {
+    return this.maxMultiline;
+  }
 
   register(
     zhTmpl: string,
@@ -161,12 +168,23 @@ export class WeGameStatTemplateIndex {
     const preCleaned =
       typeof overwriteOrOptions !== "boolean" && overwriteOrOptions.preCleaned === true;
 
-    const cleanedEn = preCleaned ? enTmpl : stripEnRangeParens(enTmpl);
+    const cleanedEn = (preCleaned ? enTmpl : stripEnRangeParens(enTmpl)).replaceAll("\r\n", "\n");
     if (zhTmpl.length === 0 || cleanedEn.length === 0 || EN_MALFORMED_RE.test(cleanedEn)) {
       return;
     }
 
-    const parsed = tokenizeStatText(zhTmpl, true, preCleaned);
+    const normalizedZh = zhTmpl.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+    const zhLines = countChar(normalizedZh, 10) + 1;
+    const enLines = countChar(cleanedEn, 10) + 1;
+    if (
+      zhLines > MAX_MULTILINE_ZH_LINES ||
+      enLines > MAX_MULTILINE_EN_LINES ||
+      (zhLines === 1 && enLines > 1)
+    ) {
+      return;
+    }
+
+    const parsed = tokenizeStatText(normalizedZh, true, preCleaned);
     if (parsed.unsignedPat.length === 0) {
       return;
     }
@@ -232,12 +250,18 @@ export class WeGameStatTemplateIndex {
     const existing = bucket.get(constraintKey);
     if (existing === undefined) {
       bucket.set(constraintKey, incoming);
+      if (zhLines > this.maxMultiline) {
+        this.maxMultiline = zhLines;
+      }
       return;
     }
 
     const decision = shouldReplaceEntry(existing, incoming, overwrite, parsed.unsignedPat);
     if (decision === "replace") {
       bucket.set(constraintKey, incoming);
+      if (zhLines > this.maxMultiline) {
+        this.maxMultiline = zhLines;
+      }
     } else if (decision === "ambiguous") {
       bucket.set(constraintKey, { ...existing, ambiguous: true });
     }

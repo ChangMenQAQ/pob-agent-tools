@@ -303,16 +303,36 @@ function buildL10nCacheKey(twDir: string | null, cnDir: string | null): string {
   return parts.join("|");
 }
 
+function normalizeStatMultiline(raw: string): string {
+  if (!raw.includes("\r") && !raw.includes("\n")) {
+    return raw;
+  }
+  return raw
+    .replaceAll("\r\n", "\n")
+    .replaceAll("\r", "\n")
+    .split("\n")
+    .map((ln) => ln.trim())
+    .filter((ln) => ln.length > 0)
+    .join("\n");
+}
+
+function countLineBreaks(text: string): number {
+  let n = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      n += 1;
+    }
+  }
+  return n;
+}
+
 function isBrokenTruncatedStat(zhCleaned: string, enCleaned: string): boolean {
-  return (
-    zhCleaned.length === 0 ||
-    enCleaned.length === 0 ||
-    zhCleaned === "范围内的天赋可以在" ||
-    zhCleaned.includes("\r") ||
-    zhCleaned.includes("\n") ||
-    enCleaned.includes("\r") ||
-    enCleaned.includes("\n")
-  );
+  if (zhCleaned.length === 0 || enCleaned.length === 0 || zhCleaned === "范围内的天赋可以在") {
+    return true;
+  }
+  const zhLines = countLineBreaks(zhCleaned) + 1;
+  const enLines = countLineBreaks(enCleaned) + 1;
+  return zhLines > 3 || enLines > 4;
 }
 
 /**
@@ -340,6 +360,7 @@ export function createWeGameTranslatorFromStore(
 
   const l10n = s.getCraftL10n();
   const runeInstillData = s.getRuneInstillData();
+  const cnStatPatch = s.getWegameCnStatPatch();
   const runes = runeInstillData.runes;
   const instills = runeInstillData.instills;
   const rawGems = s.getGems();
@@ -381,7 +402,7 @@ export function createWeGameTranslatorFromStore(
   const validBases = Object.keys(l10n.baseToSlug);
   const validSet = new Set(validBases);
   const zhToBaseMap = new Map<string, string>(Object.entries(l10n.zhToBase));
-  const zhToUniqueMap = new Map<string, string>();
+  const zhToUniqueMap = new Map<string, string>(Object.entries(cnStatPatch.zhToUnique));
   const zhToPassiveMap = new Map<string, string>();
   const zhToInstillMap = new Map<string, string>();
   const twTemplates: Array<readonly [string, string]> = [];
@@ -429,10 +450,15 @@ export function createWeGameTranslatorFromStore(
     }
     const targetTemplates = isCn ? cnTemplates : twTemplates;
     for (const [en, zh] of readL10nEntries(path.join(locDir, "stats.json"))) {
-      const cleanZh = cleanWeGameText(zh);
-      const cleanEn = stripEnRangeParens(en);
+      const cleanZh = normalizeStatMultiline(cleanWeGameText(zh));
+      let cleanEn = normalizeStatMultiline(stripEnRangeParens(en));
       if (isBrokenTruncatedStat(cleanZh, cleanEn)) {
         continue;
+      }
+      // Single-line ZH mapped to a display-wrapped 2-line EN sentence (common in zh-rTW stats.json):
+      // collapse the mid-sentence wrap to a single space so PoB2 parses it as one mod line.
+      if (!cleanZh.includes("\n") && cleanEn.includes("\n") && countLineBreaks(cleanEn) === 1) {
+        cleanEn = cleanEn.replaceAll("\n", " ");
       }
       const hasBrace = cleanZh.includes("{") || cleanEn.includes("{");
       if (!hasBrace && (cleanZh.includes("#") || cleanEn.includes("#"))) {
@@ -465,6 +491,15 @@ export function createWeGameTranslatorFromStore(
   }
   if (cnTemplates.length > 0) {
     zhStatTemplateLayers.push({ priority: 20, entries: cnTemplates, preCleaned: true });
+  }
+  const trade2CnPatchEntries: Array<readonly [string, string]> = [];
+  for (const [zhTmpl, enTmpl] of Object.entries(cnStatPatch.templates)) {
+    if (countHashChars(zhTmpl) <= 1 && countHashChars(enTmpl) <= 1) {
+      trade2CnPatchEntries.push([zhTmpl, enTmpl]);
+    }
+  }
+  if (trade2CnPatchEntries.length > 0) {
+    zhStatTemplateLayers.push({ priority: 25, entries: trade2CnPatchEntries, preCleaned: true });
   }
 
   const translator = new WeGameTranslator({

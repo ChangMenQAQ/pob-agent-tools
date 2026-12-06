@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { foldHan, HAS_CJK_RE, ownValue, POE1_ZH_TO_POE2_ALIAS } from "@pob4agents/core";
 import {
+  buildSortedBaseSubstringIndex,
+  matchLongestBaseSubstring,
+  translateCompoundPrefixedStat,
+} from "./fallback_matchers.js";
+import {
   matchBuiltinStatPattern,
   splitLeadingModTags,
   WeGameStatTemplateIndex,
@@ -33,6 +38,7 @@ const PASSIVE_WRAP_RE = /^[【[「『"'《]+|[】\]」』"'》]+$/g;
 const BASE_PREFIX_BRIDGES: ReadonlyArray<readonly [string, string]> = [
   ["符文师匠", "Runemastered "],
   ["符文锻造", "Runeforged "],
+  ["符文", "Runeforged "],
 ];
 
 export function normWeGameKey(text: string): string {
@@ -161,6 +167,7 @@ export class WeGameTranslator {
   private readonly statsExact = new Map<string, string>();
   private readonly statTemplates = new WeGameStatTemplateIndex();
   private readonly gemsByKey = new Map<string, GemCandidate[]>();
+  private sortedBasesCache: ReadonlyArray<readonly [string, string]> | null = null;
   readonly validPoe2Bases: ReadonlySet<string>;
 
   constructor(catalog: WeGameTranslatorCatalog = {}) {
@@ -292,9 +299,21 @@ export class WeGameTranslator {
       : { translated: cleaned, matched: false };
   }
 
+  get maxMultilineLines(): number {
+    return this.statTemplates.maxMultilineLines;
+  }
+
+  private getSortedBasesForSubstring(): ReadonlyArray<readonly [string, string]> {
+    if (this.sortedBasesCache === null) {
+      this.sortedBasesCache = buildSortedBaseSubstringIndex(this.itemsByZh);
+    }
+    return this.sortedBasesCache;
+  }
+
   translateItemName(
     rawName: string,
     isUnique = false,
+    allowSubstringFallback = false,
   ): { readonly translated: string; readonly matched: boolean } {
     const cleaned = cleanWeGameText(rawName);
     if (cleaned.length === 0) {
@@ -324,6 +343,12 @@ export class WeGameTranslator {
           }
           return { translated: inner, matched: true };
         }
+      }
+    }
+    if (!isUnique && allowSubstringFallback) {
+      const subHit = matchLongestBaseSubstring(key, this.getSortedBasesForSubstring());
+      if (subHit !== null) {
+        return { translated: subHit, matched: true };
       }
     }
     const uFallback = this.uniquesByZh.get(key);
@@ -472,7 +497,39 @@ export class WeGameTranslator {
     return null;
   }
 
-  translateStatLine(rawLine: string): { readonly translated: string; readonly matched: boolean } {
+  translateMultilineStat(joinedRawLines: string): {
+    readonly translated: string;
+    readonly matched: boolean;
+  } {
+    if (!joinedRawLines.includes("\n")) {
+      return this.translateStatLine(joinedRawLines);
+    }
+    const { tags, body } = splitLeadingModTags(joinedRawLines);
+    const cleanedLines = body
+      .replaceAll("\r\n", "\n")
+      .replaceAll("\r", "\n")
+      .split("\n")
+      .map((ln) => cleanWeGameText(ln).trim())
+      .filter((ln) => ln.length > 0);
+    if (cleanedLines.length < 2) {
+      return { translated: joinedRawLines, matched: false };
+    }
+    const joinedCleaned = cleanedLines.join("\n");
+    if (!HAS_CJK_RE.test(joinedCleaned)) {
+      return { translated: `${tags}${joinedCleaned}`, matched: true };
+    }
+    const key = cleanedLines.map((ln) => normWeGameKey(ln)).join("\n");
+    const tmplHit = this.statTemplates.translate(key);
+    if (tmplHit !== null) {
+      return { translated: `${tags}${tmplHit}`, matched: true };
+    }
+    return { translated: `${tags}${joinedCleaned}`, matched: false };
+  }
+
+  private translateStatLineInternal(
+    rawLine: string,
+    depth: number,
+  ): { readonly translated: string; readonly matched: boolean } {
     const { tags, body } = splitLeadingModTags(rawLine);
     const cleaned = cleanWeGameText(body);
     if (cleaned.length === 0) {
@@ -512,7 +569,19 @@ export class WeGameTranslator {
     if (gemLevelHit !== null) {
       return { translated: `${tags}${gemLevelHit}`, matched: true };
     }
+    const compoundHit = translateCompoundPrefixedStat(
+      key,
+      (inner, nextDepth) => this.translateStatLineInternal(inner, nextDepth),
+      depth,
+    );
+    if (compoundHit !== null) {
+      return { translated: `${tags}${compoundHit}`, matched: true };
+    }
     return { translated: `${tags}${cleaned}`, matched: false };
+  }
+
+  translateStatLine(rawLine: string): { readonly translated: string; readonly matched: boolean } {
+    return this.translateStatLineInternal(rawLine, 0);
   }
 
   formatQualityLine(rawName: string, rawVal: string): string | null {

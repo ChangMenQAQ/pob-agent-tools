@@ -42,6 +42,40 @@ const NON_ELEMENT_EN_RE = /\bnon-(?:fire|cold|lightning|chaos|physical|elemental
 const TAKEN_RE = /\btaken\b/;
 const NO_NON_RE = /\b(?:no|cannot\s+deal)\s+non-/;
 const RES_IS_RE = /\bresistance is \$\d+%/;
+const ZH_EXPLICIT_ELEMENT_CHECKS: ReadonlyArray<{
+  readonly zhTokens: readonly string[];
+  readonly enRe: RegExp;
+}> = [
+  { zhTokens: ["火焰"], enRe: /\bfire\b/ },
+  { zhTokens: ["冰冷", "冰霜"], enRe: /\bcold\b/ },
+  { zhTokens: ["闪电"], enRe: /\blightning\b/ },
+  { zhTokens: ["混沌"], enRe: /\bchaos\b/ },
+  { zhTokens: ["物理"], enRe: /\bphysical\b/ },
+];
+
+/**
+ * Scores how faithfully an English candidate preserves explicit elemental/damage-type terms
+ * named in the Chinese pattern (e.g. `击中时造成火焰曝晒` prefers `Inflict Fire Exposure on Hit`
+ * over a generic `Inflict Exposure on Hit` that drops `Fire`).
+ */
+export function scoreElementPreservation(unsignedPat: string, enLower: string): number {
+  let score = 0;
+  for (const check of ZH_EXPLICIT_ELEMENT_CHECKS) {
+    let zhHas = false;
+    for (const tok of check.zhTokens) {
+      if (unsignedPat.includes(tok)) {
+        zhHas = true;
+        break;
+      }
+    }
+    if (!zhHas) {
+      continue;
+    }
+    score += check.enRe.test(enLower) ? 10 : -10;
+  }
+  return score;
+}
+
 const STARTING_POINT_CLASS_RE = /\bfrom the ([a-z]+)'s starting point\b/;
 
 const ZH_STARTING_POINT_CLASSES: ReadonlyArray<readonly [string, string]> = [
@@ -375,6 +409,14 @@ export function shouldReplaceEntry(
     if (pluralDir < 0) {
       return "keep";
     }
+  }
+  const incomingElemScore = scoreElementPreservation(unsignedPat, incomingNorm);
+  const existingElemScore = scoreElementPreservation(unsignedPat, existingNorm);
+  if (incomingElemScore > existingElemScore) {
+    return "replace";
+  }
+  if (incomingElemScore < existingElemScore) {
+    return "keep";
   }
   const incomingScore = getEntryQualityScore(incoming);
   const existingScore = getEntryQualityScore(existing);

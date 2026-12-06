@@ -68,10 +68,12 @@ function isAsciiDigit(code: number): boolean {
   return code >= 48 && code <= 57;
 }
 
+function isHorizontalWhitespace(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\r" || ch === "\u00a0" || ch === "\u3000";
+}
+
 function isWhitespace(ch: string): boolean {
-  return (
-    ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === "\u00a0" || ch === "\u3000"
-  );
+  return ch === "\n" || isHorizontalWhitespace(ch);
 }
 
 function scanUnsignedNumberEnd(text: string, start: number): number {
@@ -440,12 +442,16 @@ export function tokenizeStatText(
   preCleaned = false,
 ): TokenizedStat {
   const source = preCleaned ? raw : cleanMarkupForPattern(raw);
-  const folded = foldHan(source).trim();
+  const folded = foldHan(source).replaceAll("\r\n", "\n").replaceAll("\r", "\n").trim();
   if (!hasAnyDigitOrPlaceholder(folded, isTemplate)) {
     let compact = "";
     for (let i = 0; i < folded.length; i += 1) {
       const ch = folded.charAt(i);
-      if (!isWhitespace(ch)) {
+      if (ch === "\n") {
+        if (compact.length > 0 && !compact.endsWith("\n")) {
+          compact += "\n";
+        }
+      } else if (!isHorizontalWhitespace(ch)) {
         compact += ch;
       }
     }
@@ -468,7 +474,16 @@ export function tokenizeStatText(
 
   while (i < len) {
     const ch = folded.charAt(i);
-    if (isWhitespace(ch)) {
+    if (ch === "\n") {
+      if (unsignedOut.length > 0 && !unsignedOut.endsWith("\n")) {
+        unsignedOut += "\n";
+        signedOut += "\n";
+      }
+      lastWasNumeric = false;
+      i += 1;
+      continue;
+    }
+    if (isHorizontalWhitespace(ch)) {
       i += 1;
       continue;
     }

@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { GameDataStore } from "@pob4agents/importers";
 import {
   cleanWeGameText,
+  renderWeGameItemText,
   WeGameStatTemplateIndex,
   WeGameTranslator,
 } from "@pob4agents/importers/pure";
@@ -75,6 +76,43 @@ describe("WeGame Allocates precedence, passives cleaning, conflict disambiguatio
       assert.equal(tr.translateStatLine("配置 +5 任意属性").matched, false);
       assert.equal(tr.translateStatLine("配置 攻击技能火焰伤害提高 30%").matched, false);
       assert.equal(tr.translateStatLine("配置 击败敌人回复 10 生命").matched, false);
+
+      // Real WeGame amulet payloads: spaced Tencent CN anoint vs unspaced TW anoint
+      const cnAmuletWarnings = new Set<string>();
+      const cnAmuletText = renderWeGameItemText(
+        {
+          frameType: 2,
+          name: "测试护符",
+          baseType: "日曜项链",
+          ilvl: 82,
+          enchantMods: ["配置 反击", "配置 闪电风暴"],
+          explicitMods: ["生命上限 +68"],
+        },
+        tr,
+        cnAmuletWarnings,
+        false,
+      );
+      assert.ok(cnAmuletText.includes("{enchant}Allocates Retaliation"));
+      assert.ok(cnAmuletText.includes("{enchant}Allocates Lightning Storm"));
+      assert.equal(cnAmuletWarnings.size, 0);
+
+      const twAmuletWarnings = new Set<string>();
+      const twAmuletText = renderWeGameItemText(
+        {
+          frameType: 2,
+          name: "測試護符",
+          baseType: "日耀項鍊",
+          ilvl: 82,
+          enchantMods: ["配置反擊", "配置直擊要害"],
+          explicitMods: ["+68 最大生命"],
+        },
+        tr,
+        twAmuletWarnings,
+        false,
+      );
+      assert.ok(twAmuletText.includes("{enchant}Allocates Reprisal"));
+      assert.ok(twAmuletText.includes("{enchant}Allocates For the Jugular"));
+      assert.equal(twAmuletWarnings.size, 0);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
@@ -102,13 +140,26 @@ describe("WeGame Allocates precedence, passives cleaning, conflict disambiguatio
     idx.register("施放闪电新星", "Casts Lightning Nova", { priority: 20 });
     assert.equal(idx.translate("施放闪电新星"), "Casts Lightning Nova");
 
+    // Exposure family: when ZH names explicit element(s), preserve the specific element EN entry
+    // over a generic `Inflict Exposure on Hit` regardless of registration order.
     idx.register(
       "击中时施加火焰、冰霜和闪电曝露",
       "Inflict Fire, Cold, and Lightning Exposure on Hit",
       { priority: 20 },
     );
     idx.register("击中时施加火焰、冰霜和闪电曝露", "Inflicts Exposure on Hit", { priority: 20 });
-    assert.equal(idx.translate("击中时施加火焰、冰霜和闪电曝露"), "Inflicts Exposure on Hit");
+    assert.equal(
+      idx.translate("击中时施加火焰、冰霜和闪电曝露"),
+      "Inflict Fire, Cold, and Lightning Exposure on Hit",
+    );
+
+    idx.register("擊中時造成火焰曝曬", "Inflict Fire Exposure on Hit", { priority: 10 });
+    idx.register("擊中時造成火焰曝曬", "Inflict Exposure on Hit", { priority: 10 });
+    assert.equal(idx.translate("擊中時造成火焰曝曬"), "Inflict Fire Exposure on Hit");
+
+    idx.register("擊中時造成閃電曝曬", "Inflict Exposure on Hit", { priority: 10 });
+    idx.register("擊中時造成閃電曝曬", "Inflict Lightning Exposure on Hit", { priority: 10 });
+    assert.equal(idx.translate("擊中時造成閃電曝曬"), "Inflict Lightning Exposure on Hit");
 
     // True competing domain conflicts MUST still return null (never silent cross-element/resource error)
     idx.register("测试元素冲突 {0}%", "{0}% increased Fire Damage", { priority: 20 });
