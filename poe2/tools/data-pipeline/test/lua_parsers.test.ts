@@ -330,6 +330,41 @@ describe("PoB2 Data/*.lua Zod-validated parsers (#11)", () => {
       "Passives in Radius can be Allocated without being connected to your tree",
       "-(20-5)% to all Elemental Resistances",
     ]);
+
+    const magebloodAndUpgrade = [
+      "return {",
+      "[[",
+      "Mageblood",
+      "Utility Belt",
+      "Has Alt Variant: true",
+      "Has Alt Variant Two: true",
+      "Has Alt Variant Three: true",
+      "Selected Variant: 1",
+      "Selected Alt Variant: 2",
+      "Selected Alt Variant Two: 3",
+      "Selected Alt Variant Three: 4",
+      "Allow Duplicate Variants: true",
+      "Has Variants: true",
+      "Selected Variants: 1,2",
+      "Unreleased: true",
+      "Upgrade: Upgraded from Base Belt",
+      "Variant: Legacy of Amethyst",
+      "Variant: Legacy of Basalt",
+      "League: Runes of Aldur",
+      "{variant:1}Legacy of Amethyst",
+      "{variant:2}Legacy of Basalt",
+      "]],",
+      "}",
+    ].join("\r\n");
+
+    const parsedBelt = parseUniquesLua(magebloodAndUpgrade, "Belt");
+    assert.equal(parsedBelt.length, 1);
+    const mb = parsedBelt[0];
+    assert.ok(mb !== undefined);
+    assert.equal(mb.name, "Mageblood");
+    assert.equal(mb.league, "Runes of Aldur");
+    assert.equal(mb.variantCount, 2);
+    assert.deepEqual(mb.mods, ["{variant:1}Legacy of Amethyst", "{variant:2}Legacy of Basalt"]);
   });
 
   it("enforces PoE1 dormant currency blacklist and reverse display_tier ordering on Essences.lua", () => {

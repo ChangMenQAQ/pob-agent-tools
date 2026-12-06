@@ -292,10 +292,15 @@ export function parseBasesLua(source: string): Pob2BaseItem[] {
 
 const UNIQUE_METADATA_PREFIXES: readonly string[] = [
   "Selected Variant:",
+  "Selected Variants:",
   "Selected Alt Variant",
+  "Has Variants:",
   "Has Alt Variant",
+  "Allow Duplicate Variants:",
   "Limited to:",
   "Radius:",
+  "Unreleased:",
+  "Upgrade:",
   "Implicits:",
   "Requires ",
   "LevelReq:",
