@@ -147,7 +147,7 @@ function formatBoundedCommitResult(
   if (Buffer.byteLength(text, "utf8") <= limit) {
     return { content: [{ type: "text", text }] };
   }
-  return formatToolSuccess(receipt, limit);
+  return formatToolSuccess({ ...receipt, committed: true }, limit);
 }
 
 /**

@@ -317,8 +317,12 @@ function buildTruncatedJsonEnvelope(
       if (typeof val === "boolean" || typeof val === "number") {
         tryAttachEnvelopeField(envelope, key, val, limit);
       } else if (typeof val === "string") {
-        const capped = sliceUtf8ToBytes(val, Math.min(256, Math.max(32, Math.floor(limit / 4))));
-        tryAttachEnvelopeField(envelope, key, capped, limit);
+        if (key === "tradeUrl") {
+          tryAttachEnvelopeField(envelope, key, val, limit);
+        } else {
+          const capped = sliceUtf8ToBytes(val, Math.min(256, Math.max(32, Math.floor(limit / 4))));
+          tryAttachEnvelopeField(envelope, key, capped, limit);
+        }
       }
     }
   }
@@ -464,10 +468,25 @@ export function formatToolSuccess(payload: unknown, maxResponseBytes: number): C
   };
 }
 
+function sliceJsonEscapedStringToBytes(text: string, maxJsonInnerBytes: number): string {
+  const budget = Math.max(0, Math.trunc(maxJsonInnerBytes));
+  let bytes = 0;
+  let cutIndex = 0;
+  for (const ch of text) {
+    const encodedBytes = Buffer.byteLength(JSON.stringify(ch), "utf8") - 2;
+    if (bytes + encodedBytes > budget) {
+      break;
+    }
+    bytes += encodedBytes;
+    cutIndex += ch.length;
+  }
+  return text.slice(0, cutIndex);
+}
+
 export function formatToolError(err: unknown, maxResponseBytes: number): CallToolResult {
   const limit = normalizeResponseLimit(maxResponseBytes);
   const code = classifyErrorCode(err);
-  let message = sanitizeErrorMessage(err);
+  const message = sanitizeErrorMessage(err);
   let payload = JSON.stringify({ ok: false, error: { code, message } });
   if (Buffer.byteLength(payload, "utf8") > limit) {
     const emptyPayload = JSON.stringify({ ok: false, error: { code, message: "" } });
@@ -479,13 +498,8 @@ export function formatToolError(err: unknown, maxResponseBytes: number): CallToo
       };
     }
     const msgBudget = Math.max(0, limit - emptyBytes);
-    message = sliceUtf8ToBytes(message, msgBudget);
-    payload = JSON.stringify({ ok: false, error: { code, message } });
-    // JSON escaping (e.g. quotes/backslashes) can expand bytes beyond raw UTF-8 length; trim safely.
-    while (Buffer.byteLength(payload, "utf8") > limit && message.length > 0) {
-      message = sliceUtf8ToBytes(message, Math.max(0, Buffer.byteLength(message, "utf8") - 8));
-      payload = JSON.stringify({ ok: false, error: { code, message } });
-    }
+    const trimmedMessage = sliceJsonEscapedStringToBytes(message, msgBudget);
+    payload = JSON.stringify({ ok: false, error: { code, message: trimmedMessage } });
   }
   return {
     content: [{ type: "text", text: payload }],

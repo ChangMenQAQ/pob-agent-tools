@@ -2,6 +2,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerResponse } from "node:http";
 import { isRecord, readOptionalString } from "@pob4agents/core";
+import { POE2_MCP_TOOL_NAMES } from "../tools/register.js";
 
 export interface AccessLogEntry {
   readonly ts: string;
@@ -40,11 +41,85 @@ export function runWithMcpExchangeLogRecorder<T>(
   return mcpExchangeLogStorage.run(recorder, fn);
 }
 
+export function hasActiveMcpExchangeLogRecorder(): boolean {
+  return mcpExchangeLogStorage.getStore() !== undefined;
+}
+
 export function recordMcpExchangeLogMeta(meta: McpExchangeLogMeta): void {
   mcpExchangeLogStorage.getStore()?.(meta);
 }
 
 const MAX_LOG_TOKEN_CHARS = 128;
+
+const KNOWN_ACCESS_LOG_PATHS: ReadonlySet<string> = new Set([
+  "/mcp",
+  "/health",
+  "/oauth/authorize",
+  "/oauth/login",
+  "/oauth/token",
+  "/oauth/register",
+  "/oauth/revoke",
+  "/oauth/callback/github",
+  "/oauth/callback/google",
+  "/.well-known/oauth-protected-resource",
+  "/.well-known/oauth-protected-resource/mcp",
+  "/.well-known/oauth-authorization-server",
+]);
+
+const KNOWN_PROTOCOL_VERSIONS: ReadonlySet<string> = new Set([
+  "2026-07-28",
+  "2025-11-25",
+  "2025-06-18",
+  "2025-03-26",
+  "2024-11-05",
+]);
+
+const KNOWN_MCP_METHODS: ReadonlySet<string> = new Set([
+  "initialize",
+  "notifications/initialized",
+  "notifications/cancelled",
+  "ping",
+  "server/discover",
+  "tools/list",
+  "tools/call",
+  "resources/list",
+  "resources/read",
+  "resources/templates/list",
+  "prompts/list",
+  "prompts/get",
+  "logging/setLevel",
+  "completion/complete",
+]);
+
+const KNOWN_TOOL_NAMES: ReadonlySet<string> = new Set(POE2_MCP_TOOL_NAMES);
+
+export function normalizeAccessLogPath(pathname: string): string {
+  return KNOWN_ACCESS_LOG_PATHS.has(pathname) ? pathname : "<unmatched>";
+}
+
+export function normalizeLogProtocolVersion(raw: string | null | undefined): string | null {
+  const token = sanitizeLogToken(raw);
+  if (token === null) {
+    return null;
+  }
+  return KNOWN_PROTOCOL_VERSIONS.has(token) ? token : "<unknown>";
+}
+
+function normalizeLogRpcMethod(raw: string | null | undefined): string | null {
+  const token = sanitizeLogToken(raw);
+  if (token === null) {
+    return null;
+  }
+  return KNOWN_MCP_METHODS.has(token) ? token : "<unknown>";
+}
+
+function normalizeLogToolName(raw: string | null | undefined): string | null {
+  const token = sanitizeLogToken(raw);
+  if (token === null) {
+    return null;
+  }
+  return KNOWN_TOOL_NAMES.has(token) ? token : "<unknown>";
+}
 
 export function sanitizeLogToken(raw: string | null | undefined): string | null {
   if (raw === undefined || raw === null) {
@@ -154,41 +229,45 @@ export function extractRequestMcpHints(
   readonly rpcMethod: string | null;
   readonly toolName: string | null;
 } {
-  let protocolVersion = sanitizeLogToken(request.headers.get("mcp-protocol-version"));
-  let rpcMethod = sanitizeLogToken(request.headers.get("mcp-method"));
-  let toolName = sanitizeLogToken(request.headers.get("mcp-name"));
+  let rawProtocolVersion = sanitizeLogToken(request.headers.get("mcp-protocol-version"));
+  let rawRpcMethod = sanitizeLogToken(request.headers.get("mcp-method"));
+  let rawToolName = sanitizeLogToken(request.headers.get("mcp-name"));
 
   if (isRecord(parsedBody)) {
     const bodyMethod = readOptionalString(parsedBody, "method");
-    if (rpcMethod === null && bodyMethod !== undefined) {
-      rpcMethod = sanitizeLogToken(bodyMethod);
+    if (rawRpcMethod === null && bodyMethod !== undefined) {
+      rawRpcMethod = sanitizeLogToken(bodyMethod);
     }
     const params = isRecord(parsedBody.params) ? parsedBody.params : null;
     if (params !== null) {
-      if (toolName === null && rpcMethod === "tools/call") {
+      if (rawToolName === null && rawRpcMethod === "tools/call") {
         const name = readOptionalString(params, "name");
         if (name !== undefined) {
-          toolName = sanitizeLogToken(name);
+          rawToolName = sanitizeLogToken(name);
         }
       }
-      if (protocolVersion === null) {
+      if (rawProtocolVersion === null) {
         const initVer = readOptionalString(params, "protocolVersion");
         if (initVer !== undefined) {
-          protocolVersion = sanitizeLogToken(initVer);
+          rawProtocolVersion = sanitizeLogToken(initVer);
         } else if (isRecord(params._meta)) {
           const metaVer = readOptionalString(
             params._meta,
             "io.modelcontextprotocol/protocolVersion",
           );
           if (metaVer !== undefined) {
-            protocolVersion = sanitizeLogToken(metaVer);
+            rawProtocolVersion = sanitizeLogToken(metaVer);
           }
         }
       }
     }
   }
 
-  return { protocolVersion, rpcMethod, toolName };
+  return {
+    protocolVersion: normalizeLogProtocolVersion(rawProtocolVersion),
+    rpcMethod: normalizeLogRpcMethod(rawRpcMethod),
+    toolName: normalizeLogToolName(rawToolName),
+  };
 }
 
 function extractToolErrorCodeFromText(text: string): string | null {
@@ -204,6 +283,46 @@ function extractToolErrorCodeFromText(text: string): string | null {
     // Non-JSON tool error text; fall back to generic tool_error code.
   }
   return "tool_error";
+}
+
+function inspectSingleRpcRecord(
+  record: Readonly<Record<string, unknown>>,
+  status: number,
+  httpError: boolean,
+): { readonly isError: boolean; readonly errorCode: string | null } {
+  if (isRecord(record.error)) {
+    const numCode = typeof record.error.code === "number" ? record.error.code : null;
+    const strCode = readOptionalString(record.error, "code");
+    const code =
+      numCode !== null
+        ? `jsonrpc:${numCode}`
+        : strCode !== undefined
+          ? sanitizeLogToken(strCode)
+          : `http:${status}`;
+    return { isError: true, errorCode: code };
+  }
+
+  if (isRecord(record.result) && record.result.isError === true) {
+    const content = Array.isArray(record.result.content) ? record.result.content : [];
+    const first = content[0];
+    if (isRecord(first) && typeof first.text === "string") {
+      return {
+        isError: true,
+        errorCode: extractToolErrorCodeFromText(first.text),
+      };
+    }
+    return { isError: true, errorCode: "tool_error" };
+  }
+
+  if (httpError) {
+    const errField = readOptionalString(record, "error");
+    return {
+      isError: true,
+      errorCode: errField !== undefined ? sanitizeLogToken(errField) : `http:${status}`,
+    };
+  }
+
+  return { isError: false, errorCode: null };
 }
 
 export function inspectMcpResponsePayload(
@@ -233,6 +352,22 @@ export function inspectMcpResponsePayload(
     };
   }
 
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) {
+      if (!isRecord(item)) {
+        continue;
+      }
+      const res = inspectSingleRpcRecord(item, status, false);
+      if (res.isError) {
+        return res;
+      }
+    }
+    return {
+      isError: httpError,
+      errorCode: httpError ? `http:${status}` : null,
+    };
+  }
+
   if (!isRecord(parsed)) {
     return {
       isError: httpError,
@@ -240,39 +375,7 @@ export function inspectMcpResponsePayload(
     };
   }
 
-  if (isRecord(parsed.error)) {
-    const numCode = typeof parsed.error.code === "number" ? parsed.error.code : null;
-    const strCode = readOptionalString(parsed.error, "code");
-    const code =
-      numCode !== null
-        ? `jsonrpc:${numCode}`
-        : strCode !== undefined
-          ? sanitizeLogToken(strCode)
-          : `http:${status}`;
-    return { isError: true, errorCode: code };
-  }
-
-  if (isRecord(parsed.result) && parsed.result.isError === true) {
-    const content = Array.isArray(parsed.result.content) ? parsed.result.content : [];
-    const first = content[0];
-    if (isRecord(first) && typeof first.text === "string") {
-      return {
-        isError: true,
-        errorCode: extractToolErrorCodeFromText(first.text),
-      };
-    }
-    return { isError: true, errorCode: "tool_error" };
-  }
-
-  if (httpError) {
-    const errField = readOptionalString(parsed, "error");
-    return {
-      isError: true,
-      errorCode: errField !== undefined ? sanitizeLogToken(errField) : `http:${status}`,
-    };
-  }
-
-  return { isError: false, errorCode: null };
+  return inspectSingleRpcRecord(parsed, status, httpError);
 }
 
 export function formatAccessLogLine(entry: AccessLogEntry): string {

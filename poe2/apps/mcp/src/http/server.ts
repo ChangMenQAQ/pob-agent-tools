@@ -17,6 +17,8 @@ import {
   type AccessLogSink,
   attachResponseByteCounter,
   type McpExchangeLogMeta,
+  normalizeAccessLogPath,
+  normalizeLogProtocolVersion,
   runWithMcpExchangeLogRecorder,
   sanitizeLogToken,
 } from "./access_log.js";
@@ -275,12 +277,12 @@ function emitHttpAccessLog(params: {
   params.sink({
     ts: new Date().toISOString(),
     method: params.method,
-    path: params.pathname,
+    path: normalizeAccessLogPath(params.pathname),
     status,
     durationMs: Math.max(0, Math.round(performance.now() - params.startedMs)),
     clientIp: params.clientIp,
     accept: params.accept,
-    protocolVersion: meta?.protocolVersion ?? params.protoHeader,
+    protocolVersion: meta?.protocolVersion ?? normalizeLogProtocolVersion(params.protoHeader),
     rpcMethod: meta?.rpcMethod ?? null,
     toolName: meta?.toolName ?? null,
     isError,
@@ -423,12 +425,16 @@ async function dispatchHttpRequest(
       auth: authContextToSdkAuthInfo(authResult.auth),
       [Symbol.asyncIterator]: () => iterateRequestBodyGracefully(req),
     };
-    await runWithMcpExchangeLogRecorder(
-      (meta) => {
-        mcpLogSlot.meta = meta;
-      },
-      () => deps.nodeMcpHandler(wrappedReq, res),
-    );
+    if (deps.onAccessLog !== undefined) {
+      await runWithMcpExchangeLogRecorder(
+        (meta) => {
+          mcpLogSlot.meta = meta;
+        },
+        () => deps.nodeMcpHandler(wrappedReq, res),
+      );
+    } else {
+      await deps.nodeMcpHandler(wrappedReq, res);
+    }
     if (res.statusCode === 413 && !req.destroyed) {
       // Drain in-flight kernel recv buffer while flushing 413 so peers see 413 instead of TCP RST,
       // then hard-destroy if the peer does not close promptly.
@@ -441,7 +447,11 @@ async function dispatchHttpRequest(
       killTimer.unref();
     }
   } catch (err) {
-    deps.onError?.(err instanceof Error ? err : new Error(String(err)));
+    try {
+      deps.onError?.(err instanceof Error ? err : new Error(String(err)));
+    } catch {
+      // Never let a faulty error sink prevent writing the 500 response.
+    }
     directErrorCode = "http:500";
     if (!res.headersSent) {
       const extra = pathname === "/mcp" ? buildMcpCorsHeaders(deps.config) : {};
@@ -450,19 +460,27 @@ async function dispatchHttpRequest(
       res.end();
     }
   } finally {
-    emitHttpAccessLog({
-      sink: deps.onAccessLog,
-      res,
-      startedMs,
-      method,
-      pathname,
-      clientIp,
-      accept: acceptHeader,
-      protoHeader,
-      directErrorCode,
-      mcpMeta: mcpLogSlot.meta,
-      writtenBytes: getWrittenBytes(),
-    });
+    try {
+      emitHttpAccessLog({
+        sink: deps.onAccessLog,
+        res,
+        startedMs,
+        method,
+        pathname,
+        clientIp,
+        accept: acceptHeader,
+        protoHeader,
+        directErrorCode,
+        mcpMeta: mcpLogSlot.meta,
+        writtenBytes: getWrittenBytes(),
+      });
+    } catch (logErr) {
+      try {
+        deps.onError?.(logErr instanceof Error ? logErr : new Error(String(logErr)));
+      } catch {
+        // Never allow logging sink errors to escape finally and crash the server.
+      }
+    }
   }
 }
 
@@ -559,7 +577,13 @@ export async function startMcpHttpServer(
   };
 
   const httpServer = http.createServer((req, res) => {
-    void dispatchHttpRequest(req, res, deps);
+    void dispatchHttpRequest(req, res, deps).catch((err) => {
+      try {
+        deps.onError?.(err instanceof Error ? err : new Error(String(err)));
+      } catch {
+        // Last-resort unhandled rejection guard.
+      }
+    });
   });
 
   await new Promise<void>((resolve, reject) => {

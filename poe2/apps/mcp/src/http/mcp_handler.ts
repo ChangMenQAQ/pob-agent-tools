@@ -14,6 +14,7 @@ import { createPoe2McpServer } from "../tools/register.js";
 import type { McpRuntimeServices } from "../tools/types.js";
 import {
   extractRequestMcpHints,
+  hasActiveMcpExchangeLogRecorder,
   inspectMcpResponsePayload,
   recordMcpExchangeLogMeta,
 } from "./access_log.js";
@@ -29,6 +30,7 @@ export interface DualEraMcpHandlerOptions {
 }
 
 const LEGACY_ALLOW_HEADER = "POST, OPTIONS" as const;
+const SHUTDOWN_HEADERS: Readonly<Record<string, string>> = { Connection: "close" };
 
 function jsonRpcErrorResponse(
   status: number,
@@ -72,6 +74,9 @@ function normalizeLegacyAcceptRequest(request: Request): Request {
 }
 
 async function peekJsonBodyForLog(request: Request, parsedBody?: unknown): Promise<unknown> {
+  if (!hasActiveMcpExchangeLogRecorder()) {
+    return undefined;
+  }
   if (parsedBody !== undefined) {
     return parsedBody;
   }
@@ -97,6 +102,9 @@ async function finalizeLoggedResponse(
   parsedBody: unknown,
   response: Response,
 ): Promise<Response> {
+  if (!hasActiveMcpExchangeLogRecorder()) {
+    return response;
+  }
   const hints = extractRequestMcpHints(request, parsedBody);
   const contentType = response.headers.get("content-type");
   if (response.body === null) {
@@ -158,11 +166,16 @@ export function createDualEraMcpHandler(
     ...(options.onerror !== undefined ? { onerror: options.onerror } : {}),
   });
   const inflightLegacy = new Set<() => Promise<void>>();
+  const closingController = new AbortController();
+  let closing = false;
 
   const handleLegacy = async (
     request: Request,
     reqOptions?: McpHandlerRequestOptions,
   ): Promise<Response> => {
+    if (closing) {
+      return jsonRpcErrorResponse(503, -32000, "Server is shutting down.", SHUTDOWN_HEADERS);
+    }
     if (request.method.toUpperCase() !== "POST") {
       return jsonRpcErrorResponse(405, -32000, "Method not allowed.", {
         Allow: LEGACY_ALLOW_HEADER,
@@ -186,13 +199,20 @@ export function createDualEraMcpHandler(
       ...(reqOptions?.authInfo !== undefined ? { authInfo: reqOptions.authInfo } : {}),
       requestInfo: normalizedReq,
     });
+    if (closing) {
+      await server.close().catch(() => {});
+      return jsonRpcErrorResponse(503, -32000, "Server is shutting down.", SHUTDOWN_HEADERS);
+    }
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
       maxRequestBodySize,
     });
     if (options.onerror !== undefined) {
-      transport.onerror = options.onerror;
+      const reportError = options.onerror;
+      transport.onerror = (err) => {
+        reportError(err instanceof SyntaxError ? new Error("Invalid JSON request body") : err);
+      };
     }
 
     let teardownPromise: Promise<void> | null = null;
@@ -206,20 +226,32 @@ export function createDualEraMcpHandler(
     };
     inflightLegacy.add(teardown);
 
-    let onAbort: (() => void) | null = null;
+    let onClientAbort: (() => void) | null = null;
+    let onClosingAbort: (() => void) | null = null;
     const abortPromise = new Promise<Response>((resolve) => {
-      onAbort = () => {
+      onClientAbort = () => {
         void teardown();
         resolve(new Response(null, { status: 499 }));
       };
-      signal.addEventListener("abort", onAbort, { once: true });
+      onClosingAbort = () => {
+        void teardown();
+        resolve(jsonRpcErrorResponse(503, -32000, "Server is shutting down.", SHUTDOWN_HEADERS));
+      };
+      signal.addEventListener("abort", onClientAbort, { once: true });
+      closingController.signal.addEventListener("abort", onClosingAbort, { once: true });
     });
 
     try {
+      if (closing) {
+        return jsonRpcErrorResponse(503, -32000, "Server is shutting down.");
+      }
       if (signal.aborted) {
         return new Response(null, { status: 499 });
       }
       await server.connect(transport);
+      if (closing) {
+        return jsonRpcErrorResponse(503, -32000, "Server is shutting down.");
+      }
       if (signal.aborted) {
         return new Response(null, { status: 499 });
       }
@@ -230,8 +262,11 @@ export function createDualEraMcpHandler(
       handlePromise.catch(() => {});
       return await Promise.race([handlePromise, abortPromise]);
     } finally {
-      if (onAbort !== null) {
-        signal.removeEventListener("abort", onAbort);
+      if (onClientAbort !== null) {
+        signal.removeEventListener("abort", onClientAbort);
+      }
+      if (onClosingAbort !== null) {
+        closingController.signal.removeEventListener("abort", onClosingAbort);
       }
       await teardown();
     }
@@ -249,9 +284,13 @@ export function createDualEraMcpHandler(
       return finalizeLoggedResponse(request, parsedForLog, response);
     },
     close: async () => {
+      if (!closing) {
+        closing = true;
+        closingController.abort();
+      }
       const legacyClosers = [...inflightLegacy].map((fn) => fn().catch(() => {}));
       inflightLegacy.clear();
-      await Promise.all([modernHandler.close(), ...legacyClosers]);
+      await Promise.allSettled([modernHandler.close(), ...legacyClosers]);
     },
   };
 }
