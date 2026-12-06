@@ -202,10 +202,14 @@ describe("WeGame stat template index collision, polarity, slot separation, and d
       "15% increased Chaos Damage per 25 Intelligence from Allocated Passives in Radius",
     );
 
-    // P1-1: `no X` vs `no non-X` conflict on zero-placeholder stats
+    // Non-element guard rejects corrupted `Deal no Non-Cold damage` on `不造成冰霜伤害`,
+    // preserving `Deal no Cold Damage`; genuine `no X` vs `no non-X` ambiguity still returns null.
     idx.register("不造成冰霜伤害", "Deal no Cold Damage", { priority: 20 });
     idx.register("不造成冰霜伤害", "Deal no Non-Cold damage", { priority: 20 });
-    assert.equal(idx.translate("不造成冰霜伤害"), null);
+    assert.equal(idx.translate("不造成冰霜伤害"), "Deal no Cold Damage");
+    idx.register("不造成非某类测试伤害", "Deal no Test Damage", { priority: 20 });
+    idx.register("不造成非某类测试伤害", "Deal no Non-Test Damage", { priority: 20 });
+    assert.equal(idx.translate("不造成非某类测试伤害"), null);
 
     // P1-1: starting-point class contradiction rejected & conflicting classes flagged ambiguous
     idx.register(
@@ -525,9 +529,9 @@ describe("WeGame stat template index collision, polarity, slot separation, and d
         "Passives in Radius of Zealot's Oath can be Allocated without being connected to your tree",
       );
 
-      // P1-1: stats.json zero-placeholder lines go through priority + conflict guard,
+      // Zero-placeholder stats.json lines reject corrupted Non-Cold entries cleanly,
       // single-# templates load safely, and >=2-# positional templates are rejected
-      assert.equal(tr.translateStatLine("不造成冰霜伤害").matched, false);
+      assert.equal(tr.translateStatLine("不造成冰霜伤害").translated, "Deal no Cold Damage");
       assert.equal(tr.translateStatLine("击中时击退敌人").translated, "Knocks Enemies Back on Hit");
       assert.equal(
         tr.translateStatLine("合成井号法术伤害提高 32%").translated,

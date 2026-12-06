@@ -309,6 +309,10 @@ export const DEFAULT_QUEST_OPTION_KEYS: readonly string[] = [
   "questInterlude 2QimahSeven Pillars",
 ] as const;
 
+/**
+ * Maps WeGame CN/TW `品质（X词缀）` quality descriptors to `Quality (<Descriptor> Modifiers)`
+ * item text strings (distinct from PoB2 `Item.lua` `catalystList` item names like Flesh/Neural/Necrotic).
+ */
 export const CATALYST_ZH_TO_EN: Readonly<Record<string, string>> = {
   火焰: "Fire",
   冰霜: "Cold",

@@ -7,9 +7,10 @@ export const LOCAL_PREFIX_RE = /^(?:该装备的|此物品的|此装备的|该�
 const RANGE_SEPARATORS = "-–~至到";
 
 /**
- * Exhaustive set of known GGG variant-range parentheticals from `Data/poe2/{zh-rCN,zh-rTW}/stats.json`
- * (Timeless Jewel conquerors, Controlled Metamorphosis ring range, Shaper Memory, Animated Weapons).
- * Explicitly allowlisted so general hyphenated parentheticals like `(Two-Handed Weapons)` are never stripped.
+ * Explicit set of Timeless Jewel conqueror variant-range parentheticals from
+ * `Data/poe2/{zh-rCN,zh-rTW}/stats.json`. Kept narrow so semantic parentheticals
+ * such as `(Two-Handed Weapons)`, `（极小-巨大环形范围）`, and `（幻化武器-幽狼）`
+ * are preserved intact.
  */
 const KNOWN_ZH_VARIANT_RANGES: ReadonlySet<string> = new Set([
   "阿华纳-夏巴夸亚",
@@ -26,12 +27,6 @@ const KNOWN_ZH_VARIANT_RANGES: ReadonlySet<string> = new Set([
   "沃拉娜-奥尔罗斯",
   "阿曼娜姆-乌拉曼",
   "阿姆纳姆-乌拉曼",
-  "极小-巨大环形范围",
-  "极小-巨大范围",
-  "塑界者的绝望-塑界者的怒火",
-  "塑界者的绝望-塑界者的愤怒",
-  "幻化武器-幽狼",
-  "幻化武器-活体闪电",
 ]);
 
 const KNOWN_EN_VARIANT_RANGES: ReadonlySet<string> = new Set([
@@ -42,10 +37,6 @@ const KNOWN_EN_VARIANT_RANGES: ReadonlySet<string> = new Set([
   "cadiro-victario",
   "vorana-olroth",
   "amanamu-ulaman",
-  "very small-massive ring",
-  "shaper's despair-shaper's ire",
-  "animated weapons-summoned spectral wolves",
-  "animated weapons-living lightning",
 ]);
 
 export type SignKind = "" | "+" | "-";
@@ -415,17 +406,57 @@ export function stripDupSign(tmpl: string): string {
     .replaceAll("--", "-");
 }
 
+const EMPTY_TOKENS: readonly TemplateToken[] = [];
+const EMPTY_VALS: readonly ParsedNumberVal[] = [];
+
 function cleanMarkupForPattern(raw: string): string {
+  if (!raw.includes("[") && !raw.includes("(") && !raw.includes("（")) {
+    return raw;
+  }
   const unlinked = raw.includes("[") ? stripRichLinks(raw) : raw;
   return stripWeGameRangeParens(unlinked);
+}
+
+function hasAnyDigitOrPlaceholder(text: string, isTemplate: boolean): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (isAsciiDigit(code)) {
+      return true;
+    }
+    if (isTemplate && (code === 123 || code === 35)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
  * Linear-time tokenizer separating range separators from unary `+`/`-` polarity
  * and separating literal numbers from `{N}` slots / `#` placeholders.
  */
-export function tokenizeStatText(raw: string, isTemplate: boolean): TokenizedStat {
-  const folded = foldHan(cleanMarkupForPattern(raw)).trim();
+export function tokenizeStatText(
+  raw: string,
+  isTemplate: boolean,
+  preCleaned = false,
+): TokenizedStat {
+  const source = preCleaned ? raw : cleanMarkupForPattern(raw);
+  const folded = foldHan(source).trim();
+  if (!hasAnyDigitOrPlaceholder(folded, isTemplate)) {
+    let compact = "";
+    for (let i = 0; i < folded.length; i += 1) {
+      const ch = folded.charAt(i);
+      if (!isWhitespace(ch)) {
+        compact += ch;
+      }
+    }
+    const pat = normalizeZhPunct(compact.toLowerCase());
+    return {
+      unsignedPat: pat,
+      signedPat: pat,
+      tokens: EMPTY_TOKENS,
+      vals: EMPTY_VALS,
+    };
+  }
   const tokens: TemplateToken[] = [];
   const vals: ParsedNumberVal[] = [];
   const closeCursor: CloseCursor = { nextClose: -1 };

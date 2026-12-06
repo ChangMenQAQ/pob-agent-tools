@@ -5,6 +5,7 @@ import {
   AppError,
   EXIT_CODES,
   POB2_ENV_KEYS,
+  stripRichLinks,
   trimTrailingChars,
   validateUrl,
 } from "@pob4agents/core";
@@ -258,15 +259,55 @@ function countHashChars(text: string): number {
   return n;
 }
 
+const L10N_FILES = ["items.json", "uniques.json", "passives.json", "stats.json"] as const;
+const MAX_TRANSLATOR_CACHE_PER_STORE = 8;
+const TRANSLATOR_STORE_CACHE = new WeakMap<GameDataStore, Map<string, WeGameTranslator>>();
+
+const PASSIVE_EN_DIRTY_RE = /^[+(-]|[\d%{}#\r\n]|\\n/;
+const PASSIVE_ZH_DIRTY_RE = /[{}#\r\n]|\\n/;
+
+function cleanPassiveNameEn(rawEn: string): string | null {
+  const cleaned = stripRichLinks(rawEn).trim();
+  if (cleaned.length === 0 || PASSIVE_EN_DIRTY_RE.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+function statFingerprint(filePath: string): string {
+  try {
+    const st = fs.statSync(filePath, { bigint: true });
+    if (!st.isFile()) {
+      return "-";
+    }
+    return `${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch {
+    return "-";
+  }
+}
+
+function buildL10nCacheKey(twDir: string | null, cnDir: string | null): string {
+  const parts: string[] = [twDir ?? "", cnDir ?? ""];
+  for (const dir of [twDir, cnDir]) {
+    if (dir === null) {
+      continue;
+    }
+    for (const file of L10N_FILES) {
+      parts.push(statFingerprint(path.join(dir, file)));
+    }
+  }
+  return parts.join("|");
+}
+
 function isBrokenTruncatedStat(zhCleaned: string, enCleaned: string): boolean {
   return (
     zhCleaned.length === 0 ||
     enCleaned.length === 0 ||
     zhCleaned === "范围内的天赋可以在" ||
+    zhCleaned.includes("\r") ||
     zhCleaned.includes("\n") ||
-    zhCleaned.includes("\\n") ||
-    enCleaned.includes("\n") ||
-    enCleaned.includes("\\n")
+    enCleaned.includes("\r") ||
+    enCleaned.includes("\n")
   );
 }
 
@@ -284,6 +325,15 @@ export function createWeGameTranslatorFromStore(
     (engineDir !== undefined && engineDir.trim().length > 0
       ? getGameDataStore({ engineDir })
       : getGameDataStore());
+
+  const { twDir, cnDir } = discoverOptionalL10nLocaleDirs(engineDir ?? s.engineDir, env);
+  const cacheKey = buildL10nCacheKey(twDir, cnDir);
+  let storeCache = TRANSLATOR_STORE_CACHE.get(s);
+  const cached = storeCache?.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   const l10n = s.getCraftL10n();
   const runeInstillData = s.getRuneInstillData();
   const runes = runeInstillData.runes;
@@ -329,6 +379,7 @@ export function createWeGameTranslatorFromStore(
   const zhToBaseMap = new Map<string, string>(Object.entries(l10n.zhToBase));
   const zhToUniqueMap = new Map<string, string>();
   const zhToPassiveMap = new Map<string, string>();
+  const zhToInstillMap = new Map<string, string>();
   const twTemplates: Array<readonly [string, string]> = [];
   const cnTemplates: Array<readonly [string, string]> = [];
   const extraRunes: Array<{
@@ -338,7 +389,6 @@ export function createWeGameTranslatorFromStore(
   }> = [...runes];
   const knownRuneNames = new Set(runes.map((r) => r.name));
 
-  const { twDir, cnDir } = discoverOptionalL10nLocaleDirs(engineDir ?? s.engineDir, env);
   const localeSources: ReadonlyArray<readonly [string | null, boolean]> = [
     [twDir, false],
     [cnDir, true],
@@ -361,9 +411,15 @@ export function createWeGameTranslatorFromStore(
       }
     }
     for (const [en, zh] of readL10nEntries(path.join(locDir, "passives.json"))) {
+      if (PASSIVE_ZH_DIRTY_RE.test(zh)) {
+        continue;
+      }
+      const cleanEn = cleanPassiveNameEn(en);
+      if (cleanEn === null) {
+        continue;
+      }
       const compactZh = normWeGameKey(cleanWeGameText(zh)).replace(/\s+/g, "");
-      const cleanEn = en.trim();
-      if (compactZh.length > 0 && cleanEn.length > 0 && (isCn || !zhToPassiveMap.has(compactZh))) {
+      if (compactZh.length > 0 && (isCn || !zhToPassiveMap.has(compactZh))) {
         zhToPassiveMap.set(compactZh, cleanEn);
       }
     }
@@ -388,34 +444,49 @@ export function createWeGameTranslatorFromStore(
     }
   }
 
-  // SSOT instills (874 anointable PoE2 Notables) override passives.json so class/ascendancy names
-  // in passives.json cannot shadow PoE2 Notables (e.g. `猎手` -> Hunter, not Huntress).
+  // SSOT instills (anointable PoE2 Notables) live in their own map so spaced Tencent CN anoints
+  // (`配置 <CN notable>`) and unspaced CN fallbacks never get shadowed by class/ascendancy names
+  // in passives.json (e.g. `猎手` -> Hunter, not Huntress) while preserving TW stats.json Allocates.
   for (const ins of instills) {
     const compactZh = normWeGameKey(cleanWeGameText(ins.zhCn)).replace(/\s+/g, "");
     const cleanEn = ins.name.trim();
     if (compactZh.length > 0 && cleanEn.length > 0) {
-      zhToPassiveMap.set(compactZh, cleanEn);
+      zhToInstillMap.set(compactZh, cleanEn);
     }
   }
 
   const zhStatTemplateLayers: WeGameStatTemplateLayer[] = [];
   if (twTemplates.length > 0) {
-    zhStatTemplateLayers.push({ priority: 10, entries: twTemplates });
+    zhStatTemplateLayers.push({ priority: 10, entries: twTemplates, preCleaned: true });
   }
   if (cnTemplates.length > 0) {
-    zhStatTemplateLayers.push({ priority: 20, entries: cnTemplates });
+    zhStatTemplateLayers.push({ priority: 20, entries: cnTemplates, preCleaned: true });
   }
 
-  return new WeGameTranslator({
+  const translator = new WeGameTranslator({
     validBases,
     zhToBase: Object.fromEntries(zhToBaseMap),
     zhToUnique: Object.fromEntries(zhToUniqueMap),
+    zhToInstill: Object.fromEntries(zhToInstillMap),
     zhToPassive: Object.fromEntries(zhToPassiveMap),
     zhStatTemplates: l10n.zhStatTemplates,
     ...(zhStatTemplateLayers.length > 0 ? { zhStatTemplateLayers } : {}),
     runes: extraRunes,
     gems,
   });
+
+  if (storeCache === undefined) {
+    storeCache = new Map<string, WeGameTranslator>();
+    TRANSLATOR_STORE_CACHE.set(s, storeCache);
+  }
+  if (storeCache.size >= MAX_TRANSLATOR_CACHE_PER_STORE) {
+    const oldest = storeCache.keys().next().value;
+    if (oldest !== undefined) {
+      storeCache.delete(oldest);
+    }
+  }
+  storeCache.set(cacheKey, translator);
+  return translator;
 }
 
 /**

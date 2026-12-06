@@ -22,6 +22,7 @@ const SHAMAN_PREFIX_RE = /^(?:羁绊|羈絆|Bonded)\s*[:：]\s*/i;
 const PROGRESS_COUNTER_RE = /(?:BrokenFace|毁面首领|毀面首領|Broken Boss Faces)/i;
 const SKILL_LEVEL_AFTER_RE = /^所有(.+?)技能等级\s*([+-]?\d+)$/;
 const SKILL_LEVEL_BEFORE_RE = /^([+-]?\d+)\s*所有(.+?)技能等级$/;
+const ALLOCATES_SPACED_RE = /^配置\s+(.+)$/;
 const ALLOCATES_PASSIVE_RE = /^配置\s*(.+)$/;
 const FROM_NOTHING_CN_RE =
   /^(.+?)范围内的天赋可以在(?:(?:未|无需|没有)[连連][结結接](?:至)?(?:你的)?天赋树(?:的情况下|下被|即可)?配置)?$/;
@@ -47,6 +48,9 @@ export function normWeGameKey(text: string): string {
 export function cleanWeGameText(raw: string): string {
   if (raw.length === 0) {
     return "";
+  }
+  if (!raw.includes("[")) {
+    return stripWeGameRangeParens(raw);
   }
   // Uses lastIndexOf("|") and unwraps `[|x] -> x` (deliberately distinct from core.stripRichLinks).
   const parts: string[] = [];
@@ -123,6 +127,7 @@ export interface GemResolution {
 export interface WeGameStatTemplateLayer {
   readonly priority: number;
   readonly entries: ReadonlyArray<readonly [string, string]>;
+  readonly preCleaned?: boolean | undefined;
 }
 
 export interface WeGameTranslatorCatalog {
@@ -137,6 +142,7 @@ export interface WeGameTranslatorCatalog {
   readonly gems?: readonly GemCandidate[] | undefined;
   readonly zhToBase?: Readonly<Record<string, string>> | undefined;
   readonly zhToUnique?: Readonly<Record<string, string>> | undefined;
+  readonly zhToInstill?: Readonly<Record<string, string>> | undefined;
   readonly zhToPassive?: Readonly<Record<string, string>> | undefined;
   readonly zhStatsExact?: Readonly<Record<string, string>> | undefined;
   readonly zhStatTemplates?: Readonly<Record<string, string>> | undefined;
@@ -150,6 +156,7 @@ export class WeGameTranslator {
   private readonly runesByZh = new Map<string, string>();
   private readonly itemsByZh = new Map<string, string>();
   private readonly uniquesByZh = new Map<string, string>();
+  private readonly instillsByZh = new Map<string, string>();
   private readonly passivesByZh = new Map<string, string>();
   private readonly statsExact = new Map<string, string>();
   private readonly statTemplates = new WeGameStatTemplateIndex();
@@ -190,6 +197,12 @@ export class WeGameTranslator {
     for (const [zh, en] of Object.entries(catalog.zhToUnique ?? {})) {
       this.uniquesByZh.set(normWeGameKey(zh), en);
     }
+    for (const [zh, en] of Object.entries(catalog.zhToInstill ?? {})) {
+      const compactKey = normWeGameKey(zh).replace(/\s+/g, "");
+      if (compactKey.length > 0 && en.trim().length > 0) {
+        this.instillsByZh.set(compactKey, en.trim());
+      }
+    }
     for (const [zh, en] of Object.entries(catalog.zhToPassive ?? {})) {
       const compactKey = normWeGameKey(zh).replace(/\s+/g, "");
       if (compactKey.length > 0 && en.trim().length > 0) {
@@ -200,8 +213,9 @@ export class WeGameTranslator {
       this.statsExact.set(normWeGameKey(zh), en);
     }
     for (const layer of catalog.zhStatTemplateLayers ?? []) {
+      const opts = { priority: layer.priority, preCleaned: layer.preCleaned };
       for (const [zhTmpl, enTmpl] of layer.entries) {
-        this.statTemplates.register(zhTmpl, enTmpl, { priority: layer.priority });
+        this.statTemplates.register(zhTmpl, enTmpl, opts);
       }
     }
     for (const [zhTmpl, enTmpl] of Object.entries(catalog.zhStatTemplates ?? {})) {
@@ -392,7 +406,24 @@ export class WeGameTranslator {
       return cleaned;
     }
     const compactKey = normWeGameKey(cleaned).replace(/\s+/g, "");
-    return this.passivesByZh.get(compactKey) ?? null;
+    return this.instillsByZh.get(compactKey) ?? this.passivesByZh.get(compactKey) ?? null;
+  }
+
+  private translateSpacedInstill(foldedKey: string): string | null {
+    if (this.instillsByZh.size === 0) {
+      return null;
+    }
+    const m = ALLOCATES_SPACED_RE.exec(foldedKey);
+    const rawTarget = m?.[1];
+    if (rawTarget === undefined) {
+      return null;
+    }
+    const cleaned = rawTarget.trim().replace(PASSIVE_WRAP_RE, "").trim();
+    if (cleaned.length === 0 || !HAS_CJK_RE.test(cleaned)) {
+      return null;
+    }
+    const enNotable = this.instillsByZh.get(normWeGameKey(cleaned).replace(/\s+/g, ""));
+    return enNotable !== undefined ? `Allocates ${enNotable}` : null;
   }
 
   private translateAllocatedPassive(foldedKey: string): string | null {
@@ -459,9 +490,11 @@ export class WeGameTranslator {
     if (fromNothingHit !== null) {
       return { translated: `${tags}${fromNothingHit}`, matched: true };
     }
-    const allocatedHit = this.translateAllocatedPassive(key);
-    if (allocatedHit !== null) {
-      return { translated: `${tags}${allocatedHit}`, matched: true };
+    // Tencent CN anoints arrive as `配置 <CN notable>` (spaced); check SSOT PoE2 instills
+    // before unspaced TW `stats.json` entries so the 3 CN/TW homonyms stay accurate for both locales.
+    const spacedInstillHit = this.translateSpacedInstill(key);
+    if (spacedInstillHit !== null) {
+      return { translated: `${tags}${spacedInstillHit}`, matched: true };
     }
     const patternHit = matchBuiltinStatPattern(key);
     if (patternHit !== null) {
@@ -470,6 +503,10 @@ export class WeGameTranslator {
     const tmplHit = this.statTemplates.translate(key);
     if (tmplHit !== null) {
       return { translated: `${tags}${tmplHit}`, matched: true };
+    }
+    const allocatedHit = this.translateAllocatedPassive(key);
+    if (allocatedHit !== null) {
+      return { translated: `${tags}${allocatedHit}`, matched: true };
     }
     const gemLevelHit = this.translateSpecificSkillLevel(key);
     if (gemLevelHit !== null) {
