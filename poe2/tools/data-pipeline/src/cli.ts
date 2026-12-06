@@ -262,6 +262,7 @@ export function runRegenerateCli(argv: readonly string[]): number {
         "  --profile <full|trade-only|engine-only|weights-only>",
         "  --offline",
         "  --meta-dir <dir> --lua-dir <dir> --pob2-dir <dir> --zh-dir <dir> --trade2-cn-dir <dir>",
+        "    (--trade2-cn-dir expects intl_{static,items,stats}.json and cn_{static,items,stats}.json)",
         "  --modsview <file> --overrides <file> --facts <file> --ee2-dir <dir>",
         "  --baseline-fp <file> --out-dir <dir> --patch <ver>",
         "  --accept-drift --reason <text> [--write-gz] [--emit-ssot] [--write-ssot (default: poe2/assets/data)] [--json]",

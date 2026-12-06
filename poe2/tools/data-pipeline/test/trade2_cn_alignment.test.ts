@@ -12,6 +12,7 @@ import {
   buildTrade2CnStatPatch,
   compileSsotArtifacts,
   emitSsotBundle,
+  loadTrade2CnOverlayDir,
   lookupStaticCnName,
   type Trade2ItemsInput,
   type Trade2StaticDoc,
@@ -409,6 +410,62 @@ describe("Trade2 CN dual-source alignment (static, items, instills, and 0/1-# st
       patch.templates["羁绊： 狂怒球数量上限 #"],
       "Bonded: +# to Maximum Frenzy Charges",
     );
+
+    const spellingPatch = buildTrade2CnStatPatch(
+      {
+        result: [
+          {
+            id: "explicit",
+            label: "Explicit",
+            entries: [
+              {
+                id: "explicit.stat_runic_ward_overflow",
+                text: "Runic Ward recovery can Overflow maximum Runic Ward",
+                type: "explicit",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        result: [
+          {
+            id: "explicit",
+            label: "词缀",
+            entries: [
+              {
+                id: "explicit.stat_runic_ward_overflow",
+                text: "符文结界回复可溢出符文结界上限",
+                type: "explicit",
+              },
+            ],
+          },
+        ],
+      },
+    );
+    assert.equal(
+      spellingPatch.templates.符文结界回复可溢出符文结界上限,
+      "Runic Ward recovery can can Overflow maximum Runic Ward",
+    );
+  });
+
+  it("throws descriptive errors when --trade2-cn-dir is missing or incomplete", () => {
+    const missingDir = path.join(os.tmpdir(), `pob2-nonexistent-trade2-cn-${process.pid}`);
+    assert.throws(
+      () => loadTrade2CnOverlayDir(missingDir),
+      /--trade2-cn-dir directory does not exist/,
+    );
+
+    const incompleteDir = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-incomplete-trade2-cn-"));
+    try {
+      fs.writeFileSync(path.join(incompleteDir, "intl_static.json"), '{"result":[]}', "utf8");
+      assert.throws(
+        () => loadTrade2CnOverlayDir(incompleteDir),
+        /missing required Trade2 snapshot file\(s\): cn_static\.json/,
+      );
+    } finally {
+      fs.rmSync(incompleteDir, { recursive: true, force: true });
+    }
   });
 
   it("emits wegame_cn_stat_patch.json.gz through compileSsotArtifacts + emitSsotBundle within budget", () => {

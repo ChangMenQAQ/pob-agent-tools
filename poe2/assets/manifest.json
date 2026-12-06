@@ -18,6 +18,7 @@
       "data/poe2_en_bases.json.gz",
       "data/poe2_craft_l10n.json.gz",
       "data/rune_instill_catalog.json.gz",
+      "data/wegame_cn_stat_patch.json.gz",
       "data/wegame_runes_gems.json.gz",
       "data/weights_overrides.json",
       "data/CHANGELOG.md"
@@ -171,8 +172,8 @@
     },
     {
       "file": "data/wegame_cn_stat_patch.json.gz",
-      "bytes": 70428,
-      "sha256": "a01f69ae3440a83467407b0b5356925416273be9d17dffcdc9426680ee9c85e8"
+      "bytes": 70431,
+      "sha256": "3520576cabb02a780adc0a311e36dc69d2ca0e5a41b6397fd1bc31d38ddd9396"
     },
     {
       "file": "data/wegame_runes_gems.json.gz",

@@ -69,10 +69,26 @@ const STAT_GROUP_PRIORITY: ReadonlyMap<string, number> = new Map([
 ]);
 
 /**
+ * Upstream PoB2 ModParser/ModItemExclusive literal spellings that differ from Trade2 CN/INTL text
+ * (e.g. Waistgate `Data/ModItemExclusive.lua:5474` spells `can can Overflow`).
+ */
+const POB2_ENGINE_SPELLING_OVERRIDES: ReadonlyMap<string, string> = new Map([
+  [
+    "Runic Ward recovery can Overflow maximum Runic Ward",
+    "Runic Ward recovery can can Overflow maximum Runic Ward",
+  ],
+]);
+
+/**
  * Linear O(N) normalizer inserting `+` before `#(%?) to <Stat>` after `also grant `, `grant: `,
- * `have `, or `bonded: ` (required by PoB2 `ModParser.lua`), and collapsing From Nothing wrap.
+ * `have `, or `bonded: ` (required by PoB2 `ModParser.lua`), collapsing From Nothing wrap, and
+ * aligning known upstream PoB2 literal spellings.
  */
 function ensurePlusBeforeGrantHashTo(en: string): string {
+  const engineOverride = POB2_ENGINE_SPELLING_OVERRIDES.get(en);
+  if (engineOverride !== undefined) {
+    return engineOverride;
+  }
   const markers = ["also grant ", "grant: ", "have ", "bonded: "] as const;
   let out = en;
   for (const marker of markers) {

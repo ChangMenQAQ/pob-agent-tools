@@ -207,4 +207,57 @@ describe("WeGame native PoB2 equipment jewel sockets (Sockets: J and <Slot name=
       "Expected unsupported parent slot warning",
     );
   });
+
+  it("avoids double-consuming duplicate socket indices and warns on unrecognized unconsumed socketed children", () => {
+    const store = new GameDataStore();
+    const tr = createWeGameTranslatorFromStore(store, undefined, {});
+
+    const converted = convertWeGameBundleToPob2Xml(
+      makeBaseBundle([
+        {
+          inventoryId: "Belt",
+          baseType: "Fine Belt",
+          name: "Duplicate Socket Belt",
+          frameType: 3,
+          sockets: [{ type: "jewel" }, { type: "jewel" }],
+          socketedItems: [
+            {
+              socket: 0,
+              baseType: "红玉",
+              name: "DupJewel1",
+              frameType: 2,
+              explicitMods: ["火焰抗性 +12%"],
+            },
+            {
+              socket: 0,
+              baseType: "翡翠",
+              name: "DupJewel2",
+              frameType: 2,
+              explicitMods: ["冰霜抗性 +15%"],
+            },
+            {
+              socket: 9,
+              baseType: "神秘未知内嵌物",
+              name: "UnknownChild",
+              frameType: 2,
+            },
+          ],
+        },
+      ]),
+      { translator: tr },
+    );
+
+    assert.ok(converted.xml.includes("Sockets: J J\n"));
+    assert.equal(converted.xml.includes("Sockets: J J J"), false);
+    assert.ok(converted.xml.includes('<Slot name="Belt Jewel Socket 1" itemId="2"/>'));
+    assert.ok(converted.xml.includes('<Slot name="Belt Jewel Socket 2" itemId="3"/>'));
+    assert.ok(converted.xml.includes("DupJewel1"));
+    assert.ok(converted.xml.includes("DupJewel2"));
+    assert.ok(
+      converted.warnings.some((w) =>
+        w.includes("Unrecognized socketed item omitted: 神秘未知内嵌物"),
+      ),
+      "Expected explicit warning for unrecognized unconsumed socketed child",
+    );
+  });
 });

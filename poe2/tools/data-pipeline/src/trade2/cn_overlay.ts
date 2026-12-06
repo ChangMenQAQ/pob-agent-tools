@@ -60,17 +60,24 @@ function parseTrade2StaticDoc(raw: unknown): Trade2StaticDoc {
   return { result: groups };
 }
 
-function readOptionalJson(dir: string, fileName: string): unknown | null {
+const REQUIRED_TRADE2_CN_SNAPSHOT_FILES = [
+  "intl_static.json",
+  "cn_static.json",
+  "intl_items.json",
+  "cn_items.json",
+  "intl_stats.json",
+  "cn_stats.json",
+] as const;
+
+function readRequiredJson(dir: string, fileName: string): unknown {
   const filePath = path.join(dir, fileName);
-  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-    return null;
-  }
   return parseJsonSafely(fs.readFileSync(filePath, "utf8"), filePath);
 }
 
 /**
  * Loads raw full-realm official Trade2 JSON snapshots (`intl_*` & `cn_*` for `static`, `items`,
- * `stats`) from `trade2CnDir` and computes verified CN alignments.
+ * `stats`) from `trade2CnDir` and computes verified CN alignments. Fails loudly when the
+ * explicitly supplied directory or any of the 6 required snapshot files is missing.
  */
 export function loadTrade2CnOverlayDir(
   trade2CnDir: string,
@@ -82,55 +89,61 @@ export function loadTrade2CnOverlayDir(
   } = {},
 ): Trade2CnOverlay {
   const absDir = path.resolve(trade2CnDir);
-  if (!fs.existsSync(absDir)) {
-    return {};
+  if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) {
+    throw new Error(`--trade2-cn-dir directory does not exist: '${absDir}'`);
   }
-
-  let staticCn: StaticCnAlignmentResult | undefined;
-  const rawIntlStatic = readOptionalJson(absDir, "intl_static.json");
-  const rawCnStatic = readOptionalJson(absDir, "cn_static.json");
-  if (rawIntlStatic !== null && rawCnStatic !== null) {
-    staticCn = alignTrade2StaticCnNames(
-      parseTrade2StaticDoc(rawIntlStatic),
-      parseTrade2StaticDoc(rawCnStatic),
+  const missingFiles = REQUIRED_TRADE2_CN_SNAPSHOT_FILES.filter((fileName) => {
+    const filePath = path.join(absDir, fileName);
+    return !fs.existsSync(filePath) || !fs.statSync(filePath).isFile();
+  });
+  if (missingFiles.length > 0) {
+    throw new Error(
+      `--trade2-cn-dir '${absDir}' is missing required Trade2 snapshot file(s): ${missingFiles.join(", ")}`,
     );
   }
 
-  let itemsCn: ItemsCnAlignmentResult | undefined;
-  const rawIntlItems = readOptionalJson(absDir, "intl_items.json");
-  const rawCnItems = readOptionalJson(absDir, "cn_items.json");
-  if (rawIntlItems !== null && rawCnItems !== null) {
-    const intlItems = parseWithSchema(Trade2ItemsDocSchema, rawIntlItems, "intl_items.json");
-    const cnItems = parseWithSchema(Trade2ItemsDocSchema, rawCnItems, "cn_items.json");
-    itemsCn = alignTrade2ItemsCnNames(intlItems, cnItems, options.knownCnBases);
-  }
+  const staticCn: StaticCnAlignmentResult = alignTrade2StaticCnNames(
+    parseTrade2StaticDoc(readRequiredJson(absDir, "intl_static.json")),
+    parseTrade2StaticDoc(readRequiredJson(absDir, "cn_static.json")),
+  );
 
-  let instillsCn: InstillsCnAlignmentResult | undefined;
-  let statPatch: Trade2CnStatPatchResult | undefined;
-  const rawIntlStats = readOptionalJson(absDir, "intl_stats.json");
-  const rawCnStats = readOptionalJson(absDir, "cn_stats.json");
-  if (rawIntlStats !== null && rawCnStats !== null) {
-    const intlStats: Trade2StatsDoc = parseWithSchema(
-      Trade2StatsDocSchema,
-      rawIntlStats,
-      "intl_stats.json",
-    );
-    const cnStats: Trade2StatsDoc = parseWithSchema(
-      Trade2StatsDocSchema,
-      rawCnStats,
-      "cn_stats.json",
-    );
-    if (options.instills !== undefined && options.instills.length > 0) {
-      instillsCn = alignTrade2InstillsCnNames(cnStats, options.instills);
-    }
-    statPatch = buildTrade2CnStatPatch(intlStats, cnStats);
-  }
+  const intlItems = parseWithSchema(
+    Trade2ItemsDocSchema,
+    readRequiredJson(absDir, "intl_items.json"),
+    "intl_items.json",
+  );
+  const cnItems = parseWithSchema(
+    Trade2ItemsDocSchema,
+    readRequiredJson(absDir, "cn_items.json"),
+    "cn_items.json",
+  );
+  const itemsCn: ItemsCnAlignmentResult = alignTrade2ItemsCnNames(
+    intlItems,
+    cnItems,
+    options.knownCnBases,
+  );
+
+  const intlStats: Trade2StatsDoc = parseWithSchema(
+    Trade2StatsDocSchema,
+    readRequiredJson(absDir, "intl_stats.json"),
+    "intl_stats.json",
+  );
+  const cnStats: Trade2StatsDoc = parseWithSchema(
+    Trade2StatsDocSchema,
+    readRequiredJson(absDir, "cn_stats.json"),
+    "cn_stats.json",
+  );
+  const instillsCn: InstillsCnAlignmentResult | undefined =
+    options.instills !== undefined && options.instills.length > 0
+      ? alignTrade2InstillsCnNames(cnStats, options.instills)
+      : undefined;
+  const statPatch: Trade2CnStatPatchResult = buildTrade2CnStatPatch(intlStats, cnStats);
 
   return {
-    ...(staticCn !== undefined ? { staticCn } : {}),
-    ...(itemsCn !== undefined ? { itemsCn } : {}),
+    staticCn,
+    itemsCn,
     ...(instillsCn !== undefined ? { instillsCn } : {}),
-    ...(statPatch !== undefined ? { statPatch } : {}),
+    statPatch,
   };
 }
 

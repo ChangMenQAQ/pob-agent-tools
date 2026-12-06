@@ -359,5 +359,11 @@ describe("WeGame SSOT offline coverage and safety regression gate", () => {
     assert.equal(tr.translateItemName("聖潔法器", false).translated, "Hallowed Focus");
     assert.equal(tr.translateItemName("神圣法器", false).translated, "Hallowed Focus");
     assert.equal(tr.translateItemName("神聖法器", false).translated, "Sacred Focus");
+
+    // Upstream PoB2 literal spelling compatibility (Data/ModItemExclusive.lua:5474 `can can Overflow`)
+    assert.equal(
+      tr.translateStatLine("符文结界回复可溢出符文结界上限").translated,
+      "Runic Ward recovery can can Overflow maximum Runic Ward",
+    );
   });
 });

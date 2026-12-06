@@ -88,7 +88,7 @@ export function partitionEquipmentSockets(
   for (let idx = 0; idx < sockets.length; idx += 1) {
     const sock = sockets[idx];
     const childIdx = socketedItems.findIndex(
-      (r) => isRecord(r) && readOptionalNumber(r, "socket") === idx,
+      (r, i) => !consumedChildren.has(i) && isRecord(r) && readOptionalNumber(r, "socket") === idx,
     );
     const child = childIdx >= 0 ? socketedItems[childIdx] : undefined;
     const childRecord = isRecord(child) ? child : null;
@@ -132,7 +132,16 @@ export function partitionEquipmentSockets(
       continue;
     }
     const child = socketedItems[i];
-    if (!isRecord(child) || !looksLikeJewelSocketedItem(child, translator)) {
+    if (!isRecord(child)) {
+      continue;
+    }
+    if (!looksLikeJewelSocketedItem(child, translator)) {
+      if (warnings !== undefined) {
+        const rawBase =
+          readNonBlankString(child, "baseType") ?? readNonBlankString(child, "typeLine") ?? "";
+        const label = rawBase.length > 0 ? rawBase : `index ${i}`;
+        warnings.add(`Unrecognized socketed item omitted: ${label}`);
+      }
       continue;
     }
     let freeIndex = 0;
