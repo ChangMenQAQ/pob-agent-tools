@@ -232,10 +232,10 @@ export const TriRealmTabletRelicDictSchema = z.object({
   usesPseudoStat: z.literal("pseudo.pseudo_number_of_uses_remaining"),
   usesLabels: RealmNamesSchema,
   buyoutStatusLock: z.literal("securable"),
-  tabletBases: z.array(TabletBaseDictEntrySchema).length(8),
-  tabletUniques: z.array(TabletUniqueDictEntrySchema).length(10),
-  oneUseUniqueNames: z.array(z.string().min(1)).length(4),
-  relicBases: z.array(RelicBaseDictEntrySchema).length(7),
+  tabletBases: z.array(TabletBaseDictEntrySchema).min(1),
+  tabletUniques: z.array(TabletUniqueDictEntrySchema).min(1),
+  oneUseUniqueNames: z.array(z.string().min(1)).min(1),
+  relicBases: z.array(RelicBaseDictEntrySchema).min(1),
 });
 export type TriRealmTabletRelicDict = z.infer<typeof TriRealmTabletRelicDictSchema>;
 

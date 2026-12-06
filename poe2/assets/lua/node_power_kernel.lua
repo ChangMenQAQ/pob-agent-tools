@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: GPL-3.0-only
 -- PoE2 Node Power Ranking Kernel:
---   * Strictly PoE2 8-class model (integerIds: 1, 2, 6, 7, 8, 9, 10, 11)
+--   * Dynamic class metadata sourced from build.spec (no static class whitelist)
 --   * Dual weapon-set allocMode (0 | 1 | 2) metadata per node and weapon-set summary
 --   * PoE2 passive jewel sockets (no PoE1 cluster jewel subgraphs, 6-class quadrants, or masteries)
 local calcs = require("Modules.Calcs")
@@ -14,18 +14,6 @@ local function tr_zh(s)
 	local zh = PobToolsTranslateDisplay(s)
 	return (type(zh) == "string" and zh ~= "" and zh ~= s) and zh or nil
 end
-
-local POE2_CLASS_IDS = { 1, 2, 6, 7, 8, 9, 10, 11 }
-local POE2_CLASSES = {
-	[1] = "Witch",
-	[2] = "Ranger",
-	[6] = "Warrior",
-	[7] = "Sorceress",
-	[8] = "Huntress",
-	[9] = "Mercenary",
-	[10] = "Monk",
-	[11] = "Druid",
-}
 
 local function list_power_stat_names()
 	local names = {}
@@ -78,11 +66,15 @@ local function wrap_calcs_power_builder(calcs_tab)
 	calcs_tab._pob2_pb_wrapped = true
 end
 
-local function resolve_poe2_class(spec)
+local function resolve_spec_class(spec)
 	local cid = spec and spec.curClassId
-	local cname = (cid and POE2_CLASSES[cid]) or (spec and spec.curClassName) or "Unknown"
-	local valid = (cid ~= nil and POE2_CLASSES[cid] ~= nil)
-	return cid, cname, valid
+	local cname = spec and spec.curClassName
+	if type(cname) ~= "string" or cname == "" then
+		local classes = spec and spec.tree and type(spec.tree.classes) == "table" and spec.tree.classes or nil
+		local entry = classes and cid ~= nil and classes[cid] or nil
+		cname = (type(entry) == "table" and type(entry.name) == "string" and entry.name ~= "") and entry.name or "Unknown"
+	end
+	return cid, cname
 end
 
 local function collect_weapon_set_meta(build)
@@ -464,7 +456,7 @@ local function handle_node_power(params)
 	end
 	local elapsed_ms = now_ms() - t0
 
-	local cid, cname, valid_cls = resolve_poe2_class(build.spec)
+	local cid, cname = resolve_spec_class(build.spec)
 	local sock_summary, nearby_sockets = collect_nearby_sockets(build, max_depth)
 	local out = {
 		game = "poe2",
@@ -473,8 +465,6 @@ local function handle_node_power(params)
 		classId = cid,
 		className = cname,
 		classNameZh = tr_zh(cname),
-		validPoe2Class = valid_cls,
-		validClassIds = POE2_CLASS_IDS,
 		weaponSet = collect_weapon_set_meta(build),
 		report = report,
 		socketSummary = sock_summary,
@@ -488,8 +478,6 @@ local function handle_node_power(params)
 	return out
 end
 
-M.POE2_CLASS_IDS = POE2_CLASS_IDS
-M.POE2_CLASSES = POE2_CLASSES
 M.list_power_stat_names = list_power_stat_names
 M.find_power_stat_exact = find_power_stat_exact
 M.pick_power_stat = pick_power_stat

@@ -275,6 +275,98 @@ describe("PoB2 Data/*.lua Zod-validated parsers (#11)", () => {
     assert.equal(lineage.name, "Atalui's Bloodletting");
   });
 
+  it("filters Limited to, Radius, and Alt Variant metadata lines in Uniques.lua without leaking into mods", () => {
+    const uniqueWithMetadata = [
+      "return {",
+      "[[",
+      "Controlled Metamorphosis",
+      "Diamond",
+      "Source: Drops from unique{Xesht, We That Are One} in normal{Twisted Domain}",
+      "Has Alt Variant: true",
+      "Has Alt Variant Two: true",
+      "Has Alt Variant Three: true",
+      "Selected Variant: 2",
+      "Selected Alt Variant: 6",
+      "Selected Alt Variant Two: 3",
+      "Selected Alt Variant Three: 4",
+      "Variant: Pre 0.4.0",
+      "Variant: Current",
+      "Variant: Very Small Ring",
+      "Variant: Medium Ring",
+      "Limited to: 1",
+      "Radius: Variable",
+      "{variant:3}Only affects Passives in Very Small Ring",
+      "{variant:4}Only affects Passives in Medium Ring",
+      "Passives in Radius can be Allocated without being connected to your tree",
+      "-(20-5)% to all Elemental Resistances",
+      "]],",
+      "}",
+    ].join("\r\n");
+
+    const parsed = parseUniquesLua(uniqueWithMetadata, "Jewel");
+    assert.equal(parsed.length, 1);
+    const jewel = parsed[0];
+    assert.ok(jewel !== undefined);
+    assert.equal(jewel.name, "Controlled Metamorphosis");
+    assert.equal(jewel.baseType, "Diamond");
+    assert.equal(jewel.variantCount, 4);
+    assert.equal(
+      jewel.source,
+      "Drops from unique{Xesht, We That Are One} in normal{Twisted Domain}",
+    );
+    for (const mod of jewel.mods) {
+      assert.equal(mod.startsWith("Limited to:"), false, `leaked Limited to: ${mod}`);
+      assert.equal(mod.startsWith("Radius:"), false, `leaked Radius: ${mod}`);
+      assert.equal(mod.startsWith("Has Alt Variant"), false, `leaked Has Alt Variant: ${mod}`);
+      assert.equal(
+        mod.startsWith("Selected Alt Variant"),
+        false,
+        `leaked Selected Alt Variant: ${mod}`,
+      );
+    }
+    assert.deepEqual(jewel.mods, [
+      "{variant:3}Only affects Passives in Very Small Ring",
+      "{variant:4}Only affects Passives in Medium Ring",
+      "Passives in Radius can be Allocated without being connected to your tree",
+      "-(20-5)% to all Elemental Resistances",
+    ]);
+
+    const magebloodAndUpgrade = [
+      "return {",
+      "[[",
+      "Mageblood",
+      "Utility Belt",
+      "Has Alt Variant: true",
+      "Has Alt Variant Two: true",
+      "Has Alt Variant Three: true",
+      "Selected Variant: 1",
+      "Selected Alt Variant: 2",
+      "Selected Alt Variant Two: 3",
+      "Selected Alt Variant Three: 4",
+      "Allow Duplicate Variants: true",
+      "Has Variants: true",
+      "Selected Variants: 1,2",
+      "Unreleased: true",
+      "Upgrade: Upgraded from Base Belt",
+      "Variant: Legacy of Amethyst",
+      "Variant: Legacy of Basalt",
+      "League: Runes of Aldur",
+      "{variant:1}Legacy of Amethyst",
+      "{variant:2}Legacy of Basalt",
+      "]],",
+      "}",
+    ].join("\r\n");
+
+    const parsedBelt = parseUniquesLua(magebloodAndUpgrade, "Belt");
+    assert.equal(parsedBelt.length, 1);
+    const mb = parsedBelt[0];
+    assert.ok(mb !== undefined);
+    assert.equal(mb.name, "Mageblood");
+    assert.equal(mb.league, "Runes of Aldur");
+    assert.equal(mb.variantCount, 2);
+    assert.deepEqual(mb.mods, ["{variant:1}Legacy of Amethyst", "{variant:2}Legacy of Basalt"]);
+  });
+
   it("enforces PoE1 dormant currency blacklist and reverse display_tier ordering on Essences.lua", () => {
     assert.equal(isPoE1DormantCurrency("Orb of Scouring"), true);
     assert.equal(isPoE1DormantCurrency("Orb of Alteration"), true);
@@ -352,10 +444,43 @@ describe("PoB2 Data/*.lua Zod-validated parsers (#11)", () => {
     assert.equal(vaal.tameable, false);
     assert.deepEqual(vaal.areas, ["Aggorat", "Utzaal"]);
 
-    assert.throws(
-      () => parseSpectresLua(`minions["Metadata/Monsters/Bad"] = { name = "NoCost" }`),
-      /missing numeric spiritCost/,
-    );
+    // 1.0 Spectres.lua entries lacking numeric reservation must be skipped gracefully
+    // without aborting parsing of valid spectres in the same file.
+    const emptyNoCost = parseSpectresLua(`minions["Metadata/Monsters/Bad"] = { name = "NoCost" }`);
+    assert.deepEqual(emptyNoCost, []);
+
+    const mixedSpectres = parseSpectresLua(`
+      local minions, mod = ...
+      minions["Metadata/Monsters/Act6/UnboundEcho"] = {
+        name = "Unbound Echo",
+        life = 2.4,
+        damage = 1.2,
+        damageSpread = 0.2,
+        attackTime = 1.1,
+        companionReservation = 40,
+        monsterCategory = "Construct",
+        spawnLocation = { "Citadel of the Sun (Act 6)" },
+        skillList = { "MeleeAtAnimationSpeed" },
+      }
+      minions["Metadata/Monsters/Act6/StringCost"] = {
+        name = "Non Numeric Reservation",
+        spectreReservation = "TBD",
+      }
+      minions["Metadata/Monsters/Act6/SunHerald"] = {
+        name = "Sun Herald",
+        life = 3.1,
+        damage = 1.5,
+        damageSpread = 0.2,
+        attackTime = 1.0,
+        spectreReservation = 65,
+        spawnLocation = { "Citadel of the Sun (Act 6)" },
+        skillList = { "SunBeam" },
+      }
+    `);
+    assert.equal(mixedSpectres.length, 1);
+    assert.equal(mixedSpectres[0]?.name, "Sun Herald");
+    assert.equal(mixedSpectres[0]?.spiritCost, 65);
+    assert.deepEqual(mixedSpectres[0]?.areas, ["Citadel of the Sun (Act 6)"]);
   });
 
   it("extracts a full PoB2 Data/ directory and emits gzipped pipeline bundle in tmpdir", () => {

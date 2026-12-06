@@ -7,6 +7,14 @@
 --      when an item base is missing from data.itemBases and PoB2 silently drops the item (causing
 --      weapons to disappear and DPS to fall to 0), emitting structured warnings.
 local H = require("pob_host")
+local function load_sibling(mod_name)
+	local ok, mod = pcall(require, mod_name)
+	if ok and type(mod) == "table" then return mod end
+	local src = (debug.getinfo(1, "S") or {}).source or ""
+	local dir = (_G.__POB_LUA_DIR or src:gsub("\\", "/"):match("^@?(.*)/[^/]+$") or "."):gsub("\\", "/")
+	return dofile(dir .. "/" .. mod_name .. ".lua")
+end
+local TF = load_sibling("poe2_tree_fallback_shield")
 local M = {}
 
 local state = {
@@ -21,14 +29,36 @@ local state = {
 	droppedItems = {},
 	missingBaseInstalled = false,
 	skillsTabShield = { installed = false },
-	missingTreeInstalled = false,
-	missingTreeFallbacks = {},
-	fallbackTreeVersions = {},
 }
 
 local function trim(s)
 	return type(s) == "string" and (s:gsub("^%s+", ""):gsub("%s+$", "")) or ""
 end
+
+local unpack_fn = unpack or table.unpack
+
+local function pack_values(...)
+	return { n = select("#", ...), ... }
+end
+
+local function is_truthy_env(name)
+	local raw = type(os) == "table" and type(os.getenv) == "function" and os.getenv(name) or nil
+	local v = type(raw) == "string" and trim(raw):lower() or ""
+	return v == "1" or v == "true" or v == "yes" or v == "on"
+end
+
+local function resolve_tab_class(global_cls, field_name, common_name)
+	local cls = (common_name and type(common) == "table" and type(common.classes) == "table" and common.classes[common_name])
+		or (type(global_cls) == "table" and global_cls)
+		or nil
+	if cls then return cls end
+	local b = H.get_build({ rebuild = false, optional = true })
+	local tab = b and b[field_name]
+	local mt = tab and getmetatable(tab)
+	return (type(mt) == "table" and type(mt.__index) == "table") and mt.__index or tab
+end
+
+local tree_fallback = TF.create(resolve_tab_class)
 
 local function parse_raw_header(raw_text)
 	if type(raw_text) ~= "string" then return "Normal", "", "" end
@@ -139,13 +169,7 @@ function M.record_main_output_fault(calcs_tab, reason)
 end
 
 local function wrap_calcs_tab_class()
-	local cls = type(CalcsTabClass) == "table" and CalcsTabClass or nil
-	if not cls then
-		local b = H.get_build({ rebuild = false, optional = true })
-		local ct = b and b.calcsTab
-		local mt = ct and getmetatable(ct)
-		cls = (type(mt) == "table" and type(mt.__index) == "table") and mt.__index or ct
-	end
+	local cls = resolve_tab_class(CalcsTabClass, "calcsTab")
 	if type(cls) ~= "table" or type(cls.BuildOutput) ~= "function" then return false end
 	if cls._pob2_2529_shield then
 		state.mainOutputShield.installed = true
@@ -154,13 +178,19 @@ local function wrap_calcs_tab_class()
 	local orig_build_output = cls.BuildOutput
 	cls.BuildOutput = function(self, ...)
 		M.reset_main_output_shield()
-		local ok, err = xpcall(function() return orig_build_output(self) end, debug.traceback)
+		local args = pack_values(...)
+		local ok, ret = xpcall(function()
+			return pack_values(orig_build_output(self, unpack_fn(args, 1, args.n)))
+		end, debug.traceback)
 		if not ok then
-			ensure_safe_env_output(self, err)
+			ensure_safe_env_output(self, ret)
 			return
 		end
 		if type(self.mainOutput) ~= "table" then
 			ensure_safe_env_output(self, "CalcsTab:BuildOutput completed with mainOutput == nil (#2529)")
+		end
+		if type(ret) == "table" and ret.n > 0 then
+			return unpack_fn(ret, 1, ret.n)
 		end
 	end
 	cls._pob2_2529_shield = true
@@ -214,13 +244,7 @@ local function wrap_item_class()
 end
 
 local function wrap_items_tab_class()
-	local cls = type(ItemsTabClass) == "table" and ItemsTabClass or nil
-	if not cls then
-		local b = H.get_build({ rebuild = false, optional = true })
-		local it = b and b.itemsTab
-		local mt = it and getmetatable(it)
-		cls = (type(mt) == "table" and type(mt.__index) == "table") and mt.__index or it
-	end
+	local cls = resolve_tab_class(ItemsTabClass, "itemsTab")
 	if type(cls) ~= "table" or type(cls.Load) ~= "function" then return false end
 	if cls._pob2_2582_shield then
 		state.missingBaseInstalled = true
@@ -269,20 +293,57 @@ local function wrap_items_tab_class()
 	return true
 end
 
-local function wrap_skills_tab_class()
-	local cls = (type(common) == "table" and type(common.classes) == "table" and common.classes["SkillsTab"])
-		or (type(SkillsTabClass) == "table" and SkillsTabClass)
-		or nil
-	if not cls then
-		local b = H.get_build({ rebuild = false, optional = true })
-		local st = b and b.skillsTab
-		local mt = st and getmetatable(st)
-		cls = (type(mt) == "table" and type(mt.__index) == "table") and mt.__index or st
+local function upstream_fixes_gem_group_count(cls, build)
+	local prev_gga, saved = GlobalGemAssignments, nil
+	if type(prev_gga) == "table" then
+		saved = {}
+		for k, v in pairs(prev_gga) do saved[k] = v end
+	else
+		GlobalGemAssignments = {}
 	end
+	local function mk(n, s, l)
+		local ge = { support = s, isLineage = l }
+		return { enabled = true, grantedEffect = ge, gemData = { name = n, grantedEffect = ge } }
+	end
+	local lin, sup, act = mk("__probe_lin", true, true), mk("__probe_sup", true, false), mk("__probe_act", false, false)
+	local probe_tab = setmetatable({
+		build = build,
+		socketGroupList = {
+			{ enabled = true, displayLabel = "__p1", gemList = { act, lin } },
+			{ enabled = true, slot = "Weapon 1", displayLabel = "__p2", gemList = { sup, lin } },
+			{ enabled = true, slot = "Weapon 1", source = "Item:1:__p", displayLabel = "__p3", gemList = { { enabled = true, fromItem = true, grantedEffect = { support = false, fromItem = true } }, sup } },
+			{ enabled = true, displayLabel = "__p4", gemList = { { enabled = true, fromNode = true, grantedEffect = { support = false } } } },
+		},
+	}, { __index = cls })
+	local ok = pcall(cls.UpdateGlobalGemCountAssignments, probe_tab)
+	local rec = type(GlobalGemAssignments) == "table" and GlobalGemAssignments["__probe_lin"] or nil
+	local fixed = ok and type(GlobalGemAssignments) == "table" and GlobalGemAssignments["GemGroupCount"] == 1
+		and type(rec) == "table" and rec.count == 2 and rec.lineage == true
+	GlobalGemAssignments = prev_gga
+	if saved then
+		for k in pairs(prev_gga) do prev_gga[k] = nil end
+		for k, v in pairs(saved) do prev_gga[k] = v end
+	end
+	return fixed
+end
+
+local function wrap_skills_tab_class()
+	local cls = resolve_tab_class(SkillsTabClass, "skillsTab", "SkillsTab")
 	if type(cls) ~= "table" or type(cls.UpdateGlobalGemCountAssignments) ~= "function" then return false end
+	local st = state.skillsTabShield
 	if cls._pob2_gem_group_count_shield then
-		state.skillsTabShield.installed = true
+		st.installed = true
 		return true
+	end
+	if is_truthy_env("POB2_DISABLE_SKILLS_SHIELD") then
+		st.installed, st.upstreamFixed, st.bypassReason = false, false, "env_disabled"
+		return false
+	end
+	if cls._pob2_gem_group_count_upstream_fixed
+		or upstream_fixes_gem_group_count(cls, H.get_build({ rebuild = false, optional = true })) then
+		cls._pob2_gem_group_count_upstream_fixed = true
+		st.installed, st.upstreamFixed, st.bypassReason = false, true, "upstream_fixed"
+		return false
 	end
 	-- Aligns with upstream PoB2 0.23.1 Classes/SkillsTab.lua:1570-1608 (UpdateGlobalGemCountAssignments),
 	-- which counts support-only groups (such as slot-linked supports for item-granted skills) and
@@ -342,141 +403,7 @@ local function wrap_skills_tab_class()
 		GlobalGemAssignments["GemGroupCount"] = countSocketGroups
 	end
 	cls._pob2_gem_group_count_shield = true
-	state.skillsTabShield.installed = true
-	return true
-end
-
-local function has_tree_data_file(ver)
-	if type(ver) ~= "string" or ver == "" then return false end
-	local f = io.open("TreeData/" .. ver .. "/tree.lua", "r")
-	if f then f:close(); return true end
-	local j = io.open("TreeData/" .. ver .. "/data.json", "r")
-	if j then j:close(); return true end
-	return false
-end
-
-local function is_known_tree_version(ver)
-	if type(ver) ~= "string" or ver == "" or type(treeVersionList) ~= "table" then return false end
-	for i = 1, #treeVersionList do
-		if treeVersionList[i] == ver then return true end
-	end
-	return false
-end
-
-local function pick_fallback_tree_version(main_obj, requested)
-	local cached = type(main_obj) == "table" and type(main_obj.tree) == "table" and main_obj.tree or nil
-	local function usable(ver)
-		if type(ver) ~= "string" or ver == "" or ver == requested then return false end
-		if cached and type(cached[ver]) == "table" and state.fallbackTreeVersions[ver] == nil then return true end
-		return has_tree_data_file(ver)
-	end
-	if usable(latestTreeVersion) then return latestTreeVersion end
-	if type(treeVersionList) == "table" then
-		for i = #treeVersionList, 1, -1 do
-			local ver = treeVersionList[i]
-			if usable(ver) then return ver end
-		end
-	end
-	return nil
-end
-
-local function record_missing_tree_fallback(requested, fallback)
-	local req = tostring(requested or "")
-	local fb = tostring(fallback or "")
-	for i = 1, #state.missingTreeFallbacks do
-		if state.missingTreeFallbacks[i].requestedTreeVersion == req then return end
-	end
-	state.missingTreeFallbacks[#state.missingTreeFallbacks + 1] = {
-		issue = "#tree-data-missing",
-		code = "missing_tree_version_fallback",
-		severity = "warning",
-		requestedTreeVersion = req,
-		fallbackTreeVersion = fb,
-		message = string.format(
-			"TreeData/%s/tree.lua is missing in this slim PoB2 engine; fell back to tree version '%s'. Run `pob2 update` to install all passive tree versions.",
-			req, fb
-		),
-	}
-end
-
-local function wrap_tree_tab_class()
-	local cls = type(TreeTabClass) == "table" and TreeTabClass or nil
-	if not cls then
-		local b = H.get_build({ rebuild = false, optional = true })
-		local tt = b and b.treeTab
-		local mt = tt and getmetatable(tt)
-		cls = (type(mt) == "table" and type(mt.__index) == "table") and mt.__index or tt
-	end
-	if type(cls) ~= "table" or type(cls.Load) ~= "function" then return false end
-	if cls._pob2_tree_fallback_reset then return true end
-	local orig_load = cls.Load
-	cls.Load = function(self, xml, dbFileName)
-		state.missingTreeFallbacks = {}
-		return orig_load(self, xml, dbFileName)
-	end
-	cls._pob2_tree_fallback_reset = true
-	return true
-end
-
-local function wrap_load_tree()
-	local m = type(launch) == "table" and launch.main or nil
-	if type(m) ~= "table" or type(m.LoadTree) ~= "function" then return false end
-	if m._pob2_tree_fallback_shield then
-		state.missingTreeInstalled = true
-		return true
-	end
-	local orig_load_tree = m.LoadTree
-	local resolving_tree_versions = {}
-	m.LoadTree = function(self, treeVersion)
-		if type(treeVersion) ~= "string" or treeVersion == "" then
-			return orig_load_tree(self, treeVersion)
-		end
-		local mapped = state.fallbackTreeVersions[treeVersion]
-		if mapped then
-			if has_tree_data_file(treeVersion) then
-				state.fallbackTreeVersions[treeVersion] = nil
-				if type(self.tree) == "table" then
-					self.tree[treeVersion] = nil
-				end
-			elseif type(self.tree) == "table" and self.tree[treeVersion] ~= nil then
-				record_missing_tree_fallback(treeVersion, mapped)
-				if type(data) == "table" and type(data.setJewelRadiiGlobally) == "function" then
-					data.setJewelRadiiGlobally(mapped)
-				end
-				return self.tree[treeVersion]
-			end
-		end
-		if type(self.tree) == "table" and self.tree[treeVersion] ~= nil then
-			return orig_load_tree(self, treeVersion)
-		end
-		if is_known_tree_version(treeVersion) and not has_tree_data_file(treeVersion) then
-			local fallback_ver = pick_fallback_tree_version(self, treeVersion)
-			if not fallback_ver or fallback_ver == treeVersion or resolving_tree_versions[fallback_ver] then
-				error(
-					"TreeData/" .. treeVersion .. "/tree.lua is missing and no fallback passive tree is available; run 'pob2 update' or 'pob2 bootstrap'",
-					0
-				)
-			end
-			resolving_tree_versions[treeVersion] = true
-			local ok_fb, fallback_tree = pcall(self.LoadTree, self, fallback_ver)
-			resolving_tree_versions[treeVersion] = nil
-			if not ok_fb then
-				error(fallback_tree, 0)
-			end
-			if type(self.tree) == "table" then
-				self.tree[treeVersion] = fallback_tree
-			end
-			state.fallbackTreeVersions[treeVersion] = fallback_ver
-			if type(data) == "table" and type(data.setJewelRadiiGlobally) == "function" then
-				data.setJewelRadiiGlobally(fallback_ver)
-			end
-			record_missing_tree_fallback(treeVersion, fallback_ver)
-			return fallback_tree
-		end
-		return orig_load_tree(self, treeVersion)
-	end
-	m._pob2_tree_fallback_shield = true
-	state.missingTreeInstalled = true
+	st.installed, st.upstreamFixed, st.bypassReason = true, false, nil
 	return true
 end
 
@@ -485,8 +412,7 @@ function M.ensure_hooks()
 	local ok2 = wrap_items_tab_class()
 	wrap_item_class()
 	wrap_skills_tab_class()
-	wrap_tree_tab_class()
-	wrap_load_tree()
+	tree_fallback.ensure_hooks()
 	return ok1, ok2
 end
 
@@ -504,7 +430,7 @@ function M.get_diagnostics()
 	for _, d in ipairs(state.droppedItems) do
 		warnings[#warnings + 1] = d
 	end
-	for _, fb in ipairs(state.missingTreeFallbacks) do
+	for _, fb in ipairs(tree_fallback.get_fallbacks()) do
 		warnings[#warnings + 1] = fb
 	end
 	return {
@@ -525,19 +451,23 @@ function M.get_diagnostics()
 		},
 		skillsTabShield = {
 			installed = state.skillsTabShield.installed,
+			upstreamFixed = state.skillsTabShield.upstreamFixed == true,
+			bypassReason = state.skillsTabShield.bypassReason,
 		},
-		missingTreeFallbackShield = {
-			installed = state.missingTreeInstalled,
-			fallbackCount = #state.missingTreeFallbacks,
-			fallbacks = state.missingTreeFallbacks,
-		},
+		missingTreeFallbackShield = tree_fallback.get_diagnostics(),
 		engineWarnings = warnings,
 	}
 end
 
+local DIAG_METHODS = {
+	import_code = true, load_xml = true, load_build_file = true, tree_data = true,
+	set_active_spec = true, list_items = true, get_build_info = true,
+	get_stats = true, get_calcs = true, direct_calc = true,
+}
+
 function M.attach_diagnostics(method, result)
 	if type(result) ~= "table" then return result end
-	if method == "import_code" or method == "load_xml" or method == "load_build_file" or method == "tree_data" or method == "set_active_spec" or method == "list_items" or method == "get_build_info" or method == "get_stats" or method == "get_calcs" or method == "direct_calc" then
+	if DIAG_METHODS[method] then
 		if #state.droppedItems > 0 then
 			result.droppedItems = state.droppedItems
 		end

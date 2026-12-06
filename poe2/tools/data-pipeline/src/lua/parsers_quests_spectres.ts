@@ -212,7 +212,9 @@ export function parseSpectresLua(source: string): Pob2Spectre[] {
       luaNumber(e.reservation) ??
       luaNumber(e.cost);
     if (spiritCost === undefined) {
-      throw new Error(`Spectres.lua entry '${monsterTypeId}' is missing numeric spiritCost`);
+      // Skip monster entries without numeric reservation rather than aborting the pipeline
+      // or fabricating a synthetic 0 Spirit cost against Pob2SpectreSchema.
+      continue;
     }
 
     const companionCost = luaNumber(e.companionReservation);

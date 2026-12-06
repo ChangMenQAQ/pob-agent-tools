@@ -15,7 +15,11 @@ import {
   TRI_REALM_TABLET_RELIC_DICT,
 } from "../src/common/tablet_relic_dict.js";
 import { runRegenerateCli, runRegeneratePipeline } from "../src/regenerate.js";
-import { SchemaValidationError } from "../src/schemas.js";
+import {
+  parseWithSchema,
+  SchemaValidationError,
+  TriRealmTabletRelicDictSchema,
+} from "../src/schemas.js";
 import { loadSnapshotBundles } from "../src/trade2/fingerprint.js";
 import {
   buildBilingualBaseIndex,
@@ -132,6 +136,104 @@ describe("#34-B6 Native Tri-Realm Tablet & Relic Base Dictionary", () => {
     assert.equal(overlay.get("裂痕碑牌"), "Breach Tablet");
     assert.equal(overlay.get("古甕聖物"), "Urn Relic");
     assert.equal(overlay.get("熏香遗物"), "Incense Relic");
+  });
+
+  it("accepts variable-length tablet/relic dictionaries for 1.0 evolution and still rejects empty lists", () => {
+    const baseDict = buildTriRealmTabletRelicDict();
+    const firstBase = baseDict.tabletBases[0];
+    const firstUnique = baseDict.tabletUniques[0];
+    const firstOneUse = baseDict.oneUseUniqueNames[0];
+    const firstRelic = baseDict.relicBases[0];
+    assert.ok(firstBase !== undefined);
+    assert.ok(firstUnique !== undefined);
+    assert.ok(firstOneUse !== undefined);
+    assert.ok(firstRelic !== undefined);
+
+    const shrunk = parseWithSchema(
+      TriRealmTabletRelicDictSchema,
+      {
+        ...baseDict,
+        tabletBases: [firstBase],
+        tabletUniques: [firstUnique],
+        oneUseUniqueNames: [firstOneUse],
+        relicBases: [firstRelic],
+      },
+      "TriRealmTabletRelicDict.shrunk",
+    );
+    assert.equal(shrunk.tabletBases.length, 1);
+    assert.equal(shrunk.tabletUniques.length, 1);
+    assert.equal(shrunk.oneUseUniqueNames.length, 1);
+    assert.equal(shrunk.relicBases.length, 1);
+
+    const expanded = parseWithSchema(
+      TriRealmTabletRelicDictSchema,
+      {
+        ...baseDict,
+        tabletBases: [
+          ...baseDict.tabletBases,
+          {
+            canonicalEn: "Incursion Tablet",
+            slug: "Incursion_Tablet",
+            itemClassId: "map.tablet",
+            implicitStatId: "implicit.stat_9999999999",
+            baseUsesMax: 10,
+            realmNames: { intl: "Incursion Tablet", tw: "穿越碑牌", cn: "穿越石板" },
+            legacyAliases: ["Incursion Precursor Tablet"],
+          },
+        ],
+        tabletUniques: [
+          ...baseDict.tabletUniques,
+          {
+            canonicalEn: "Chronicle of Vaal",
+            canonicalBase: "Incursion Tablet",
+            usesMax: 1,
+            isOneUseFullCharge: true,
+            minUsesTradeFilter: 1,
+            reverseBetterRoll: false,
+            realmNames: { intl: "Chronicle of Vaal", tw: "瓦爾編年史", cn: "瓦尔编年史" },
+            riskNote: "Synthetic 1.0 one-use unique tablet sample.",
+          },
+        ],
+        oneUseUniqueNames: [...baseDict.oneUseUniqueNames, "Chronicle of Vaal"],
+        relicBases: [
+          ...baseDict.relicBases,
+          {
+            canonicalEn: "Brazier Relic",
+            slug: "Brazier_Relic",
+            itemClassId: "sanctum.relic",
+            width: 2,
+            height: 2,
+            sizeCategory: "large",
+            realmNames: { intl: "Brazier Relic", tw: "火盆聖物", cn: "火盆遗物" },
+            aliases: ["火盆圣物"],
+          },
+        ],
+      },
+      "TriRealmTabletRelicDict.expanded",
+    );
+    assert.equal(expanded.tabletBases.length, 9);
+    assert.equal(expanded.tabletUniques.length, 11);
+    assert.equal(expanded.oneUseUniqueNames.length, 5);
+    assert.equal(expanded.relicBases.length, 8);
+
+    assert.throws(
+      () =>
+        parseWithSchema(
+          TriRealmTabletRelicDictSchema,
+          { ...baseDict, tabletBases: [] },
+          "TriRealmTabletRelicDict.empty",
+        ),
+      SchemaValidationError,
+    );
+    assert.throws(
+      () =>
+        parseWithSchema(
+          TriRealmTabletRelicDictSchema,
+          { ...baseDict, relicBases: [] },
+          "TriRealmTabletRelicDict.emptyRelics",
+        ),
+      SchemaValidationError,
+    );
   });
 });
 
