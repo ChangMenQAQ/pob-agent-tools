@@ -63,6 +63,8 @@ export const POB2_ENV_KEYS = {
   POE_COOKIE: "POB2_POE_COOKIE",
   CN_POESESSID: "POB2_CN_POESESSID",
   CN_TRADE_BASE_URL: "POB2_CN_TRADE_BASE_URL",
+  MCP_SERVER_NAME: "POB2_MCP_SERVER_NAME",
+  MCP_SERVER_TITLE: "POB2_MCP_SERVER_TITLE",
 } as const;
 
 const TRUTHY_ENV_VALUES: ReadonlySet<string> = new Set(["1", "true", "yes", "on"]);

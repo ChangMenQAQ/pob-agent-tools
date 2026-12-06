@@ -3,12 +3,18 @@ import path from "node:path";
 import { AppError, EXIT_CODES, POB2_ENV_KEYS } from "@pob4agents/core";
 import { resolveEngineRoot, resolveRuntimeDir } from "@pob4agents/updater";
 
-export const MCP_SERVER_NAME = "pob2-mcp" as const;
+export const MCP_HEALTH_SERVICE_NAME = "pob2-mcp" as const;
+export const DEFAULT_MCP_SERVER_NAME = "p4a2" as const;
 export const MCP_SERVER_VERSION = "0.1.6" as const;
+
+const MAX_MCP_SERVER_NAME_LENGTH = 64;
+const MAX_MCP_SERVER_TITLE_LENGTH = 128;
 
 export type TrustProxyMode = "none" | "cloudflare";
 
 export interface McpServerConfig {
+  readonly serverName: string;
+  readonly serverTitle: string;
   readonly host: string;
   readonly port: number;
   readonly publicUrl: string | undefined;
@@ -36,6 +42,8 @@ export interface McpServerConfig {
 }
 
 export interface McpServerConfigOverrides {
+  readonly serverName?: string | undefined;
+  readonly serverTitle?: string | undefined;
   readonly host?: string | undefined;
   readonly port?: number | undefined;
   readonly publicUrl?: string | undefined;
@@ -233,6 +241,105 @@ function normalizeCorsOrigin(raw: string | undefined): string {
   return parsed.origin;
 }
 
+function hasControlOrLineBreak(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeMcpServerName(
+  raw: string | undefined,
+  envName: string = POB2_ENV_KEYS.MCP_SERVER_NAME,
+): string {
+  if (raw === undefined) {
+    return DEFAULT_MCP_SERVER_NAME;
+  }
+  if (hasControlOrLineBreak(raw)) {
+    throw new AppError(
+      "POE2-INVALID-ARGS",
+      "InvalidArgs",
+      `${envName} must be a single-line non-whitespace identifier (max ${MAX_MCP_SERVER_NAME_LENGTH} characters).`,
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+    );
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return DEFAULT_MCP_SERVER_NAME;
+  }
+  if (/\s/.test(trimmed) || trimmed.length > MAX_MCP_SERVER_NAME_LENGTH) {
+    throw new AppError(
+      "POE2-INVALID-ARGS",
+      "InvalidArgs",
+      `${envName} must be a single-line non-whitespace identifier (max ${MAX_MCP_SERVER_NAME_LENGTH} characters).`,
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+    );
+  }
+  return trimmed;
+}
+
+export function normalizeMcpServerTitle(
+  raw: string | undefined,
+  fallback: string,
+  envName: string = POB2_ENV_KEYS.MCP_SERVER_TITLE,
+  options: { readonly allowBlankFallback?: boolean | undefined } = {},
+): string {
+  if (raw === undefined) {
+    return fallback;
+  }
+  if (hasControlOrLineBreak(raw)) {
+    throw new AppError(
+      "POE2-INVALID-ARGS",
+      "InvalidArgs",
+      `${envName} must be a single-line display name (max ${MAX_MCP_SERVER_TITLE_LENGTH} characters).`,
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+    );
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    if (options.allowBlankFallback === false) {
+      throw new AppError(
+        "POE2-INVALID-ARGS",
+        "InvalidArgs",
+        `${envName} must be a non-empty single-line display name (max ${MAX_MCP_SERVER_TITLE_LENGTH} characters).`,
+        { exitCode: EXIT_CODES.INVALID_ARGS },
+      );
+    }
+    return fallback;
+  }
+  if (trimmed.length > MAX_MCP_SERVER_TITLE_LENGTH) {
+    throw new AppError(
+      "POE2-INVALID-ARGS",
+      "InvalidArgs",
+      `${envName} must be a single-line display name (max ${MAX_MCP_SERVER_TITLE_LENGTH} characters).`,
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+    );
+  }
+  return trimmed;
+}
+
+export function resolveMcpServerIdentity(
+  overrides: {
+    readonly serverName?: string | undefined;
+    readonly serverTitle?: string | undefined;
+  },
+  env: Readonly<NodeJS.ProcessEnv>,
+): { readonly serverName: string; readonly serverTitle: string } {
+  const serverName = normalizeMcpServerName(
+    overrides.serverName ?? env[POB2_ENV_KEYS.MCP_SERVER_NAME],
+    POB2_ENV_KEYS.MCP_SERVER_NAME,
+  );
+  const serverTitle = normalizeMcpServerTitle(
+    overrides.serverTitle ?? env[POB2_ENV_KEYS.MCP_SERVER_TITLE],
+    serverName,
+    POB2_ENV_KEYS.MCP_SERVER_TITLE,
+  );
+  return { serverName, serverTitle };
+}
+
 export function nonEmptyEnv(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed !== undefined && trimmed.length > 0 ? trimmed : undefined;
@@ -246,6 +353,7 @@ export function loadMcpServerConfig(
   overrides: McpServerConfigOverrides = {},
   env: Readonly<NodeJS.ProcessEnv> = process.env,
 ): McpServerConfig {
+  const { serverName, serverTitle } = resolveMcpServerIdentity(overrides, env);
   const runtimeDir = path.resolve(
     nonEmptyEnv(overrides.runtimeDir) ?? resolveRuntimeDir(undefined, env),
   );
@@ -367,6 +475,8 @@ export function loadMcpServerConfig(
   );
 
   return {
+    serverName,
+    serverTitle,
     host,
     port,
     publicUrl: normalizePublicUrl(overrides.publicUrl ?? env.POB2_MCP_PUBLIC_URL),

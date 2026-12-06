@@ -36,6 +36,8 @@ Stateless, multi-tenant **Model Context Protocol (MCP)** remote server for **Pat
 
 | Variable | Default | Description |
 | --- | --- | --- |
+| `POB2_MCP_SERVER_NAME` | `p4a2` | MCP `serverInfo.name` identifier (single-line, no whitespace; max 64 chars) |
+| `POB2_MCP_SERVER_TITLE` | *(`POB2_MCP_SERVER_NAME`)* | Optional MCP `serverInfo.title` and RFC 9728 `resource_name` display label (single-line; max 128 chars) |
 | `POB2_MCP_HOST` | `127.0.0.1` | Bind host (keep loopback behind a reverse proxy or tunnel) |
 | `POB2_MCP_PORT` | `38420` | Bind port |
 | `POB2_MCP_PUBLIC_URL` | *(required for OAuth)* | Canonical public HTTPS origin, e.g. `https://mcp.example.com` (never derived from `Host` header) |

@@ -19,7 +19,7 @@ async function main(): Promise<void> {
   }
 
   const config = loadMcpServerConfig();
-  const oauthConfig = loadOAuthServerConfig();
+  const oauthConfig = loadOAuthServerConfig({ resourceName: config.serverTitle });
   let oauthRuntime: OAuthRuntime | null = null;
   if (oauthConfig !== null) {
     oauthRuntime = createOAuthRuntime({

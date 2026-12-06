@@ -401,6 +401,7 @@ export function createOAuthRouteHandler(deps: OAuthRouteDependencies): ExtraHttp
       }
       writeOAuthJson(res, 200, {
         resource: deps.config.resource,
+        resource_name: deps.config.resourceName,
         authorization_servers: [deps.config.issuer],
         scopes_supported: ["mcp:tools"],
         bearer_methods_supported: ["header"],

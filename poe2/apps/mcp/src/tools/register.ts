@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { McpServer } from "@modelcontextprotocol/server";
 import type { AuthContext } from "../auth.js";
-import { MCP_SERVER_NAME, MCP_SERVER_VERSION } from "../config.js";
+import { MCP_SERVER_VERSION } from "../config.js";
 import { registerBuildTools } from "./build_tools.js";
 import { registerCraftAndItemTool } from "./craft_tool.js";
 import { registerGroundTool } from "./ground_tool.js";
@@ -26,7 +26,8 @@ export const POE2_MCP_TOOL_NAMES = [
  */
 export function createPoe2McpServer(services: McpRuntimeServices, auth: AuthContext): McpServer {
   const server = new McpServer({
-    name: MCP_SERVER_NAME,
+    name: services.config.serverName,
+    title: services.config.serverTitle,
     version: MCP_SERVER_VERSION,
   });
   const ctx: McpToolContext = { services, auth };

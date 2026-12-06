@@ -6,7 +6,9 @@ import {
   DEFAULT_MCP_RATE_LIMIT_OAUTH_PER_MIN,
   isLoopbackHost,
   nonEmptyEnv,
+  normalizeMcpServerTitle,
   resolveBoundedInt,
+  resolveMcpServerIdentity,
 } from "../config.js";
 
 export interface UpstreamProviderCredentials {
@@ -18,6 +20,7 @@ export interface OAuthServerConfig {
   readonly publicUrl: string;
   readonly issuer: string;
   readonly resource: string;
+  readonly resourceName: string;
   readonly resourceMetadataUrl: string;
   readonly github: UpstreamProviderCredentials | undefined;
   readonly google: UpstreamProviderCredentials | undefined;
@@ -30,6 +33,7 @@ export interface OAuthServerConfig {
 
 export interface OAuthServerConfigOverrides {
   readonly publicUrl?: string | undefined;
+  readonly resourceName?: string | undefined;
   readonly github?: UpstreamProviderCredentials | undefined;
   readonly google?: UpstreamProviderCredentials | undefined;
   readonly allowedUsers?: readonly string[] | undefined;
@@ -196,11 +200,18 @@ export function loadOAuthServerConfig(
     overrides.allowedUsers !== undefined
       ? parseAllowedUsersOverride(overrides.allowedUsers)
       : parseAllowedUsers(env.POB2_MCP_ALLOWED_USERS);
+  const resourceName =
+    overrides.resourceName !== undefined
+      ? normalizeMcpServerTitle(overrides.resourceName, "", "resourceName", {
+          allowBlankFallback: false,
+        })
+      : resolveMcpServerIdentity({}, env).serverTitle;
 
   return {
     publicUrl,
     issuer: publicUrl,
     resource: `${publicUrl}/mcp`,
+    resourceName,
     resourceMetadataUrl: `${publicUrl}/.well-known/oauth-protected-resource/mcp`,
     github,
     google,

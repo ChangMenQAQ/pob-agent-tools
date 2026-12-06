@@ -477,7 +477,15 @@ describe("OAuth 2.1 end-to-end flow, cross-tenant isolation, and rate limiting",
       assert.equal(prmRes.status, 200);
       const prm = parseJsonRecord(await prmRes.text());
       assert.equal(prm.resource, resource);
+      assert.equal(prm.resource_name, "p4a2");
       assert.deepEqual(prm.authorization_servers, [baseUrl]);
+
+      const prmRootRes = await fetch(`${baseUrl}/.well-known/oauth-protected-resource`);
+      assert.equal(prmRootRes.status, 200);
+      const prmRoot = parseJsonRecord(await prmRootRes.text());
+      assert.equal(prmRoot.resource, resource);
+      assert.equal(prmRoot.resource_name, "p4a2");
+      assert.deepEqual(prmRoot.authorization_servers, [baseUrl]);
 
       const asmRes = await fetch(`${baseUrl}/.well-known/oauth-authorization-server`);
       assert.equal(asmRes.status, 200);

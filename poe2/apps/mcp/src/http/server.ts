@@ -5,7 +5,7 @@ import { AppError, EXIT_CODES } from "@pob4agents/core";
 import { type AuthMiddleware, authContextToSdkAuthInfo, DEV_LOCAL_AUTH_CONTEXT } from "../auth.js";
 import {
   isLoopbackHost,
-  MCP_SERVER_NAME,
+  MCP_HEALTH_SERVICE_NAME,
   MCP_SERVER_VERSION,
   type McpServerConfig,
 } from "../config.js";
@@ -227,7 +227,7 @@ async function dispatchHttpRequest(
     }
     writeJson(res, 200, {
       ok: true,
-      service: MCP_SERVER_NAME,
+      service: MCP_HEALTH_SERVICE_NAME,
       version: MCP_SERVER_VERSION,
       pool: deps.enginePool.stats(),
       cache: deps.cache.stats(),

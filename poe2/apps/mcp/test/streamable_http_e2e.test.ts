@@ -331,6 +331,11 @@ describe("PoE2 MCP Streamable HTTP end-to-end server", () => {
       assert.equal(discover.status, 200);
       assert.ok(isRecord(discover.body.result));
       assert.deepEqual(discover.body.result.supportedVersions, ["2026-07-28"]);
+      assert.ok(isRecord(discover.body.result._meta));
+      const discoverServerInfo = discover.body.result._meta["io.modelcontextprotocol/serverInfo"];
+      assert.ok(isRecord(discoverServerInfo));
+      assert.equal(discoverServerInfo.name, "p4a2");
+      assert.equal(discoverServerInfo.title, "p4a2");
 
       const listed = await postModernMcp(server, "token-alice", "tools/list");
       assert.equal(listed.status, 200);
@@ -374,6 +379,9 @@ describe("PoE2 MCP Streamable HTTP end-to-end server", () => {
       const legacyBody = parseJsonRecord(await legacyInit.text());
       assert.ok(isRecord(legacyBody.result));
       assert.equal(legacyBody.result.protocolVersion, "2025-11-25");
+      assert.ok(isRecord(legacyBody.result.serverInfo));
+      assert.equal(legacyBody.result.serverInfo.name, "p4a2");
+      assert.equal(legacyBody.result.serverInfo.title, "p4a2");
 
       const ground = await callModernTool(server, "token-alice", "poe2_ground", {
         query: "Spirit",
