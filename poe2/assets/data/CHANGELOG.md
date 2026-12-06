@@ -1,5 +1,23 @@
 # Changelog (`pob4agents2` / `pob2`)
 
+## v0.1.7
+
+### 中文
+
+- 远程 MCP v2 服务：新增可独立部署的 PoE2 MCP 服务器，兼容 MCP `2026-07-28` 与 `2025-11-25` 两代客户端，内置 OAuth 2.1 多租户、引擎池与只读结果缓存；工具集扩到 8 个，新增 `what-if` 写回与 `poe2_export_build`，握手与工具调用分别限流，Gemini 等无状态客户端可直接接入。
+- WeGame 导入继续加固：修好自带技能绑定与任务奖励对齐、复合余项占位符、护符/状态/珠宝元数据与翻译缓存，补齐 TW Ranger / Shadow 起点矛盾、`stats.json` 精确冲突与珠宝半径计分守卫。
+- PoE2 1.0 预备：core、analyzer、solvers、importers 全量适配 1.0 数据结构与武器基底名词，新增 1.0 武器类型并解除第二武器栏位的交易槽绑定；缺半径的 From Nothing 珠宝不再让载入崩溃，引擎 Lua 报错会点名文件、行号与函数。
+- 汉化与引擎维护：跟进上游 PobTools-zh `v1.8.16` 汉化包，GitHub 更新模式可直接刷新汉化；新增 `--engine-ref` 指定引擎版本；引擎文件被截断时自愈，GitCode 桶地址自动加缓存穿透参数。
+- 安装与性能：`install-poe2.ps1` 在 PowerShell 5.1 下不再刷下载进度条；MCP 与 Lua 桥接层加入 LuaJIT GC/RSS 回收、按引擎与天赋树版本隔离缓存，长时间高频调用更稳。
+
+### English
+
+- Remote MCP v2 server: a separately deployable PoE2 MCP server that speaks both the `2026-07-28` and `2025-11-25` protocols, with OAuth 2.1 multi-tenancy, a built-in engine pool and a read-only result cache; the tool set grows to eight, adding `what-if` write-back and `poe2_export_build`, handshakes and tool calls are rate limited separately, and stateless clients such as Gemini work out of the box.
+- WeGame imports keep getting harder to break: granted skills bind correctly and stay aligned with quest rewards, composite remainder placeholders, charm/state/jewel metadata and the translator cache all hold, and TW Ranger/Shadow starting-point contradictions, exact `stats.json` conflicts and jewel radius scoring are now guarded.
+- PoE2 1.0 preparation: core, analyzer, solvers and importers are adapted to 1.0 data and weapon base nouns, new 1.0 weapon types are supported and weapon 2 is unbound from its trade slot; From Nothing jewels without a radius no longer crash the load, and engine Lua errors name the file, line and function.
+- Localization and engine upkeep: the upstream PobTools-zh `v1.8.16` pack is followed and can be refreshed from GitHub update mode, `--engine-ref` pins an engine version, truncated engine files heal themselves, and GitCode bucket URLs are cache-busted.
+- Install and performance: `install-poe2.ps1` no longer spams the PowerShell 5.1 download progress bar, and the MCP and Lua bridge layers recycle LuaJIT GC/RSS and scope caches by engine and tree version for steadier long high-frequency use.
+
 ## v0.1.6
 
 ### 中文
