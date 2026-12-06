@@ -222,6 +222,37 @@ describe("WeGame stat template index collision, polarity, slot separation, and d
       idx.translate("可以从游侠的起点配置天赋"),
       "Can Allocate Passive Skills from the Ranger's starting point",
     );
+    // TW `遊` is not folded by HAN_FOLD_MAP (`foldHan("遊俠") === "遊侠"`): corrupted Warrior entry
+    // must be rejected so the valid TW Ranger entry survives cleanly.
+    idx.register(
+      "可以從遊俠的起點配置天賦",
+      "Can Allocate Passives from the Warrior's starting point",
+      { priority: 10 },
+    );
+    idx.register(
+      "可以從遊俠的起點配置天賦",
+      "Can Allocate Passive Skills from the Ranger's starting point",
+      { priority: 10 },
+    );
+    assert.equal(
+      idx.translate("可以從遊俠的起點配置天賦"),
+      "Can Allocate Passive Skills from the Ranger's starting point",
+    );
+    // Short Shadow alias `暗影` rejects mismatched class entries too
+    idx.register(
+      "可以从暗影的起点配置天赋",
+      "Can Allocate Passives from the Warrior's starting point",
+      { priority: 20 },
+    );
+    idx.register(
+      "可以从暗影的起点配置天赋",
+      "Can Allocate Passive Skills from the Shadow's starting point",
+      { priority: 10 },
+    );
+    assert.equal(
+      idx.translate("可以从暗影的起点配置天赋"),
+      "Can Allocate Passive Skills from the Shadow's starting point",
+    );
     idx.register(
       "可以从某职业起点配置天赋",
       "Can Allocate Passives from the Warrior's starting point",
