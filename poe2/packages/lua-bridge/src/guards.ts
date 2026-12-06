@@ -88,6 +88,66 @@ function stripLuaLocationPrefixes(text: string): string {
   }
   return cursor === 0 ? text : out + text.slice(cursor);
 }
+
+/** `path/File.lua:123` at the very start of `text`, or undefined. */
+function leadingLuaLocation(text: string): { file: string; line: string } | undefined {
+  const dotLua = text.indexOf(".lua:");
+  if (dotLua <= 0) {
+    return undefined;
+  }
+  let digitEnd = dotLua + 5;
+  while (digitEnd < text.length && isAsciiDigit(text.charCodeAt(digitEnd))) {
+    digitEnd += 1;
+  }
+  if (digitEnd === dotLua + 5) {
+    return undefined;
+  }
+  const path = text.slice(0, dotLua + 4).replaceAll("\\", "/");
+  if (path.includes(" ")) {
+    return undefined;
+  }
+  // Absolute or Lua-truncated ("...") sources carry local paths: keep the file name only.
+  const relative = !(path.startsWith("/") || path.startsWith(".") || path.charAt(1) === ":");
+  const file = relative ? path : path.slice(path.lastIndexOf("/") + 1);
+  return { file, line: text.slice(dotLua + 5, digitEnd) };
+}
+
+function fileName(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
+/**
+ * Where a Lua error was raised, as ` (at Classes/PassiveSpec.lua:2654 in NodeInKeystoneRadius)`,
+ * so a one-line error still says which engine step failed. The function name comes from the
+ * first traceback frame when that frame is the same file and line.
+ */
+function luaErrorSite(head: string, traceback: string): string {
+  const loc = leadingLuaLocation(head);
+  if (loc === undefined) {
+    return "";
+  }
+  let fn = "";
+  const frame = traceback
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0 && !line.toLowerCase().startsWith("stack traceback"));
+  const frameLoc = frame === undefined ? undefined : leadingLuaLocation(frame);
+  if (
+    frame !== undefined &&
+    frameLoc !== undefined &&
+    frameLoc.line === loc.line &&
+    fileName(frameLoc.file) === fileName(loc.file)
+  ) {
+    const marker = "in function '";
+    const start = frame.indexOf(marker);
+    const end = start >= 0 ? frame.indexOf("'", start + marker.length) : -1;
+    if (end > start + marker.length) {
+      fn = ` in ${frame.slice(start + marker.length, end)}`;
+    }
+  }
+  return ` (at ${loc.file}:${loc.line}${fn})`;
+}
+
 const REMEDIATION_HINTS: ReadonlyArray<readonly [string, string]> = [
   ["no node ", "Run `pob2 tree` to inspect valid passive node IDs for this tree version."],
   [
@@ -191,6 +251,9 @@ export function sanitizeBridgeError(
       .filter((line) => line.length > 0)
       .join(" ") || "PoB2 engine request failed.";
   let cleaned = stripLuaLocationPrefixes(firstLine).trim();
+  if (cleaned.length > 0 && cleaned !== firstLine) {
+    cleaned += luaErrorSite(firstLine, tbIdx >= 0 ? raw.slice(tbIdx) : "");
+  }
   const low = cleaned.toLowerCase();
   for (const [marker, hint] of REMEDIATION_HINTS) {
     if (low.includes(marker) && !cleaned.includes(hint)) {
