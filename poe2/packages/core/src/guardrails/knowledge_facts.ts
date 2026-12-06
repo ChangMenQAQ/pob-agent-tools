@@ -41,7 +41,7 @@ export interface FactKnowledgeCoverage {
 
 /** A card is only `official` when a PoB2/engine source can be re-read locally. */
 const ENGINE_SOURCE_RE = /(?:\.lua\b|PoB2\s|RePoE\s|EE2\s)/i;
-const PATCH_SOURCE_RE = /Patch\s+0\.\d/i;
+const PATCH_SOURCE_RE = /Patch\s+\d+\.\d+/i;
 const WIKI_SOURCE_RE = /(?:poe2db\.tw|poe2wiki\.net|pathofexile\.com)/i;
 const REPO_SOURCE_RE = /(?:repo:\/\/|docs\/|tests\/|scripts\/)/i;
 const URL_RE = /https?:\/\/[^\s,;)\]]+/;
