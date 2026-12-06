@@ -80,6 +80,7 @@ export {
   splitLeadingModTags,
   stripShamanBondedPrefix,
   WeGameStatTemplateIndex,
+  type WeGameStatTemplateLayer,
   WeGameTranslator,
   type WeGameTranslatorCatalog,
 } from "./build_import/wegame/translate.js";

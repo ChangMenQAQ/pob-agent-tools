@@ -12,6 +12,7 @@ import { isRecord, isUnknownArray } from "../../shared/guards.js";
 import {
   cleanWeGameText,
   hasShamanBondedMarker,
+  normWeGameKey,
   parseLeadingInt,
   stripShamanBondedPrefix,
   type WeGameTranslator,
@@ -39,6 +40,20 @@ const DEFENCE_PROP_TYPES: Readonly<Record<number, string>> = {
   18: "Energy Shield",
 };
 
+const NAMED_HEADER_PROP_MAP: Readonly<Record<string, "Spirit" | "Charm Slots">> = {
+  spirit: "Spirit",
+  精魂: "Spirit",
+  灵魂: "Spirit",
+  "charm slots": "Charm Slots",
+  "charm slot": "Charm Slots",
+  咒符栏: "Charm Slots",
+  咒符栏位: "Charm Slots",
+  咒符位: "Charm Slots",
+  护符栏: "Charm Slots",
+  护符栏位: "Charm Slots",
+  护符位: "Charm Slots",
+};
+
 // PoB2 `Item.lua:ParseRaw` only recognizes `LevelReq:` in the header and derives
 // Str/Dex/Int requirements from `self.base.req`; emitting raw `Str:`/`Dex:`/`Int:`
 // lines before `Sockets:`/`Rune:`/`Implicits:` triggers `foundExplicit = true` and
@@ -48,6 +63,8 @@ const REQ_LABEL_MAP: Readonly<Record<string, string>> = {
   等级: "LevelReq",
   等級: "LevelReq",
 };
+
+const MOD_LINE_FLAG_KEYS = ["corrupted", "fractured", "crafted", "desecrated", "mutated"] as const;
 
 export interface ParsedWeGameMod {
   readonly lines: readonly string[];
@@ -66,19 +83,26 @@ const GRANTED_SKILL_LEVEL_RE = /^(?:等级|等級|Level)\s*(\d+)\s+(.+)$/i;
 const GRANTS_SKILL_IMPLICIT_RE = /^Grants\s+Skill:\s*(?:Level\s+\d+\s+)?(.+)$/i;
 
 function renderParsedModLines(mod: ParsedWeGameMod, fieldName: string): string[] {
-  const tags: string[] = [];
+  const baseTags: string[] = [];
   if (fieldName === "enchantMods") {
-    tags.push("{enchant}");
+    baseTags.push("{enchant}");
   } else if (fieldName === "runeMods") {
-    tags.push("{enchant}{rune}");
+    baseTags.push("{enchant}{rune}");
   }
-  for (const key of ["fractured", "crafted", "desecrated", "mutated"]) {
+  for (const key of MOD_LINE_FLAG_KEYS) {
     if (mod.flags[key] === true) {
-      tags.push(`{${key}}`);
+      baseTags.push(`{${key}}`);
     }
   }
-  const prefix = tags.join("");
-  return mod.lines.map((ln) => `${prefix}${ln}`);
+  return mod.lines.map((ln) => {
+    let prefix = "";
+    for (const tag of baseTags) {
+      if (!ln.startsWith(tag) && !prefix.includes(tag)) {
+        prefix += tag;
+      }
+    }
+    return `${prefix}${ln}`;
+  });
 }
 
 export function extractWeGameItemMods(
@@ -136,7 +160,7 @@ export function extractWeGameItemMods(
       continue;
     }
     const flags: Record<string, boolean> = {};
-    for (const [, flag] of SPECIAL_MOD_FIELDS) {
+    for (const flag of MOD_LINE_FLAG_KEYS) {
       const flagVal = readOptionalBoolean(flagSrc, flag);
       if (flagVal !== undefined) {
         flags[flag] = flagVal;
@@ -237,12 +261,16 @@ function firstNestedString(raw: unknown): string {
   return typeof v === "string" || typeof v === "number" ? String(v) : "";
 }
 
-function formatRequirementLines(item: Readonly<Record<string, unknown>>): string[] {
+function formatRequirementLines(
+  item: Readonly<Record<string, unknown>>,
+  charmSlotsWritten: boolean,
+): string[] {
   const reqs = item.requirements;
   if (!isUnknownArray(reqs)) {
     return [];
   }
   const lines: string[] = [];
+  let wroteCharmSlots = charmSlotsWritten;
   for (const req of reqs) {
     if (!isRecord(req)) {
       continue;
@@ -250,10 +278,21 @@ function formatRequirementLines(item: Readonly<Record<string, unknown>>): string
     const name = cleanWeGameText(readOptionalString(req, "name") ?? "")
       .replace(/[:：]+$/, "")
       .trim();
-    const lbl = ownValue(REQ_LABEL_MAP, name);
     const num = parseLeadingInt(firstNestedString(req.values));
-    if (lbl !== undefined && num !== null) {
+    if (num === null) {
+      continue;
+    }
+    const lbl = ownValue(REQ_LABEL_MAP, name);
+    if (lbl !== undefined) {
       lines.push(`${lbl}: ${num}`);
+      continue;
+    }
+    if (!wroteCharmSlots) {
+      const headerKind = ownValue(NAMED_HEADER_PROP_MAP, normWeGameKey(name).toLowerCase());
+      if (headerKind === "Charm Slots") {
+        lines.push(`Charm Slots: ${num}`);
+        wroteCharmSlots = true;
+      }
     }
   }
   return lines;
@@ -372,20 +411,46 @@ export function renderWeGameItemText(
 
   const props = isUnknownArray(item.properties) ? item.properties : [];
   let qualityWritten = false;
+  let spiritWritten = false;
+  let charmSlotsWritten = false;
   for (const prop of props) {
     if (!isRecord(prop)) {
       continue;
     }
     const ptype = readOptionalNumber(prop, "type");
+    const rawPropName = readOptionalString(prop, "name") ?? "";
     const val0 = firstNestedString(prop.values);
     if (ptype === 6 && !qualityWritten) {
-      const qLine = translator.formatQualityLine(readOptionalString(prop, "name") ?? "", val0);
+      const qLine = translator.formatQualityLine(rawPropName, val0);
       if (qLine !== null) {
         lines.push(qLine);
         qualityWritten = true;
       }
-    } else if (ptype !== undefined && DEFENCE_PROP_TYPES[ptype] !== undefined && val0.length > 0) {
+      continue;
+    }
+    if (ptype !== undefined && DEFENCE_PROP_TYPES[ptype] !== undefined && val0.length > 0) {
       lines.push(`${DEFENCE_PROP_TYPES[ptype]}: ${cleanWeGameText(val0)}`);
+      continue;
+    }
+    if (val0.length > 0 && rawPropName.length > 0) {
+      const normName = normWeGameKey(cleanWeGameText(rawPropName))
+        .replace(/[:：]+$/, "")
+        .trim()
+        .toLowerCase();
+      const headerKind = ownValue(NAMED_HEADER_PROP_MAP, normName);
+      if (headerKind === "Spirit" && !spiritWritten) {
+        const num = parseLeadingInt(cleanWeGameText(val0));
+        if (num !== null) {
+          lines.push(`Spirit: ${num}`);
+          spiritWritten = true;
+        }
+      } else if (headerKind === "Charm Slots" && !charmSlotsWritten) {
+        const num = parseLeadingInt(cleanWeGameText(val0));
+        if (num !== null) {
+          lines.push(`Charm Slots: ${num}`);
+          charmSlotsWritten = true;
+        }
+      }
     }
   }
 
@@ -393,7 +458,7 @@ export function renderWeGameItemText(
   if (ilvl !== undefined && Number.isInteger(ilvl)) {
     lines.push(`Item Level: ${ilvl}`);
   }
-  lines.push(...formatRequirementLines(item));
+  lines.push(...formatRequirementLines(item, charmSlotsWritten));
   const radiusLabel = (readOptionalString(item, "jewelRadiusLabel") ?? "").trim();
   if (radiusLabel.length > 0) {
     lines.push(`Radius: ${radiusLabel}`);

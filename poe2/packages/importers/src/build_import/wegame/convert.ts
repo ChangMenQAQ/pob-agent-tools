@@ -3,7 +3,6 @@ import {
   AppError,
   EXIT_CODES,
   ownValue,
-  readOptionalBoolean,
   readOptionalNumber,
   readOptionalString,
   validateBuildXml,
@@ -14,6 +13,12 @@ import {
   renderWeGameItemText,
   resolveWeGameItemDisplayName,
 } from "./item_render.js";
+import {
+  parseJewelDataString,
+  resolveJewelNodeId,
+  resolveJewelSlotMeta,
+  synthesizeWeGameJewelItem,
+} from "./jewel_extract.js";
 import { type QuestRewardSpecInput, resolveWeGameQuestConfig } from "./quest_config.js";
 import {
   buildBoundWeGameSkillGroups,
@@ -28,11 +33,8 @@ import {
   EQUIPMENT_SLOT_MAP,
   PASSIVE_JEWEL_SLOTS,
   resolveClassSpecPure,
-  resolveJewelBaseFromMetadataId,
 } from "./tables.js";
 import { isProgressCounterStat, WeGameTranslator } from "./translate.js";
-
-const PASSIVE_JEWEL_RE = /^PassiveJewel_(\d+)$/;
 
 export interface WeGameImportResult {
   readonly xml: string;
@@ -79,88 +81,6 @@ function mapEquipmentSlot(item: Readonly<Record<string, unknown>>): string | nul
     return null;
   }
   return ownValue(EQUIPMENT_SLOT_MAP, inv) ?? null;
-}
-
-function parseJewelDataString(raw: string): Record<string, unknown>[] {
-  const text = raw.trim();
-  if (text.length === 0) {
-    return [];
-  }
-  let parsed: unknown = null;
-  for (const cand of [text, text.replaceAll('\\"', '"')]) {
-    try {
-      parsed = JSON.parse(cand);
-      break;
-    } catch {
-      // Try unescaped fallback.
-    }
-  }
-  if (!Array.isArray(parsed)) {
-    throw new AppError(
-      "POE2-IMPORT-ERROR",
-      "ImportError",
-      "Invalid WeGame GetJewels.jewel_data JSON payload.",
-      { exitCode: EXIT_CODES.INVALID_ARGS },
-    );
-  }
-  return parsed.filter((e): e is Record<string, unknown> => isRecord(e));
-}
-
-const JEWEL_RADIUS_BY_OUTER: ReadonlyMap<number, string> = new Map([
-  [1000, "Small"],
-  [1150, "Medium"],
-  [1300, "Large"],
-  [1500, "Very Large"],
-]);
-
-const VALID_JEWEL_RADIUS_LABELS: ReadonlyMap<string, string> = new Map([
-  ["small", "Small"],
-  ["medium", "Medium"],
-  ["large", "Large"],
-  ["very large", "Very Large"],
-  ["variable", "Variable"],
-]);
-
-function resolveJewelRadiusLabel(meta: Readonly<Record<string, unknown>> | null): string | null {
-  if (meta === null) {
-    return null;
-  }
-  const radiusMin = readOptionalNumber(meta, "radiusMin");
-  if (radiusMin !== undefined && radiusMin > 0) {
-    return "Variable";
-  }
-  const radiusNum = readOptionalNumber(meta, "radius");
-  if (radiusNum !== undefined) {
-    return JEWEL_RADIUS_BY_OUTER.get(radiusNum) ?? null;
-  }
-  const radiusStr = (readOptionalString(meta, "radius") ?? "").trim().toLowerCase();
-  return radiusStr.length > 0 ? (VALID_JEWEL_RADIUS_LABELS.get(radiusStr) ?? null) : null;
-}
-
-function resolveJewelSlotMeta(
-  socketId: string,
-  radiusMetaMap: Readonly<Record<string, unknown>> | null,
-): Readonly<Record<string, unknown>> | null {
-  if (radiusMetaMap === null) {
-    return null;
-  }
-  const s = socketId.trim();
-  const m = PASSIVE_JEWEL_RE.exec(s);
-  const slotKey = m?.[1] ?? s;
-  const raw = ownValue(radiusMetaMap, slotKey);
-  return isRecord(raw) ? raw : null;
-}
-
-function resolveJewelNodeId(
-  socketId: string,
-  jewelSlots: Readonly<Record<number, number>>,
-): number | null {
-  const s = socketId.trim();
-  const m = PASSIVE_JEWEL_RE.exec(s);
-  if (m?.[1] !== undefined) {
-    return jewelSlots[Number.parseInt(m[1], 10)] ?? null;
-  }
-  return /^\d+$/.test(s) ? Number.parseInt(s, 10) : null;
 }
 
 interface ParsedTree {
@@ -439,41 +359,7 @@ function collectWeGameGear(
       continue;
     }
     const slotMeta = resolveJewelSlotMeta(sockId, jewelRadiusMeta);
-    const modLines: unknown[] = [];
-    if (Array.isArray(entry.jewel.mod_descriptions)) {
-      for (const grp of entry.jewel.mod_descriptions) {
-        if (isRecord(grp) && Array.isArray(grp.values)) {
-          modLines.push(...grp.values);
-        }
-      }
-    }
-    const metaTypeRaw = slotMeta !== null ? (readOptionalString(slotMeta, "type") ?? "") : "";
-    const metaTypeBase =
-      metaTypeRaw.length > 0
-        ? resolveJewelBaseFromMetadataId(`metadata/items/jewels/${metaTypeRaw}`)
-        : null;
-    const rawJewelId = (readOptionalString(entry.jewel, "id") ?? "").trim();
-    const rawJewelName = (readOptionalString(entry.jewel, "name") ?? "").trim();
-    // Never fall back to opaque hex `entry.jewel.id` hashes as an item base type.
-    const jewelBase =
-      resolveJewelBaseFromMetadataId(rawJewelId) ??
-      (rawJewelName.length > 0 ? rawJewelName : null) ??
-      metaTypeBase ??
-      "Ruby";
-    const jewelLevel = readOptionalNumber(entry.jewel, "level");
-    const jewelRadiusLabel = resolveJewelRadiusLabel(slotMeta);
-    const jewelCorrupted = readOptionalBoolean(entry.jewel, "corrupted") === true;
-    const synthItem: Record<string, unknown> = {
-      baseType: jewelBase,
-      name: readOptionalString(entry.jewel, "display_name") ?? "",
-      frameType: readOptionalNumber(entry.jewel, "rarity") ?? 2,
-      ...(jewelLevel !== undefined && Number.isInteger(jewelLevel) && jewelLevel > 0
-        ? { ilvl: jewelLevel }
-        : {}),
-      ...(jewelRadiusLabel !== null ? { jewelRadiusLabel } : {}),
-      ...(jewelCorrupted ? { corrupted: true } : {}),
-      explicitMods: modLines,
-    };
+    const synthItem = synthesizeWeGameJewelItem(entry.jewel, slotMeta, translator);
     items.push([nextItemId, renderWeGameItemText(synthItem, translator, warnings, isShaman)]);
     jewelSockets.push([nodeId, nextItemId]);
     nextItemId += 1;

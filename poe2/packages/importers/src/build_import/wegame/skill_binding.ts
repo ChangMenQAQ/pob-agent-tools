@@ -80,10 +80,15 @@ function extractSupportGems(
     if (!isRecord(sup)) {
       continue;
     }
-    const supRes = translator.translateGem(
-      readGemBaseName(sup),
-      readOptionalBoolean(sup, "support") ?? true,
-    );
+    const rawName = readGemBaseName(sup);
+    const rawSupport = readOptionalBoolean(sup, "support");
+    let supRes = translator.translateGem(rawName, rawSupport ?? true);
+    if (rawSupport === undefined && supRes.candidate === null && !supRes.ambiguous) {
+      const activeFallback = translator.translateGem(rawName, false);
+      if (activeFallback.candidate !== null || activeFallback.ambiguous) {
+        supRes = activeFallback;
+      }
+    }
     if (supRes.warning !== null) {
       warnings.add(supRes.warning);
     }
