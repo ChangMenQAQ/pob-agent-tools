@@ -9,6 +9,7 @@ import {
   AppError,
   applyTextOutputValve,
   buildFactCardIndex,
+  buildPoe2ClassNameToIdMap,
   checkInlineInputGuard,
   checkInput,
   checkPoe1BaseHallucination,
@@ -66,6 +67,10 @@ return {
     const classes = parseClassesFromTreeLua(mockTreeLua);
     assert.deepEqual(classes, { 1: "Witch", 12: "Shadow" });
     assert.ok(getValidPoe2ClassNames(mockTreeLua).has("shadow"));
+    const byName = buildPoe2ClassNameToIdMap(classes);
+    assert.equal(byName.get("witch"), 1);
+    assert.equal(byName.get("shadow"), 12);
+    assert.equal(byName.get("constructor"), undefined);
     assert.deepEqual(parseJewelSocketsFromTreeLua(mockTreeLua), [1001, 2002]);
     assert.equal(selectLatestTreeVersion(["0_4", "0_5", "1_0", "invalid"]), "1_0");
     assert.equal(selectLatestTreeVersion([]), "0_5");

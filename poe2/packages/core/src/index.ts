@@ -27,6 +27,7 @@ export {
 } from "./errors.js";
 export {
   APP_DIR_NAME,
+  buildPoe2ClassNameToIdMap,
   CLI_NAME,
   DAEMON_BOOT_ERROR_FILENAME,
   DAEMON_LOCK_FILENAME,
@@ -42,9 +43,11 @@ export {
   LICENSE_SPDX,
   PACKAGE_NAME,
   POB2_ENV_KEYS,
+  POE2_FALLBACK_CLASS_NAMES,
   POE2BRAIN_ATTRIBUTION,
   parseClassesFromTreeLua,
   parseJewelSocketsFromTreeLua,
+  resolvePoe2Classes,
   selectLatestTreeVersion,
   TOKEN_HEADER,
 } from "./game_profile.js";

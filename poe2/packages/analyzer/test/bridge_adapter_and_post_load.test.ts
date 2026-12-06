@@ -13,6 +13,7 @@ import {
   err,
   isRecord,
   ok,
+  POE2_FALLBACK_CLASS_NAMES,
   readOptionalString,
   xmlToShareCode,
 } from "@pob4agents/core";
@@ -124,15 +125,87 @@ describe("bridge adapter, build XML parsing, and source resolution", () => {
   it("parseBuildInfoFromXml extracts build metadata safely including prototype keys", () => {
     const info = parseBuildInfoFromXml(SAMPLE_POE2_XML);
     assert.equal(info.level, 94);
+    assert.equal(info.classId, 1);
     assert.equal(info.className, "Witch");
     assert.equal(info.ascendClassName, "Infernalist");
     assert.equal(info.treeVersion, "0_5");
 
-    const protoXml =
-      '<PathOfBuilding2><Build level="999" className="constructor" /><Tree><Spec treeVersion="0_5"/></Tree></PathOfBuilding2>';
-    const protoInfo = parseBuildInfoFromXml(protoXml);
-    assert.equal(protoInfo.level, 100);
-    assert.equal(protoInfo.classId, 0);
+    for (const badName of ["constructor", "__proto__", "toString", "NotARealClass"]) {
+      const protoXml = `<PathOfBuilding2><Build level="999" className="${badName}" /><Tree><Spec treeVersion="0_5"/></Tree></PathOfBuilding2>`;
+      const protoInfo = parseBuildInfoFromXml(protoXml);
+      assert.equal(protoInfo.level, 100);
+      assert.equal(protoInfo.classId, 0, badName);
+    }
+  });
+
+  it("parseBuildInfoFromXml prefers active Spec classId, falls back to first Spec classId, and aligns all classes with game_profile", () => {
+    // activeSpec="2" selects the 2nd Spec's classId and treeVersion over Spec 1 and <Build>
+    const multiSpecXml = [
+      "<PathOfBuilding2>",
+      '  <Build level="92" className="Witch" ascendClassName="Invoker" />',
+      '  <Tree activeSpec="2">',
+      '    <!-- <Spec treeVersion="0_5" classId="99" /> -->',
+      '    <Spec treeVersion="0_5" classId="1" nodes="10" />',
+      '    <Spec treeVersion="1_0" classId="10" nodes="20" />',
+      "  </Tree>",
+      "</PathOfBuilding2>",
+    ].join("\n");
+    const activeInfo = parseBuildInfoFromXml(multiSpecXml);
+    assert.equal(activeInfo.classId, 10);
+    assert.equal(activeInfo.treeVersion, "1_0");
+    assert.equal(activeInfo.className, "Witch");
+
+    // When activeSpec points to a Spec without classId (or is out of range), fall back to first Spec with classId
+    const fallbackSpecXml = [
+      "<PathOfBuilding2>",
+      '  <Build level="88" className="Unknown" />',
+      '  <Tree activeSpec="2">',
+      '    <Spec treeVersion="0_5" classId="8" />',
+      '    <Spec treeVersion="0_5" nodes="1,2" />',
+      "  </Tree>",
+      "</PathOfBuilding2>",
+    ].join("\n");
+    assert.equal(parseBuildInfoFromXml(fallbackSpecXml).classId, 8);
+
+    const outOfRangeXml =
+      '<PathOfBuilding2><Build level="80" /><Tree activeSpec="9"><Spec treeVersion="0_5" classId="11" /></Tree></PathOfBuilding2>';
+    const outOfRangeInfo = parseBuildInfoFromXml(outOfRangeXml);
+    assert.equal(outOfRangeInfo.classId, 11);
+    assert.equal(outOfRangeInfo.className, "Druid");
+
+    // Invalid Spec classId values are ignored cleanly and fall back to <Build className>
+    const badSpecAttrXml =
+      '<PathOfBuilding2><Build level="85" className="Sorceress" /><Tree activeSpec="1"><Spec treeVersion="0_5" classId="-1" /><Spec treeVersion="0_5" classId="abc" /></Tree></PathOfBuilding2>';
+    assert.equal(parseBuildInfoFromXml(badSpecAttrXml).classId, 7);
+
+    // Without any <Spec classId>, every 0.5.5 className matches core POE2_FALLBACK_CLASS_NAMES
+    for (const [idStr, expectedName] of Object.entries(POE2_FALLBACK_CLASS_NAMES)) {
+      const expectedId = Number.parseInt(idStr, 10);
+      const xmlNoSpecId = `<PathOfBuilding2><Build level="90" className="${expectedName.toUpperCase()}" /><Tree><Spec treeVersion="0_5" /></Tree></PathOfBuilding2>`;
+      const parsed = parseBuildInfoFromXml(xmlNoSpecId);
+      assert.equal(parsed.classId, expectedId, `${expectedName} should map to ${expectedId}`);
+    }
+
+    // 1.0+ extensibility: Spec classId directly OR dynamic tree.lua / classNamesById mapping
+    const spec10Xml =
+      '<PathOfBuilding2><Build level="96" className="Shadow" /><Tree activeSpec="1"><Spec treeVersion="1_0" classId="12" /></Tree></PathOfBuilding2>';
+    const spec10Info = parseBuildInfoFromXml(spec10Xml);
+    assert.equal(spec10Info.classId, 12);
+    assert.equal(spec10Info.className, "Shadow");
+    assert.equal(spec10Info.treeVersion, "1_0");
+
+    const buildOnly10Xml =
+      '<PathOfBuilding2><Build level="96" className="Duelist" /><Tree><Spec treeVersion="1_0" /></Tree></PathOfBuilding2>';
+    const dynamicLua = `return { classes = { [13] = { name = "Duelist", integerId = 13 } } }`;
+    assert.equal(parseBuildInfoFromXml(buildOnly10Xml).classId, 0);
+    assert.equal(
+      parseBuildInfoFromXml(buildOnly10Xml, { dynamicTreeLuaText: dynamicLua }).classId,
+      13,
+    );
+    assert.equal(
+      parseBuildInfoFromXml(buildOnly10Xml, { classNamesById: { 13: "Duelist" } }).classId,
+      13,
+    );
   });
 
   it("extractNotesFromXmlFallback strips color codes and preserves Unicode indices", () => {

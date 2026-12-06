@@ -258,3 +258,24 @@ export function getValidPoe2ClassNames(dynamicTreeLuaText?: string | null): Read
   }
   return names;
 }
+
+/**
+ * Build a prototype-safe `lowercased className -> integerId` map from PoE2 class tables
+ * (`POE2_FALLBACK_CLASS_NAMES` by default, or dynamically resolved 1.0+ `tree.lua` classes).
+ */
+export function buildPoe2ClassNameToIdMap(
+  classes: Readonly<Record<number, string>> = POE2_FALLBACK_CLASS_NAMES,
+): ReadonlyMap<string, number> {
+  const out = new Map<string, number>();
+  for (const [rawId, rawName] of Object.entries(classes)) {
+    if (!/^\d+$/.test(rawId)) {
+      continue;
+    }
+    const id = Number.parseInt(rawId, 10);
+    const name = rawName.trim().toLowerCase();
+    if (Number.isSafeInteger(id) && id >= 0 && name.length > 0 && !out.has(name)) {
+      out.set(name, id);
+    }
+  }
+  return out;
+}

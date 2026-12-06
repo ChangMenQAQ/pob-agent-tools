@@ -11,6 +11,7 @@ export {
   ensureCodeAndXml,
   exportBuildFromWorker,
   extractNotesFromXmlFallback,
+  type ParseBuildInfoOptions,
   parseBuildInfoFromXml,
   resolveFullPoe2BuildSource,
 } from "./bridge_adapter.js";

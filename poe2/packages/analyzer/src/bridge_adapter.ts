@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import {
   AppError,
+  buildPoe2ClassNameToIdMap,
   EXIT_CODES,
-  ownValue,
+  POE2_FALLBACK_CLASS_NAMES,
   readNonBlankString,
+  resolvePoe2Classes,
   shareCodeToXml,
   stripPobColorCodes,
   validateBuildXml,
@@ -23,23 +25,172 @@ import type {
 import type { AnalyzerWorker, SlotHistoryAdapter } from "./worker_adapter.js";
 
 const BUILD_TAG_RE = /<\s*Build\b([^>]*)>/i;
-const ATTR_LEVEL_RE = /\blevel\s*=\s*["'](\d+)["']/i;
-const ATTR_CLASS_ID_RE = /\bclassId\s*=\s*["'](\d+)["']/i;
+const TREE_BLOCK_RE = /<\s*Tree\b([^>]*)>([\s\S]*?)<\/\s*Tree\s*>/i;
+const SPEC_TAG_RE = /<\s*Spec\b([^>]*)>/gi;
+const ATTR_ACTIVE_SPEC_RE = /\bactiveSpec\s*=\s*["']\s*(\d+)\s*["']/i;
+const ATTR_LEVEL_RE = /\blevel\s*=\s*["']\s*(\d+)\s*["']/i;
+const ATTR_CLASS_ID_RE = /\bclassId\s*=\s*["']\s*(\d+)\s*["']/i;
 const ATTR_CLASS_NAME_RE = /\bclassName\s*=\s*["']([^"']*)["']/i;
 const ATTR_ASC_NAME_RE = /\bascendClassName\s*=\s*["']([^"']*)["']/i;
 const ATTR_TREE_VER_RE = /\btreeVersion\s*=\s*["']([^"']+)["']/i;
 
-const CLASS_NAME_TO_ID: Readonly<Record<string, number>> = {
-  scion: 0,
-  ranger: 1,
-  huntress: 2,
-  warrior: 3,
-  mercenary: 9,
-  monk: 5,
-  sorceress: 6,
-  witch: 7,
-  druid: 8,
-};
+const DEFAULT_CLASS_NAME_TO_ID: ReadonlyMap<string, number> =
+  buildPoe2ClassNameToIdMap(POE2_FALLBACK_CLASS_NAMES);
+
+function buildClassIdToNameMap(
+  classes: Readonly<Record<number, string>>,
+): ReadonlyMap<number, string> {
+  const out = new Map<number, string>();
+  for (const [rawId, rawName] of Object.entries(classes)) {
+    if (!/^\d+$/.test(rawId)) {
+      continue;
+    }
+    const id = Number.parseInt(rawId, 10);
+    const name = rawName.trim();
+    if (Number.isSafeInteger(id) && id >= 0 && name.length > 0) {
+      out.set(id, name);
+    }
+  }
+  return out;
+}
+
+const DEFAULT_CLASS_ID_TO_NAME: ReadonlyMap<number, string> =
+  buildClassIdToNameMap(POE2_FALLBACK_CLASS_NAMES);
+
+function stripXmlCommentsLinear(xml: string): string {
+  if (!xml.includes("<!--")) {
+    return xml;
+  }
+  let out = "";
+  let cursor = 0;
+  while (cursor < xml.length) {
+    const open = xml.indexOf("<!--", cursor);
+    if (open < 0) {
+      out += xml.slice(cursor);
+      break;
+    }
+    out += xml.slice(cursor, open);
+    const close = xml.indexOf("-->", open + 4);
+    if (close < 0) {
+      break;
+    }
+    cursor = close + 3;
+  }
+  return out;
+}
+
+function parseNonNegativeIntAttr(attrs: string, re: RegExp): number | null {
+  const raw = re.exec(attrs)?.[1];
+  if (raw === undefined) {
+    return null;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function extractSpecMetadata(xmlNoComments: string): {
+  readonly classId: number | null;
+  readonly treeVersion: string | null;
+} {
+  const treeMatch = TREE_BLOCK_RE.exec(xmlNoComments);
+  const specHeaders: string[] = [];
+  let activeIdx: number | null = null;
+
+  if (treeMatch !== null) {
+    const treeHeader = treeMatch[1] ?? "";
+    const treeBody = treeMatch[2] ?? "";
+    for (const m of treeBody.matchAll(SPEC_TAG_RE)) {
+      specHeaders.push(m[1] ?? "");
+    }
+    activeIdx = parseNonNegativeIntAttr(treeHeader, ATTR_ACTIVE_SPEC_RE);
+  } else {
+    for (const m of xmlNoComments.matchAll(SPEC_TAG_RE)) {
+      specHeaders.push(m[1] ?? "");
+    }
+  }
+
+  let classId: number | null = null;
+  let treeVersion: string | null = null;
+
+  if (activeIdx !== null && activeIdx >= 1 && activeIdx <= specHeaders.length) {
+    const activeAttrs = specHeaders[activeIdx - 1] ?? "";
+    classId = parseNonNegativeIntAttr(activeAttrs, ATTR_CLASS_ID_RE);
+    const activeVer = ATTR_TREE_VER_RE.exec(activeAttrs)?.[1]?.trim() ?? "";
+    if (activeVer.length > 0) {
+      treeVersion = activeVer;
+    }
+  }
+
+  if (classId === null) {
+    for (const attrs of specHeaders) {
+      const candidate = parseNonNegativeIntAttr(attrs, ATTR_CLASS_ID_RE);
+      if (candidate !== null) {
+        classId = candidate;
+        break;
+      }
+    }
+  }
+
+  if (treeVersion === null) {
+    for (const attrs of specHeaders) {
+      const ver = ATTR_TREE_VER_RE.exec(attrs)?.[1]?.trim() ?? "";
+      if (ver.length > 0) {
+        treeVersion = ver;
+        break;
+      }
+    }
+  }
+
+  return { classId, treeVersion };
+}
+
+export interface ParseBuildInfoOptions {
+  /** Optional dynamic `integerId -> className` map (e.g. PoE2 1.0+ classes) merged over fallback IDs. */
+  readonly classNamesById?: Readonly<Record<number, string>> | undefined;
+  /** Optional `TreeData/<ver>/tree.lua` text to derive dynamic 1.0+ class IDs. */
+  readonly dynamicTreeLuaText?: string | undefined;
+}
+
+function resolveClassLookupMaps(options?: ParseBuildInfoOptions): {
+  readonly nameToId: ReadonlyMap<string, number>;
+  readonly idToName: ReadonlyMap<number, string>;
+} {
+  if (options?.dynamicTreeLuaText === undefined && options?.classNamesById === undefined) {
+    return {
+      nameToId: DEFAULT_CLASS_NAME_TO_ID,
+      idToName: DEFAULT_CLASS_ID_TO_NAME,
+    };
+  }
+  const merged: Record<number, string> = { ...POE2_FALLBACK_CLASS_NAMES };
+  const dynamicFromLua =
+    options.dynamicTreeLuaText !== undefined
+      ? resolvePoe2Classes(options.dynamicTreeLuaText)
+      : undefined;
+  const nameToId = new Map<string, number>(DEFAULT_CLASS_NAME_TO_ID);
+  const applyOverlay = (overlay: Readonly<Record<number, string>>): void => {
+    for (const [rawId, rawName] of Object.entries(overlay)) {
+      if (!/^\d+$/.test(rawId)) {
+        continue;
+      }
+      const id = Number.parseInt(rawId, 10);
+      const trimmed = rawName.trim();
+      if (Number.isSafeInteger(id) && id >= 0 && trimmed.length > 0) {
+        merged[id] = trimmed;
+        nameToId.set(trimmed.toLowerCase(), id);
+      }
+    }
+  };
+  if (dynamicFromLua !== undefined) {
+    applyOverlay(dynamicFromLua);
+  }
+  if (options.classNamesById !== undefined) {
+    applyOverlay(options.classNamesById);
+  }
+  return {
+    nameToId,
+    idToName: buildClassIdToNameMap(merged),
+  };
+}
 
 function matchesAsciiLowerAt(text: string, offset: number, lowerWord: string): boolean {
   if (offset + lowerWord.length > text.length) {
@@ -114,18 +265,21 @@ function extractNotesTagInner(xml: string): string {
   return "";
 }
 
-export function parseBuildInfoFromXml(xml: string): BuildInfo {
-  const buildAttrs = BUILD_TAG_RE.exec(xml)?.[1] ?? "";
-  const rawLevel = ATTR_LEVEL_RE.exec(buildAttrs)?.[1];
-  const parsedLevel = rawLevel !== undefined ? Number.parseInt(rawLevel, 10) : 1;
-  const level = Math.max(1, Math.min(100, Number.isFinite(parsedLevel) ? parsedLevel : 1));
-  const className = ATTR_CLASS_NAME_RE.exec(buildAttrs)?.[1]?.trim() || "Unknown";
-  const rawClassId = ATTR_CLASS_ID_RE.exec(buildAttrs)?.[1];
-  const mappedId = ownValue(CLASS_NAME_TO_ID, className.toLowerCase()) ?? 0;
-  const parsedClassId = rawClassId !== undefined ? Number.parseInt(rawClassId, 10) : mappedId;
-  const classId = Math.max(0, Number.isFinite(parsedClassId) ? parsedClassId : mappedId);
+export function parseBuildInfoFromXml(xml: string, options?: ParseBuildInfoOptions): BuildInfo {
+  const xmlNoComments = stripXmlCommentsLinear(xml);
+  const buildAttrs = BUILD_TAG_RE.exec(xmlNoComments)?.[1] ?? "";
+  const parsedLevel = parseNonNegativeIntAttr(buildAttrs, ATTR_LEVEL_RE) ?? 1;
+  const level = Math.max(1, Math.min(100, parsedLevel));
+  const rawClassName = ATTR_CLASS_NAME_RE.exec(buildAttrs)?.[1]?.trim() ?? "";
+  const specMeta = extractSpecMetadata(xmlNoComments);
+  const buildClassId = parseNonNegativeIntAttr(buildAttrs, ATTR_CLASS_ID_RE);
+  const { nameToId, idToName } = resolveClassLookupMaps(options);
+  const mappedId = rawClassName.length > 0 ? (nameToId.get(rawClassName.toLowerCase()) ?? 0) : 0;
+  const classId = specMeta.classId ?? buildClassId ?? mappedId;
+  const className = rawClassName.length > 0 ? rawClassName : (idToName.get(classId) ?? "Unknown");
   const ascendClassName = ATTR_ASC_NAME_RE.exec(buildAttrs)?.[1]?.trim() ?? "";
-  const treeVersion = ATTR_TREE_VER_RE.exec(xml)?.[1]?.trim() || "0_5";
+  const treeVersion =
+    specMeta.treeVersion ?? (ATTR_TREE_VER_RE.exec(xmlNoComments)?.[1]?.trim() || "0_5");
   return {
     level,
     classId,
