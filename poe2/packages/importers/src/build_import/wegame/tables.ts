@@ -325,13 +325,11 @@ export const CATALYST_ZH_TO_EN: Readonly<Record<string, string>> = {
   魔力: "Mana",
   属性: "Attribute",
   能力: "Attribute",
+  能力值: "Attribute",
   速度: "Speed",
-  暴击: "Critical",
-  抗性: "Resistance",
-  元素: "Elemental",
-  能量护盾: "Energy Shield",
-  闪避: "Evasion",
-  护甲: "Armour",
+  召唤生物: "Minion",
+  召唤物: "Minion",
+  召唤: "Minion",
 };
 
 export const RUNE_CN_OVERRIDES: Readonly<Record<string, string>> = {
@@ -538,6 +536,7 @@ export const BUNDLED_COMMON_UNIQUES: Readonly<Record<string, string>> = {
   掌控蜕变: "Controlled Metamorphosis",
   对抗黑暗: "Against the Darkness",
   永生之恨: "Undying Hate",
+  无生之辱: "Morior Invictus",
   莫里奥的不可战胜: "Morior Invictus",
   黑暗王座: "Darkness Enthroned",
   智行之手: "Hand of Wisdom and Action",

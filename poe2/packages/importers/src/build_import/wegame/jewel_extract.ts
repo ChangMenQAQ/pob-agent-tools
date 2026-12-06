@@ -1,0 +1,393 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import {
+  AppError,
+  EXIT_CODES,
+  ownValue,
+  readOptionalBoolean,
+  readOptionalNumber,
+  readOptionalString,
+} from "@pob4agents/core";
+import { isRecord, isUnknownArray } from "../../shared/guards.js";
+import { resolveJewelBaseFromMetadataId } from "./tables.js";
+import { cleanWeGameText, normWeGameKey, type WeGameTranslator } from "./translate.js";
+
+const PASSIVE_JEWEL_RE = /^PassiveJewel_(\d+)$/;
+
+const JEWEL_RADIUS_BY_OUTER: ReadonlyMap<number, string> = new Map([
+  [1000, "Small"],
+  [1150, "Medium"],
+  [1300, "Large"],
+  [1500, "Very Large"],
+]);
+
+const VALID_JEWEL_RADIUS_LABELS: ReadonlyMap<string, string> = new Map([
+  ["small", "Small"],
+  ["medium", "Medium"],
+  ["large", "Large"],
+  ["very large", "Very Large"],
+  ["variable", "Variable"],
+  ["小", "Small"],
+  ["小范围", "Small"],
+  ["中", "Medium"],
+  ["中等", "Medium"],
+  ["中范围", "Medium"],
+  ["大", "Large"],
+  ["大范围", "Large"],
+  ["极大", "Very Large"],
+  ["非常大", "Very Large"],
+  ["极大范围", "Very Large"],
+  ["可变", "Variable"],
+  ["变动", "Variable"],
+]);
+
+/**
+ * Default PoB2 `Radius:` for unique/timeless jewels that require `jewelRadiusIndex`
+ * in `PassiveSpec.lua:NodesInIntuitiveLeapLikeRadius` when `jewel_radius_meta` omits radius.
+ */
+const UNIQUE_JEWEL_DEFAULT_RADIUS: ReadonlyMap<string, string> = new Map([
+  ["From Nothing", "Small"],
+  ["Against the Darkness", "Small"],
+  ["Controlled Metamorphosis", "Variable"],
+  ["Heroic Tragedy", "Very Large"],
+  ["Undying Hate", "Very Large"],
+]);
+
+type JewelModBucket =
+  | "implicitMods"
+  | "enchantMods"
+  | "explicitMods"
+  | "craftedMods"
+  | "fracturedMods"
+  | "desecratedMods"
+  | "mutatedMods";
+
+const JEWEL_MOD_GROUP_KIND_MAP: ReadonlyMap<
+  string,
+  { readonly bucket: JewelModBucket; readonly corrupted?: boolean | undefined }
+> = new Map([
+  ["implicit", { bucket: "implicitMods" }],
+  ["implicitmods", { bucket: "implicitMods" }],
+  ["隐性", { bucket: "implicitMods" }],
+  ["基底", { bucket: "implicitMods" }],
+  ["corrupted", { bucket: "implicitMods", corrupted: true }],
+  ["corruptedmods", { bucket: "implicitMods", corrupted: true }],
+  ["腐化", { bucket: "implicitMods", corrupted: true }],
+  ["已腐化", { bucket: "implicitMods", corrupted: true }],
+  ["enchant", { bucket: "enchantMods" }],
+  ["enchantmods", { bucket: "enchantMods" }],
+  ["附魔", { bucket: "enchantMods" }],
+  ["fractured", { bucket: "fracturedMods" }],
+  ["fracturedmods", { bucket: "fracturedMods" }],
+  ["分裂", { bucket: "fracturedMods" }],
+  ["desecrated", { bucket: "desecratedMods" }],
+  ["desecratedmods", { bucket: "desecratedMods" }],
+  ["亵渎", { bucket: "desecratedMods" }],
+  ["mutated", { bucket: "mutatedMods" }],
+  ["mutatedmods", { bucket: "mutatedMods" }],
+  ["变异", { bucket: "mutatedMods" }],
+  ["crafted", { bucket: "craftedMods" }],
+  ["craftedmods", { bucket: "craftedMods" }],
+  ["工艺", { bucket: "craftedMods" }],
+]);
+
+export function parseJewelDataString(raw: string): Record<string, unknown>[] {
+  const text = raw.trim();
+  if (text.length === 0) {
+    return [];
+  }
+  let parsed: unknown = null;
+  for (const cand of [text, text.replaceAll('\\"', '"')]) {
+    try {
+      parsed = JSON.parse(cand);
+      break;
+    } catch {
+      // Try unescaped fallback.
+    }
+  }
+  if (!Array.isArray(parsed)) {
+    throw new AppError(
+      "POE2-IMPORT-ERROR",
+      "ImportError",
+      "Invalid WeGame GetJewels.jewel_data JSON payload.",
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+    );
+  }
+  return parsed.filter((e): e is Record<string, unknown> => isRecord(e));
+}
+
+function snapNumericJewelRadius(radiusNum: number): string | null {
+  if (!Number.isFinite(radiusNum) || radiusNum <= 0) {
+    return null;
+  }
+  const exact = JEWEL_RADIUS_BY_OUTER.get(radiusNum);
+  if (exact !== undefined) {
+    return exact;
+  }
+  if (radiusNum <= 1075) return "Small";
+  if (radiusNum <= 1225) return "Medium";
+  if (radiusNum <= 1400) return "Large";
+  return "Very Large";
+}
+
+function parseRadiusLabelString(raw: string): string | null {
+  const cleaned = normWeGameKey(cleanWeGameText(raw)).toLowerCase();
+  if (cleaned.length === 0) {
+    return null;
+  }
+  return VALID_JEWEL_RADIUS_LABELS.get(cleaned) ?? null;
+}
+
+function extractRadiusFromJewelProperties(jewel: Readonly<Record<string, unknown>>): string | null {
+  const directNum = readOptionalNumber(jewel, "radius");
+  if (directNum !== undefined) {
+    return snapNumericJewelRadius(directNum);
+  }
+  const directStr = readOptionalString(jewel, "radius");
+  if (directStr !== undefined) {
+    const parsed = parseRadiusLabelString(directStr);
+    if (parsed !== null) {
+      return parsed;
+    }
+  }
+  if (!isUnknownArray(jewel.properties)) {
+    return null;
+  }
+  for (const prop of jewel.properties) {
+    if (!isRecord(prop)) {
+      continue;
+    }
+    const name = normWeGameKey(cleanWeGameText(readOptionalString(prop, "name") ?? ""))
+      .replace(/[:：]+$/, "")
+      .trim()
+      .toLowerCase();
+    if (name !== "radius" && name !== "范围") {
+      continue;
+    }
+    if (!isUnknownArray(prop.values) || !isUnknownArray(prop.values[0])) {
+      continue;
+    }
+    const first = prop.values[0][0];
+    if (typeof first === "number") {
+      return snapNumericJewelRadius(first);
+    }
+    if (typeof first === "string") {
+      const parsed = parseRadiusLabelString(first);
+      if (parsed !== null) {
+        return parsed;
+      }
+    }
+  }
+  return null;
+}
+
+export function resolveJewelRadiusLabel(
+  meta: Readonly<Record<string, unknown>> | null,
+): string | null {
+  if (meta === null) {
+    return null;
+  }
+  const radiusMin = readOptionalNumber(meta, "radiusMin");
+  if (radiusMin !== undefined && radiusMin > 0) {
+    return "Variable";
+  }
+  const radiusNum = readOptionalNumber(meta, "radius");
+  if (radiusNum !== undefined) {
+    return snapNumericJewelRadius(radiusNum);
+  }
+  const radiusStr = readOptionalString(meta, "radius");
+  return radiusStr !== undefined ? parseRadiusLabelString(radiusStr) : null;
+}
+
+export function resolveJewelSlotMeta(
+  socketId: string,
+  radiusMetaMap: Readonly<Record<string, unknown>> | null,
+): Readonly<Record<string, unknown>> | null {
+  if (radiusMetaMap === null) {
+    return null;
+  }
+  const s = socketId.trim();
+  const m = PASSIVE_JEWEL_RE.exec(s);
+  const slotKey = m?.[1] ?? s;
+  const raw = ownValue(radiusMetaMap, slotKey);
+  return isRecord(raw) ? raw : null;
+}
+
+export function resolveJewelNodeId(
+  socketId: string,
+  jewelSlots: Readonly<Record<number, number>>,
+): number | null {
+  const s = socketId.trim();
+  const m = PASSIVE_JEWEL_RE.exec(s);
+  if (m?.[1] !== undefined) {
+    return jewelSlots[Number.parseInt(m[1], 10)] ?? null;
+  }
+  return /^\d+$/.test(s) ? Number.parseInt(s, 10) : null;
+}
+
+function wrapModWithFlags(entry: unknown, extraFlags: Readonly<Record<string, boolean>>): unknown {
+  if (Object.keys(extraFlags).length === 0) {
+    return entry;
+  }
+  if (typeof entry === "string") {
+    return { description: entry, flags: { ...extraFlags } };
+  }
+  if (isRecord(entry)) {
+    const existingFlags = isRecord(entry.flags) ? entry.flags : {};
+    return { ...entry, flags: { ...existingFlags, ...extraFlags } };
+  }
+  return entry;
+}
+
+function classifyModDescriptionGroup(grp: Readonly<Record<string, unknown>>): {
+  readonly bucket: JewelModBucket;
+  readonly extraFlags: Record<string, boolean>;
+} {
+  const extraFlags: Record<string, boolean> = {};
+  const flagSrc = isRecord(grp.flags) ? grp.flags : grp;
+  for (const key of ["corrupted", "fractured", "desecrated", "mutated", "crafted"] as const) {
+    if (readOptionalBoolean(flagSrc, key) === true) {
+      extraFlags[key] = true;
+    }
+  }
+
+  for (const field of ["type", "mod_type", "tag", "name"] as const) {
+    const raw = readOptionalString(grp, field);
+    if (raw === undefined || raw.trim().length === 0) {
+      continue;
+    }
+    const key = normWeGameKey(cleanWeGameText(raw)).toLowerCase();
+    const mapped = JEWEL_MOD_GROUP_KIND_MAP.get(key);
+    if (mapped !== undefined) {
+      if (mapped.corrupted === true) {
+        extraFlags.corrupted = true;
+      }
+      return { bucket: mapped.bucket, extraFlags };
+    }
+  }
+
+  if (readOptionalBoolean(flagSrc, "implicit") === true) {
+    return { bucket: "implicitMods", extraFlags };
+  }
+  if (readOptionalBoolean(flagSrc, "enchant") === true) {
+    return { bucket: "enchantMods", extraFlags };
+  }
+  if (extraFlags.corrupted === true) {
+    return { bucket: "implicitMods", extraFlags };
+  }
+  if (extraFlags.desecrated === true) {
+    return { bucket: "desecratedMods", extraFlags };
+  }
+  if (extraFlags.fractured === true) {
+    return { bucket: "fracturedMods", extraFlags };
+  }
+  if (extraFlags.mutated === true) {
+    return { bucket: "mutatedMods", extraFlags };
+  }
+  if (extraFlags.crafted === true) {
+    return { bucket: "craftedMods", extraFlags };
+  }
+  return { bucket: "explicitMods", extraFlags };
+}
+
+/**
+ * Synthesize a PoB2-renderable WeGame item record from a `GetJewels` entry,
+ * preserving implicit/corrupted/desecrated/fractured/mutated/crafted metadata,
+ * corruption/sanctified/mirrored states, and required `Radius:` labels.
+ */
+export function synthesizeWeGameJewelItem(
+  jewel: Readonly<Record<string, unknown>>,
+  slotMeta: Readonly<Record<string, unknown>> | null,
+  translator: WeGameTranslator,
+): Record<string, unknown> {
+  const buckets: Record<JewelModBucket, unknown[]> = {
+    implicitMods: [],
+    enchantMods: [],
+    explicitMods: [],
+    craftedMods: [],
+    fracturedMods: [],
+    desecratedMods: [],
+    mutatedMods: [],
+  };
+
+  for (const field of [
+    "implicitMods",
+    "enchantMods",
+    "explicitMods",
+    "craftedMods",
+    "fracturedMods",
+    "desecratedMods",
+    "mutatedMods",
+  ] as const) {
+    const direct = jewel[field];
+    if (Array.isArray(direct)) {
+      buckets[field].push(...direct);
+    }
+  }
+
+  if (Array.isArray(jewel.mod_descriptions)) {
+    for (const grp of jewel.mod_descriptions) {
+      if (!isRecord(grp) || !Array.isArray(grp.values)) {
+        continue;
+      }
+      const { bucket, extraFlags } = classifyModDescriptionGroup(grp);
+      for (const val of grp.values) {
+        buckets[bucket].push(wrapModWithFlags(val, extraFlags));
+      }
+    }
+  }
+
+  const metaTypeRaw = slotMeta !== null ? (readOptionalString(slotMeta, "type") ?? "") : "";
+  const metaTypeBase =
+    metaTypeRaw.length > 0
+      ? resolveJewelBaseFromMetadataId(`metadata/items/jewels/${metaTypeRaw}`)
+      : null;
+  const rawJewelId = (readOptionalString(jewel, "id") ?? "").trim();
+  const rawJewelName = (readOptionalString(jewel, "name") ?? "").trim();
+  // Never fall back to opaque hex `jewel.id` hashes as an item base type.
+  const jewelBase =
+    resolveJewelBaseFromMetadataId(rawJewelId) ??
+    (rawJewelName.length > 0 ? rawJewelName : null) ??
+    metaTypeBase ??
+    "Ruby";
+
+  const displayName = (readOptionalString(jewel, "display_name") ?? "").trim();
+  const frameType = readOptionalNumber(jewel, "rarity") ?? 2;
+  const translatedUniqueName =
+    displayName.length > 0 ? translator.translateItemName(displayName, true).translated : "";
+  const translatedBase = translator.translateItemName(jewelBase, false).translated;
+
+  const jewelRadiusLabel =
+    resolveJewelRadiusLabel(slotMeta) ??
+    extractRadiusFromJewelProperties(jewel) ??
+    UNIQUE_JEWEL_DEFAULT_RADIUS.get(translatedUniqueName) ??
+    (translatedBase === "Timeless Jewel" ? "Very Large" : null);
+
+  const jewelLevel = readOptionalNumber(jewel, "level");
+  const corrupted = readOptionalBoolean(jewel, "corrupted") === true;
+  const doubleCorrupted =
+    readOptionalBoolean(jewel, "doubleCorrupted") === true ||
+    readOptionalBoolean(jewel, "double_corrupted") === true;
+  const sanctified = readOptionalBoolean(jewel, "sanctified") === true;
+  const mirrored = readOptionalBoolean(jewel, "mirrored") === true;
+
+  return {
+    baseType: jewelBase,
+    name: displayName,
+    frameType,
+    ...(jewelLevel !== undefined && Number.isInteger(jewelLevel) && jewelLevel > 0
+      ? { ilvl: jewelLevel }
+      : {}),
+    ...(jewelRadiusLabel !== null ? { jewelRadiusLabel } : {}),
+    ...(corrupted ? { corrupted: true } : {}),
+    ...(doubleCorrupted ? { doubleCorrupted: true } : {}),
+    ...(sanctified ? { sanctified: true } : {}),
+    ...(mirrored ? { mirrored: true } : {}),
+    ...(buckets.implicitMods.length > 0 ? { implicitMods: buckets.implicitMods } : {}),
+    ...(buckets.enchantMods.length > 0 ? { enchantMods: buckets.enchantMods } : {}),
+    ...(buckets.craftedMods.length > 0 ? { craftedMods: buckets.craftedMods } : {}),
+    ...(buckets.fracturedMods.length > 0 ? { fracturedMods: buckets.fracturedMods } : {}),
+    ...(buckets.desecratedMods.length > 0 ? { desecratedMods: buckets.desecratedMods } : {}),
+    ...(buckets.mutatedMods.length > 0 ? { mutatedMods: buckets.mutatedMods } : {}),
+    explicitMods: buckets.explicitMods,
+  };
+}

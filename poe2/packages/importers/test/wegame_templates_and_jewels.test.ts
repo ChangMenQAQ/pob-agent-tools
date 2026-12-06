@@ -1,0 +1,536 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { GameDataStore } from "@pob4agents/importers";
+import {
+  BUNDLED_COMMON_UNIQUES,
+  CATALYST_ZH_TO_EN,
+  cleanWeGameText,
+  convertWeGameBundleToPob2Xml,
+  HAS_CJK_RE,
+  renderWeGameItemText,
+  WeGameStatTemplateIndex,
+  WeGameTranslator,
+} from "@pob4agents/importers/pure";
+import { createWeGameTranslatorFromStore } from "../src/build_import/wegame/fetch.js";
+
+describe("WeGame stat template index collision, polarity, slot separation, and dynamic entities", () => {
+  it("prevents literal templates from overwriting parameterized templates and supports coexisting literal constraints", () => {
+    const idx = new WeGameStatTemplateIndex();
+    idx.register("增加 {0}% 擊退距離", "{0}% increased Knockback Distance", { priority: 20 });
+    idx.register("增加200%擊退距離", "200% increased Knockback Distance", {
+      priority: 30,
+      overwrite: true,
+    });
+    assert.equal(idx.translate("增加 50% 击退距离"), "50% increased Knockback Distance");
+    assert.equal(idx.translate("增加 200% 击退距离"), "200% increased Knockback Distance");
+
+    // Singular literal `1` coexists cleanly with plural `{0}` template
+    idx.register("裝填額外 {0} 發弩箭", "Loads {0} additional bolts", { priority: 20 });
+    idx.register("裝填額外 1 發弩箭", "Loads an additional bolt", { priority: 20 });
+    assert.equal(idx.translate("装填额外 1 发弩箭"), "Loads an additional bolt");
+    assert.equal(idx.translate("装填额外 2 发弩箭"), "Loads 2 additional bolts");
+
+    // Mixed literal + slot coexists with dual-slot template
+    idx.register(
+      "每 {1} 最大魔力增加 {0}% 法術傷害",
+      "{0}% increased Spell Damage per {1} maximum Mana",
+      {
+        priority: 20,
+      },
+    );
+    idx.register(
+      "每500最大魔力增加{0}%法術傷害",
+      "{0}% increased Spell Damage per 500 Maximum Mana",
+      {
+        priority: 20,
+      },
+    );
+    assert.equal(
+      idx.translate("每 500 最大魔力增加 12% 法术伤害"),
+      "12% increased Spell Damage per 500 Maximum Mana",
+    );
+    assert.equal(
+      idx.translate("每 100 最大魔力增加 12% 法术伤害"),
+      "12% increased Spell Damage per 100 maximum Mana",
+    );
+  });
+
+  it("separates literal numbers from {N} slots and handles reversed {1}/{0} indices accurately", () => {
+    const idx = new WeGameStatTemplateIndex();
+    idx.register("每嘲讽 1 个敌人回复 {0} 生命", "Gain {0} Life when you Taunt an Enemy");
+    idx.register(
+      "周围每 100 个敌人会给予玩家 {0} 个耐力球",
+      "{0} Endurance Charges granted per one hundred nearby Enemies",
+    );
+    idx.register("每 {1} 点智慧，{0} 命中值", "{0} Accuracy Rating per {1} Intelligence");
+    idx.register(
+      "消耗总计 {2} 魔力后有 {0}% 的几率触发 {1} 级的【秘术苏醒】",
+      "{0}% chance to Trigger Level {1} Arcane Wake after Spending a total of {2} Mana",
+    );
+
+    assert.equal(
+      idx.translate("每嘲讽 1 个敌人回复 50 生命"),
+      "Gain 50 Life when you Taunt an Enemy",
+    );
+    // Literal `1` must not match `2`
+    assert.equal(idx.translate("每嘲讽 2 个敌人回复 50 生命"), null);
+    assert.equal(
+      idx.translate("周围每 100 个敌人会给予玩家 3 个耐力球"),
+      "3 Endurance Charges granted per one hundred nearby Enemies",
+    );
+    assert.equal(
+      idx.translate("每 10 点智慧，+25 命中值"),
+      "+25 Accuracy Rating per 10 Intelligence",
+    );
+    assert.equal(
+      idx.translate("消耗总计 400 魔力后有 25% 的几率触发 18 级的【秘术苏醒】"),
+      "25% chance to Trigger Level 18 Arcane Wake after Spending a total of 400 Mana",
+    );
+  });
+
+  it("preserves +/- polarity, handles neutral {0} templates with +9%/-9%, and guards same-level semantic ambiguity", () => {
+    const idx = new WeGameStatTemplateIndex();
+    // Explicit signed polarity pair + ambiguous unsigned form
+    idx.register("圖騰 {0}% 混沌抗性", "Totems gain {0}% to Chaos Resistance", { priority: 10 });
+    idx.register("圖騰 {0}% 混沌抗性", "Totems lose {0}% to Chaos Resistance", { priority: 10 });
+    idx.register("圖騰+{0}%混沌抗性", "Totems gain +{0}% to Chaos Resistance", { priority: 10 });
+    idx.register("圖騰-{0}%混沌抗性", "Totems lose -{0}% to Chaos Resistance", { priority: 10 });
+
+    assert.equal(idx.translate("图腾 +15% 混沌抗性"), "Totems gain +15% to Chaos Resistance");
+    assert.equal(idx.translate("图腾 -15% 混沌抗性"), "Totems lose -15% to Chaos Resistance");
+
+    // Neutral {0} Morior Invictus template handles +9%, -9%, and 9% without degrading
+    idx.register(
+      "每个镶嵌的插槽使所有元素抗性 {0}%",
+      "{0}% to all Elemental Resistances per Socket filled",
+      { priority: 20 },
+    );
+    assert.equal(
+      idx.translate("每个镶嵌的插槽使所有元素抗性 +9%"),
+      "+9% to all Elemental Resistances per Socket filled",
+    );
+    assert.equal(
+      idx.translate("每个镶嵌的插槽使所有元素抗性 -9%"),
+      "-9% to all Elemental Resistances per Socket filled",
+    );
+
+    // Alpha-renamed {0}/{1} pairs are equivalent (NOT ambiguous)
+    idx.register(
+      "每 {0}% 格挡几率获得相当于伤害 {1}% 的火焰伤害",
+      "Gain {1}% of damage as Fire damage per {0}% Chance to Block",
+      { priority: 20 },
+    );
+    idx.register(
+      "每 {1}% 格挡几率获得相当于伤害 {0}% 的火焰伤害",
+      "Gain {0}% of damage as Fire damage per {1}% Chance to Block",
+      { priority: 20 },
+    );
+    assert.equal(
+      idx.translate("每 2% 格挡几率获得相当于伤害 3% 的火焰伤害"),
+      "Gain 3% of damage as Fire damage per 2% Chance to Block",
+    );
+
+    // True swapped-slot conflict on identical zh is marked ambiguous (returns null, never silent mistranslation)
+    idx.register(
+      "范围内每配置 {1} 点智慧，混沌伤害提高 {0}%",
+      "{0}% increased Chaos Damage per {1} Intelligence in Radius",
+      { priority: 10 },
+    );
+    idx.register(
+      "范围内每配置 {1} 点智慧，混沌伤害提高 {0}%",
+      "{1}% increased Chaos Damage per {0} Intelligence in Radius",
+      { priority: 10 },
+    );
+    assert.equal(idx.translate("范围内每配置 10 点智慧，混沌伤害提高 4%"), null);
+
+    // PoE2 Critical Hit beats PoE1 Critical Strike at equal priority; prototype keys stay safe
+    idx.register("暴击率提高 {0}%", "{0}% increased Critical Strike Chance", { priority: 20 });
+    idx.register("暴击率提高 {0}%", "{0}% increased Critical Hit Chance", { priority: 20 });
+    assert.equal(idx.translate("暴击率提高 28%"), "28% increased Critical Hit Chance");
+    assert.equal(idx.translate("constructor"), null);
+    assert.equal(idx.translate("__proto__"), null);
+  });
+
+  it("loads full parameterized stats.json + passives.json + instills from runtime l10n dir with CN > TW priority and clean range stripping", () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-wegame-l10n-"));
+    try {
+      const twDir = path.join(tmpRoot, "zh-rTW");
+      const cnDir = path.join(tmpRoot, "zh-rCN");
+      fs.mkdirSync(twDir, { recursive: true });
+      fs.mkdirSync(cnDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(twDir, "stats.json"),
+        JSON.stringify({
+          entries: {
+            "{0} to all [Attributes] per Socket filled":
+              "每個鑲嵌的插槽使所有[Attributes|能力值] {0}",
+            "{0}% to [Resistances|Chaos Resistance] per Socket filled":
+              "每個鑲嵌的插槽使[Resistances|混沌抗性] {0}%",
+            "Passives in Radius of {} can be Allocated\\nwithout being connected to your tree":
+              "範圍{0}內的天賦可以在沒有連結你的天賦樹下被配置",
+          },
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(cnDir, "stats.json"),
+        JSON.stringify({
+          entries: {
+            "{0}% to all Elemental Resistances per Socket filled":
+              "每个镶嵌的插槽使所有元素抗性 {0}%",
+            "{0} to all Attributes per Socket filled": "每个镶嵌的插槽使所有属性 {0}",
+            "{0} to maximum Life per Socket filled": "每个镶嵌的插槽使生命上限 {0}",
+            "Glorifying the defilement of {0} souls in tribute to Amanamu(Amanamu-Ulaman)":
+              "赞颂以阿曼娜姆之名（阿曼娜姆-乌拉曼）亵渎的 {0} 个灵魂",
+            "Remembrancing {0} songworthy deeds by the line of Vorana(Vorana-Olroth)":
+              "纪念 {0} 件沃拉娜（沃拉娜-欧罗什）世系值得传唱的事迹",
+            "Passives in Radius of {0} can be Allocated": "{0}范围内的天赋可以在",
+            "Passives in Radius of Ghost Reaver can be Allocated": "范围内的天赋可以在",
+          },
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(twDir, "passives.json"),
+        JSON.stringify({
+          entries: {
+            "Zealot's Oath": "狂熱者的誓言",
+            "Chaos Inoculation": "異靈之體",
+          },
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(cnDir, "passives.json"),
+        JSON.stringify({
+          entries: {
+            "Zealot's Oath": "狂热者誓言",
+            "Chaos Inoculation": "异灵之体",
+            Huntress: "猎手",
+          },
+        }),
+        "utf8",
+      );
+
+      const store = new GameDataStore();
+      const tr = createWeGameTranslatorFromStore(store, undefined, { POB2_L10N_DIR: tmpRoot });
+
+      // Morior Invictus 3 trigger mods + TW rich-link fallback
+      assert.equal(
+        tr.translateStatLine("每个镶嵌的插槽使所有元素抗性 +9%").translated,
+        "+9% to all Elemental Resistances per Socket filled",
+      );
+      assert.equal(
+        tr.translateStatLine("每个镶嵌的插槽使所有属性 +7").translated,
+        "+7 to all Attributes per Socket filled",
+      );
+      assert.equal(
+        tr.translateStatLine("每个镶嵌的插槽使生命上限 +52").translated,
+        "+52 to maximum Life per Socket filled",
+      );
+      assert.equal(
+        tr.translateStatLine("每個鑲嵌的插槽使混沌抗性 +12%").translated,
+        "+12% to Chaos Resistance per Socket filled",
+      );
+
+      // Timeless jewel seed lines with full-width range annotations cleaned on both sides
+      assert.equal(
+        tr.translateStatLine("赞颂以阿曼娜姆之名（阿曼娜姆-乌拉曼）亵渎的 3124 个灵魂").translated,
+        "Glorifying the defilement of 3124 souls in tribute to Amanamu",
+      );
+      assert.equal(
+        tr.translateStatLine("赞颂以阿曼娜姆之名亵渎的 3124 个灵魂").translated,
+        "Glorifying the defilement of 3124 souls in tribute to Amanamu",
+      );
+      assert.equal(
+        tr.translateStatLine("纪念 4512 件沃拉娜世系值得传唱的事迹").translated,
+        "Remembrancing 4512 songworthy deeds by the line of Vorana",
+      );
+      // Meaningful non-range full-width parentheses remain untouched
+      assert.equal(cleanWeGameText("品质（召唤生物词缀）"), "品质（召唤生物词缀）");
+      assert.equal(cleanWeGameText("攻击速度提高 8% (local)"), "攻击速度提高 8% (local)");
+
+      // Anoint / Megalomaniac dynamic passive interpolation (including SSOT instill priority over class name Huntress)
+      assert.equal(tr.translateStatLine("配置 屈辱").translated, "Allocates Abasement");
+      assert.equal(tr.translateStatLine("配置屈辱").translated, "Allocates Abasement");
+      assert.equal(
+        tr.translateStatLine("{enchant}配置 灵活突袭").translated,
+        "{enchant}Allocates Adaptable Assault",
+      );
+      assert.equal(tr.translateStatLine("配置 猎手").translated, "Allocates Hunter");
+
+      // From Nothing (CN full, CN truncated, TW full)
+      assert.equal(
+        tr.translateStatLine("狂热者誓言范围内的天赋可以在未连结至天赋树的情况下配置").translated,
+        "Passives in Radius of Zealot's Oath can be Allocated without being connected to your tree",
+      );
+      assert.equal(
+        tr.translateStatLine("异灵之体范围内的天赋可以在").translated,
+        "Passives in Radius of Chaos Inoculation can be Allocated without being connected to your tree",
+      );
+      assert.equal(
+        tr.translateStatLine("範圍狂熱者的誓言內的天賦可以在沒有連結你的天賦樹下被配置").translated,
+        "Passives in Radius of Zealot's Oath can be Allocated without being connected to your tree",
+      );
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("WeGame P1 precision fixes: catalysts, Morior name, Meta Gem active fallback, Spirit/Charm Slots, GetJewels metadata", () => {
+  it("supports PoE2 13th catalyst Minion, strips PoE1 invalid catalysts, and maps 无生之辱 -> Morior Invictus", () => {
+    const tr = new WeGameTranslator();
+
+    assert.equal(
+      tr.formatQualityLine("品质（召唤生物词缀）", "+20%"),
+      "Quality (Minion Modifiers): +20%",
+    );
+    assert.equal(
+      tr.formatQualityLine("品質（召喚物詞綴）", "+20%"),
+      "Quality (Minion Modifiers): +20%",
+    );
+    assert.equal(
+      tr.formatQualityLine("品质(能力值词缀)", "+20%"),
+      "Quality (Attribute Modifiers): +20%",
+    );
+
+    // PoE1-only invalid catalysts must NOT emit invalid PoB2 Quality (... Modifiers) headers
+    for (const poe1Key of ["暴击", "抗性", "元素", "能量护盾", "闪避", "护甲"]) {
+      assert.equal(Object.hasOwn(CATALYST_ZH_TO_EN, poe1Key), false);
+      assert.ok(tr.formatQualityLine(`品质（${poe1Key}词缀）`, "+20%")?.startsWith("Note:"));
+    }
+
+    assert.equal(BUNDLED_COMMON_UNIQUES.无生之辱, "Morior Invictus");
+    const morior = tr.translateItemName("无生之辱", true);
+    assert.deepEqual(morior, { translated: "Morior Invictus", matched: true });
+  });
+
+  it("falls back to active gems when Meta Gem socketedItems omit support boolean, and passes through Spirit & Charm Slots headers", () => {
+    const tr = new WeGameTranslator({
+      gems: [
+        {
+          name: "Cast on Critical",
+          isSupport: false,
+          gemId: "Metadata/Items/Gems/SkillGemCastOnCrit",
+          skillId: "MetaCastOnCritPlayer",
+          variantId: "CastOnCrit",
+          isItemGranted: false,
+          zhCn: "暴击施放",
+        },
+        {
+          name: "Comet",
+          isSupport: false,
+          gemId: "Metadata/Items/Gems/SkillGemComet",
+          skillId: "CometPlayer",
+          variantId: "Comet",
+          isItemGranted: false,
+          zhCn: "彗星",
+        },
+        {
+          name: "Inspiration",
+          isSupport: true,
+          gemId: "Metadata/Items/Gems/SupportGemInspiration",
+          skillId: "SupportInspirationPlayer",
+          variantId: "InspirationSupport",
+          isItemGranted: false,
+          zhCn: "启迪",
+        },
+      ],
+    });
+
+    const warnings = new Set<string>();
+    const sceptreText = renderWeGameItemText(
+      {
+        baseType: "Rattling Sceptre",
+        name: "Spirit Test Sceptre",
+        frameType: 2,
+        ilvl: 82,
+        properties: [
+          { type: 6, name: "品质", values: [["+20%", 1]] },
+          { name: "[Spirit|精魂]", values: [["164", 1]] },
+        ],
+        explicitMods: ["+20 智慧"],
+      },
+      tr,
+      warnings,
+      false,
+    );
+    assert.ok(sceptreText.includes("Quality: 20"));
+    assert.ok(sceptreText.includes("Spirit: 164"));
+
+    const beltText = renderWeGameItemText(
+      {
+        baseType: "Utility Belt",
+        name: "Charm Slot Belt",
+        frameType: 2,
+        ilvl: 80,
+        properties: [{ name: "咒符栏", values: [["3", 0]] }],
+        requirements: [
+          { name: "等级", values: [["60", 0]] },
+          { name: "Charm Slots:", values: [["3", 0]] },
+        ],
+        sockets: [{ type: "jewel" }],
+        explicitMods: ["+80 生命上限"],
+      },
+      tr,
+      warnings,
+      false,
+    );
+    assert.ok(beltText.includes("Charm Slots: 3"));
+    assert.equal(beltText.match(/Charm Slots:/g)?.length, 1, "Charm Slots must not duplicate");
+    assert.ok(warnings.has("Equipment-socketed jewels require manual review."));
+
+    const converted = convertWeGameBundleToPob2Xml(
+      {
+        format: "wegame",
+        version: 1,
+        role: { level: 92, class_name: "风暴编织者" },
+        talent_tree: { hashes: [], specialisations: {}, skill_overrides: {}, quest_stats: [] },
+        equipments: [],
+        jewel_data: "[]",
+        skills: [
+          {
+            baseType: "暴击施放",
+            inventoryId: "SkillSlots",
+            support: false,
+            properties: [{ type: 5, values: [["20", 0]] }],
+            socketedItems: [
+              // Meta Gem embedded active skill with omitted `support` boolean
+              { baseType: "彗星", properties: [{ type: 5, values: [["20", 0]] }] },
+              { baseType: "启迪", support: true },
+            ],
+          },
+        ],
+      },
+      { translator: tr },
+    );
+
+    assert.ok(converted.xml.includes('nameSpec="Cast on Critical"'));
+    assert.ok(converted.xml.includes('nameSpec="Comet"'));
+    assert.ok(converted.xml.includes('nameSpec="Inspiration"'));
+    assert.equal(
+      converted.warnings.some((w) => w.includes("Unknown gem")),
+      false,
+    );
+  });
+
+  it("preserves GetJewels implicit/corrupted/desecrated/fractured/mutated tags, state footers, and required Radius fallbacks", () => {
+    const tr = new WeGameTranslator({
+      zhToPassive: { 狂热者誓言: "Zealot's Oath" },
+      zhToUnique: { 深井之心: "Heart of the Well" },
+    });
+
+    const converted = convertWeGameBundleToPob2Xml(
+      {
+        format: "wegame",
+        version: 1,
+        role: { level: 95, class_name: "风暴编织者" },
+        talent_tree: {
+          hashes: [26725, 36634, 33989],
+          specialisations: {},
+          skill_overrides: {},
+          quest_stats: [],
+          jewel_data: {
+            // Non-standard numeric radius snaps to nearest PoB2 tier (1200 -> Medium)
+            "1": { type: "JewelDiamond", radius: 1200 },
+            // Socket 0 intentionally omits jewel_radius_meta to test From Nothing default Radius: Small
+          },
+        },
+        equipments: [],
+        jewel_data: JSON.stringify([
+          {
+            socket_id: "PassiveJewel_0",
+            jewel: {
+              id: "Metadata/Items/Jewels/JewelDiamond",
+              name: "宝钻",
+              display_name: "无尽之钻",
+              rarity: 3,
+              level: 82,
+              corrupted: true,
+              mod_descriptions: [
+                {
+                  type: 0,
+                  values: ["狂热者誓言范围内的天赋可以在未连结至天赋树的情况下配置"],
+                },
+              ],
+            },
+          },
+          {
+            socket_id: "PassiveJewel_1",
+            jewel: {
+              id: "Metadata/Items/Jewels/JewelDiamond",
+              name: "宝钻",
+              display_name: "深井之心",
+              rarity: 3,
+              level: 81,
+              doubleCorrupted: true,
+              sanctified: true,
+              mirrored: true,
+              mod_descriptions: [
+                { type: "corrupted", values: ["+5% 火焰抗性"] },
+                { type: "desecrated", values: ["+15 智慧"] },
+                { type: "fractured", values: ["+20 生命上限"] },
+                { type: "mutated", values: ["移动速度提高 3%"] },
+              ],
+            },
+          },
+          {
+            socket_id: "PassiveJewel_2",
+            jewel: {
+              id: "Metadata/Items/Jewels/JewelTimeless",
+              name: "Timeless Jewel",
+              display_name: "永生之恨",
+              rarity: 3,
+              level: 82,
+              implicitMods: ["+10 力量"],
+              explicitMods: ["Passives in radius are Conquered by the Abyssals"],
+            },
+          },
+        ]),
+        skills: [],
+      },
+      { translator: tr },
+    );
+
+    const untranslated = converted.warnings.filter((w) => /untranslated/i.test(w));
+    assert.deepEqual(untranslated, []);
+    assert.equal(HAS_CJK_RE.test(converted.xml.replace(/<Notes>[\s\S]*?<\/Notes>/, "")), false);
+
+    // From Nothing gets automatic Radius: Small + exact ModParser.lua keystone sentence
+    assert.ok(
+      converted.xml.includes("From Nothing\nDiamond\nItem Level: 82\nRadius: Small\nImplicits: 0"),
+    );
+    assert.ok(
+      converted.xml.includes(
+        "Passives in Radius of Zealot&apos;s Oath can be Allocated without being connected to your tree",
+      ) ||
+        converted.xml.includes(
+          "Passives in Radius of Zealot's Oath can be Allocated without being connected to your tree",
+        ),
+    );
+
+    // Heart of the Well preserves non-standard radius snap (Medium), corrupted implicit, desecrated/fractured/mutated tags, and Mirrored/Sanctified/Twice Corrupted footers
+    assert.ok(
+      converted.xml.includes(
+        "Heart of the Well\nDiamond\nItem Level: 81\nRadius: Medium\nImplicits: 1\n{corrupted}+5% to Fire Resistance",
+      ),
+    );
+    assert.ok(converted.xml.includes("{fractured}+20 to maximum Life"));
+    assert.ok(converted.xml.includes("{desecrated}+15 to Intelligence"));
+    assert.ok(converted.xml.includes("{mutated}3% increased Movement Speed"));
+    assert.ok(converted.xml.includes("\nMirrored\nSanctified\nTwice Corrupted"));
+
+    // Undying Hate gets automatic Radius: Very Large and preserves direct implicitMods
+    assert.ok(
+      converted.xml.includes(
+        "Undying Hate\nTimeless Jewel\nItem Level: 82\nRadius: Very Large\nImplicits: 1\n+10 to Strength",
+      ),
+    );
+  });
+});
