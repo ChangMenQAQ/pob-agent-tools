@@ -452,10 +452,20 @@ jobs:
           luajit_bin="$HOME/.cache/pob2-live-ci/runtime/bin/luajit"
           chmod +x "$luajit_bin" "$(dirname "$luajit_bin")/lua-utf8.so"
           has_complete_engine() {
-            [ -f "$eng_dir/PoE2/Launch.lua" ] \
-              && [ -f "$eng_dir/Data/bridge/bridge.lua" ] \
+            [ -s "$eng_dir/PoE2/Launch.lua" ] \
+              && [ -s "$eng_dir/PoE2/manifest.xml" ] \
+              && [ -s "$eng_dir/Data/bridge/bridge.lua" ] \
               && [ -d "$eng_dir/Data/poe2/zh-rCN" ] \
               && [ -d "$eng_dir/Data/poe2/zh-rTW" ]
+          }
+          has_intact_slim_engine() {
+            has_complete_engine \
+              && node --input-type=module -e '
+                import { hasIncompleteLocalSlimFiles } from "./packages/updater/dist/src/engine/manifest.js";
+                if (hasIncompleteLocalSlimFiles(process.argv[1], { includeWin32Runtime: false })) {
+                  process.exit(1);
+                }
+              ' "$eng_dir/PoE2"
           }
           if [ "$ENGINE_CACHE_HIT" = "true" ] && has_complete_engine; then
             # Refresh the cached slim engine via ETag-aware `pob2 update --json` (304 fast-path
@@ -478,15 +488,15 @@ jobs:
                   process.stdout.write("needs_bootstrap");
                 }
               ' "$upd_json" 2>/dev/null || echo "needs_bootstrap")"
-              if [ "$upd_status" = "fresh" ] && has_complete_engine; then
+              if [ "$upd_status" = "fresh" ] && has_intact_slim_engine; then
                 exit 0
               fi
-              if [ "$upd_status" = "network_degraded" ] && has_complete_engine; then
-                echo "::warning::Incremental PoB2 engine refresh hit a transient network error; continuing with intact cached engine."
+              if [ "$upd_status" = "network_degraded" ] && has_intact_slim_engine; then
+                echo "::warning::Incremental PoB2 engine refresh hit a transient network error; continuing with verified intact cached engine."
                 exit 0
               fi
             fi
-            echo "::warning::Cached slim PoB2 engine refresh did not succeed; falling back to bootstrap --force."
+            echo "::warning::Cached slim PoB2 engine refresh did not succeed or local slim files are incomplete; falling back to bootstrap --force."
           fi
           mkdir -p "$rt_dir"
           boot_json="$RUNNER_TEMP/pob2-live-bootstrap.json"

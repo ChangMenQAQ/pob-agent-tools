@@ -42,7 +42,8 @@ function Resolve-ReleaseSource([string]$RawSource) {
 
 function Get-ChannelManifestUrl([string]$ResolvedSource, [string]$CacheBust = "") {
     if ($ResolvedSource -eq "gitcode") {
-        $ts = if ($CacheBust) { $CacheBust } else { [string][int64]([DateTime]::UtcNow - [DateTime]'1970-01-01T00:00:00Z').TotalSeconds }
+        $epochUtc = New-Object System.DateTime(1970, 1, 1, 0, 0, 0, [System.DateTimeKind]::Utc)
+        $ts = if ($CacheBust) { $CacheBust } else { [string][int64]([DateTime]::UtcNow - $epochUtc).TotalSeconds }
         return "https://raw.gitcode.com/$Repo/raw/main/bucket/pob2.json?t=$ts"
     }
     return "https://raw.githubusercontent.com/$Repo/main/bucket/pob2.json"
@@ -306,7 +307,10 @@ if ($SelfTest) {
     }
     if ((Resolve-ReleaseSource "GitCode") -ne "gitcode") { throw "Source self-test: gitcode normalization failed" }
     $gcManifest = Get-ChannelManifestUrl "gitcode"
-    if ($gcManifest -notmatch "^https://raw\.gitcode\.com/$([regex]::Escape($Repo))/raw/main/bucket/pob2\.json\?t=[0-9]+$") { throw "Source self-test: gitcode manifest URL missing cache-bust query ('$gcManifest')" }
+    if ($gcManifest -notmatch "^https://raw\.gitcode\.com/$([regex]::Escape($Repo))/raw/main/bucket/pob2\.json\?t=([0-9]+)$") { throw "Source self-test: gitcode manifest URL missing cache-bust query ('$gcManifest')" }
+    $gcTs = [int64]$Matches[1]
+    $utcNowTs = [int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    if ([Math]::Abs($gcTs - $utcNowTs) -gt 60) { throw "Source self-test: gitcode cache-bust timestamp '$gcTs' drifted from UTC epoch '$utcNowTs'" }
     if ((Apply-Mirror $gcManifest "https://mirror.example") -ne $gcManifest) { throw "Source self-test: gitcode URL rewritten" }
     if ((Get-ChannelManifestUrl "github") -ne "https://raw.githubusercontent.com/$Repo/main/bucket/pob2.json") { throw "Source self-test: github manifest URL mismatch" }
     if ((Get-ReleaseBaseUrl "gitcode" "poe2-v0.1.0") -ne "https://gitcode.com/$Repo/releases/download/poe2-v0.1.0") { throw "Source self-test: gitcode base mismatch" }

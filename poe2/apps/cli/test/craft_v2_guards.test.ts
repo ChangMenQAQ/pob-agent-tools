@@ -586,6 +586,67 @@ describe("pob2 craft plan-v2 / next-v2 round-4 CLI & pricer guards", () => {
         marketWarnings.some((w) => w.includes("[base-rarity-reference]")),
         `Expected [base-rarity-reference] when --compare-market is active: ${JSON.stringify(marketWarnings)}`,
       );
+
+      // craft next-v2 with --base-rarity magic and without --compare-market must warn without
+      // falsely claiming white-base start or self-referentially suggesting `craft next-v2`.
+      const magicWandFile = path.join(runtimeDir, "magic_wand.txt");
+      fs.writeFileSync(
+        magicWandFile,
+        [
+          "Rarity: Magic",
+          "Attuned Wand",
+          "Item Level: 82",
+          "--------",
+          "18% increased Cast Speed",
+        ].join("\n"),
+        "utf8",
+      );
+      const nextJsonRes = await captureCli(
+        [
+          "craft",
+          "next-v2",
+          "--file",
+          magicWandFile,
+          "--want",
+          "T2 Spell Damage",
+          "--base-rarity",
+          "magic",
+          "--sims",
+          "40",
+          "--json",
+        ],
+        { env },
+      );
+      assert.equal(nextJsonRes.code, 0, nextJsonRes.stderr || nextJsonRes.stdout);
+      const nextWarnings = readWarnings(nextJsonRes.stdout);
+      const nextIgnored = nextWarnings.find((w) => w.includes("[base-rarity-ignored]"));
+      assert.ok(
+        nextIgnored !== undefined,
+        `Expected [base-rarity-ignored] warning in next-v2 JSON: ${JSON.stringify(nextWarnings)}`,
+      );
+      assert.equal(nextIgnored.includes("已按白底起手求解"), false, nextIgnored);
+      assert.equal(nextIgnored.includes("craft next-v2"), false, nextIgnored);
+      assert.ok(nextIgnored.includes("当前物品状态"), nextIgnored);
+
+      const nextMdRes = await captureCli(
+        [
+          "craft",
+          "next-v2",
+          "--file",
+          magicWandFile,
+          "--want",
+          "T2 Spell Damage",
+          "--base-rarity",
+          "magic",
+          "--sims",
+          "40",
+        ],
+        { env },
+      );
+      assert.equal(nextMdRes.code, 0, nextMdRes.stderr || nextMdRes.stdout);
+      assert.ok(nextMdRes.stdout.includes("[base-rarity-ignored]"), nextMdRes.stdout);
+      assert.equal(nextMdRes.stdout.includes("已按白底起手求解"), false, nextMdRes.stdout);
+      assert.equal(nextMdRes.stdout.includes("craft next-v2"), false, nextMdRes.stdout);
     } finally {
       fs.rmSync(runtimeDir, { recursive: true, force: true });
     }
