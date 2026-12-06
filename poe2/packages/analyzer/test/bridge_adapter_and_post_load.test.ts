@@ -139,12 +139,13 @@ describe("bridge adapter, build XML parsing, and source resolution", () => {
   });
 
   it("parseBuildInfoFromXml prefers active Spec classId, falls back to first Spec classId, and aligns all classes with game_profile", () => {
-    // activeSpec="2" selects the 2nd Spec's classId and treeVersion over Spec 1 and <Build>
+    // activeSpec="2" selects the 2nd Spec's classId and treeVersion over Spec 1 and <Build>,
+    // while stripping nested XML comment splices cleanly
     const multiSpecXml = [
       "<PathOfBuilding2>",
       '  <Build level="92" className="Witch" ascendClassName="Invoker" />',
       '  <Tree activeSpec="2">',
-      '    <!-- <Spec treeVersion="0_5" classId="99" /> -->',
+      '    <!-<!-- splice -->- <Spec treeVersion="0_5" classId="99" /> -->',
       '    <Spec treeVersion="0_5" classId="1" nodes="10" />',
       '    <Spec treeVersion="1_0" classId="10" nodes="20" />',
       "  </Tree>",
@@ -154,6 +155,11 @@ describe("bridge adapter, build XML parsing, and source resolution", () => {
     assert.equal(activeInfo.classId, 10);
     assert.equal(activeInfo.treeVersion, "1_0");
     assert.equal(activeInfo.className, "Witch");
+
+    // Mismatched attribute quote delimiters must not be accepted
+    const mismatchedQuoteXml =
+      '<PathOfBuilding2><Build level="90" className="Monk" /><Tree activeSpec="1"><Spec treeVersion="0_5" classId="99\' /></Tree></PathOfBuilding2>';
+    assert.equal(parseBuildInfoFromXml(mismatchedQuoteXml).classId, 10);
 
     // When activeSpec points to a Spec without classId (or is out of range), fall back to first Spec with classId
     const fallbackSpecXml = [
@@ -205,6 +211,20 @@ describe("bridge adapter, build XML parsing, and source resolution", () => {
     assert.equal(
       parseBuildInfoFromXml(buildOnly10Xml, { classNamesById: { 13: "Duelist" } }).classId,
       13,
+    );
+
+    // Overriding an existing class ID must evict the replaced fallback name from nameToId
+    const replacedWitchXml =
+      '<PathOfBuilding2><Build level="90" className="Witch" /><Tree><Spec treeVersion="1_0" /></Tree></PathOfBuilding2>';
+    const replacedNecroXml =
+      '<PathOfBuilding2><Build level="90" className="Necromancer" /><Tree><Spec treeVersion="1_0" /></Tree></PathOfBuilding2>';
+    assert.equal(
+      parseBuildInfoFromXml(replacedWitchXml, { classNamesById: { 1: "Necromancer" } }).classId,
+      0,
+    );
+    assert.equal(
+      parseBuildInfoFromXml(replacedNecroXml, { classNamesById: { 1: "Necromancer" } }).classId,
+      1,
     );
   });
 

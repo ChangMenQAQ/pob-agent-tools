@@ -16,6 +16,7 @@ import {
   importLocalPob2Build,
   resolvePoe2BuildSource,
 } from "@pob4agents/importers";
+import { readXmlAttr } from "@pob4agents/importers/pure";
 import type { BridgeClient, EngineCaller } from "@pob4agents/lua-bridge";
 import type { BuildInfo } from "@pob4agents/schema";
 import type {
@@ -27,12 +28,6 @@ import type { AnalyzerWorker, SlotHistoryAdapter } from "./worker_adapter.js";
 const BUILD_TAG_RE = /<\s*Build\b([^>]*)>/i;
 const TREE_BLOCK_RE = /<\s*Tree\b([^>]*)>([\s\S]*?)<\/\s*Tree\s*>/i;
 const SPEC_TAG_RE = /<\s*Spec\b([^>]*)>/gi;
-const ATTR_ACTIVE_SPEC_RE = /\bactiveSpec\s*=\s*["']\s*(\d+)\s*["']/i;
-const ATTR_LEVEL_RE = /\blevel\s*=\s*["']\s*(\d+)\s*["']/i;
-const ATTR_CLASS_ID_RE = /\bclassId\s*=\s*["']\s*(\d+)\s*["']/i;
-const ATTR_CLASS_NAME_RE = /\bclassName\s*=\s*["']([^"']*)["']/i;
-const ATTR_ASC_NAME_RE = /\bascendClassName\s*=\s*["']([^"']*)["']/i;
-const ATTR_TREE_VER_RE = /\btreeVersion\s*=\s*["']([^"']+)["']/i;
 
 const DEFAULT_CLASS_NAME_TO_ID: ReadonlyMap<string, number> =
   buildPoe2ClassNameToIdMap(POE2_FALLBACK_CLASS_NAMES);
@@ -57,31 +52,71 @@ function buildClassIdToNameMap(
 const DEFAULT_CLASS_ID_TO_NAME: ReadonlyMap<number, string> =
   buildClassIdToNameMap(POE2_FALLBACK_CLASS_NAMES);
 
-function stripXmlCommentsLinear(xml: string): string {
-  if (!xml.includes("<!--")) {
-    return xml;
-  }
+function stripXmlCommentsOnce(text: string): string {
   let out = "";
   let cursor = 0;
-  while (cursor < xml.length) {
-    const open = xml.indexOf("<!--", cursor);
+  let removed = false;
+  while (cursor < text.length) {
+    const open = text.indexOf("<!--", cursor);
     if (open < 0) {
-      out += xml.slice(cursor);
+      out += text.slice(cursor);
       break;
     }
-    out += xml.slice(cursor, open);
-    const close = xml.indexOf("-->", open + 4);
+    const close = text.indexOf("-->", open + 4);
     if (close < 0) {
+      out += text.slice(cursor, open);
+      removed = true;
       break;
     }
+    out += text.slice(cursor, open);
     cursor = close + 3;
+    removed = true;
   }
-  return out;
+  return removed ? out : text;
 }
 
-function parseNonNegativeIntAttr(attrs: string, re: RegExp): number | null {
-  const raw = re.exec(attrs)?.[1];
-  if (raw === undefined) {
+function collapseDeepXmlCommentSplices(text: string): string {
+  const out: number[] = [];
+  let openPos = -1;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    out.push(ch);
+    const n = out.length;
+    if (openPos === -1) {
+      if (ch === 45 && n >= 4 && out[n - 4] === 60 && out[n - 3] === 33 && out[n - 2] === 45) {
+        openPos = n - 4;
+      }
+    } else if (ch === 62 && n - openPos >= 7 && out[n - 3] === 45 && out[n - 2] === 45) {
+      out.length = openPos;
+      openPos = -1;
+    }
+  }
+  let result = "";
+  const chunkSize = 8192;
+  for (let start = 0; start < out.length; start += chunkSize) {
+    result += String.fromCharCode(...out.slice(start, start + chunkSize));
+  }
+  return result;
+}
+
+function stripXmlComments(xml: string): string {
+  let cur = xml;
+  for (let pass = 0; pass < 8; pass += 1) {
+    if (!cur.includes("<!--")) {
+      return cur;
+    }
+    const next = stripXmlCommentsOnce(cur);
+    if (next === cur) {
+      return cur;
+    }
+    cur = next;
+  }
+  return cur.includes("<!--") ? collapseDeepXmlCommentSplices(cur) : cur;
+}
+
+function readNonNegativeIntXmlAttr(attrs: string, name: string): number | null {
+  const raw = readXmlAttr(attrs, name)?.trim();
+  if (raw === undefined || !/^\d+$/.test(raw)) {
     return null;
   }
   const parsed = Number.parseInt(raw, 10);
@@ -102,7 +137,7 @@ function extractSpecMetadata(xmlNoComments: string): {
     for (const m of treeBody.matchAll(SPEC_TAG_RE)) {
       specHeaders.push(m[1] ?? "");
     }
-    activeIdx = parseNonNegativeIntAttr(treeHeader, ATTR_ACTIVE_SPEC_RE);
+    activeIdx = readNonNegativeIntXmlAttr(treeHeader, "activeSpec");
   } else {
     for (const m of xmlNoComments.matchAll(SPEC_TAG_RE)) {
       specHeaders.push(m[1] ?? "");
@@ -114,8 +149,8 @@ function extractSpecMetadata(xmlNoComments: string): {
 
   if (activeIdx !== null && activeIdx >= 1 && activeIdx <= specHeaders.length) {
     const activeAttrs = specHeaders[activeIdx - 1] ?? "";
-    classId = parseNonNegativeIntAttr(activeAttrs, ATTR_CLASS_ID_RE);
-    const activeVer = ATTR_TREE_VER_RE.exec(activeAttrs)?.[1]?.trim() ?? "";
+    classId = readNonNegativeIntXmlAttr(activeAttrs, "classId");
+    const activeVer = readXmlAttr(activeAttrs, "treeVersion")?.trim() ?? "";
     if (activeVer.length > 0) {
       treeVersion = activeVer;
     }
@@ -123,7 +158,7 @@ function extractSpecMetadata(xmlNoComments: string): {
 
   if (classId === null) {
     for (const attrs of specHeaders) {
-      const candidate = parseNonNegativeIntAttr(attrs, ATTR_CLASS_ID_RE);
+      const candidate = readNonNegativeIntXmlAttr(attrs, "classId");
       if (candidate !== null) {
         classId = candidate;
         break;
@@ -133,7 +168,7 @@ function extractSpecMetadata(xmlNoComments: string): {
 
   if (treeVersion === null) {
     for (const attrs of specHeaders) {
-      const ver = ATTR_TREE_VER_RE.exec(attrs)?.[1]?.trim() ?? "";
+      const ver = readXmlAttr(attrs, "treeVersion")?.trim() ?? "";
       if (ver.length > 0) {
         treeVersion = ver;
         break;
@@ -166,7 +201,6 @@ function resolveClassLookupMaps(options?: ParseBuildInfoOptions): {
     options.dynamicTreeLuaText !== undefined
       ? resolvePoe2Classes(options.dynamicTreeLuaText)
       : undefined;
-  const nameToId = new Map<string, number>(DEFAULT_CLASS_NAME_TO_ID);
   const applyOverlay = (overlay: Readonly<Record<number, string>>): void => {
     for (const [rawId, rawName] of Object.entries(overlay)) {
       if (!/^\d+$/.test(rawId)) {
@@ -176,7 +210,6 @@ function resolveClassLookupMaps(options?: ParseBuildInfoOptions): {
       const trimmed = rawName.trim();
       if (Number.isSafeInteger(id) && id >= 0 && trimmed.length > 0) {
         merged[id] = trimmed;
-        nameToId.set(trimmed.toLowerCase(), id);
       }
     }
   };
@@ -187,7 +220,7 @@ function resolveClassLookupMaps(options?: ParseBuildInfoOptions): {
     applyOverlay(options.classNamesById);
   }
   return {
-    nameToId,
+    nameToId: buildPoe2ClassNameToIdMap(merged),
     idToName: buildClassIdToNameMap(merged),
   };
 }
@@ -266,20 +299,20 @@ function extractNotesTagInner(xml: string): string {
 }
 
 export function parseBuildInfoFromXml(xml: string, options?: ParseBuildInfoOptions): BuildInfo {
-  const xmlNoComments = stripXmlCommentsLinear(xml);
+  const xmlNoComments = stripXmlComments(xml);
   const buildAttrs = BUILD_TAG_RE.exec(xmlNoComments)?.[1] ?? "";
-  const parsedLevel = parseNonNegativeIntAttr(buildAttrs, ATTR_LEVEL_RE) ?? 1;
+  const parsedLevel = readNonNegativeIntXmlAttr(buildAttrs, "level") ?? 1;
   const level = Math.max(1, Math.min(100, parsedLevel));
-  const rawClassName = ATTR_CLASS_NAME_RE.exec(buildAttrs)?.[1]?.trim() ?? "";
+  const rawClassName = readXmlAttr(buildAttrs, "className")?.trim() ?? "";
   const specMeta = extractSpecMetadata(xmlNoComments);
-  const buildClassId = parseNonNegativeIntAttr(buildAttrs, ATTR_CLASS_ID_RE);
+  const buildClassId = readNonNegativeIntXmlAttr(buildAttrs, "classId");
   const { nameToId, idToName } = resolveClassLookupMaps(options);
   const mappedId = rawClassName.length > 0 ? (nameToId.get(rawClassName.toLowerCase()) ?? 0) : 0;
   const classId = specMeta.classId ?? buildClassId ?? mappedId;
   const className = rawClassName.length > 0 ? rawClassName : (idToName.get(classId) ?? "Unknown");
-  const ascendClassName = ATTR_ASC_NAME_RE.exec(buildAttrs)?.[1]?.trim() ?? "";
+  const ascendClassName = readXmlAttr(buildAttrs, "ascendClassName")?.trim() ?? "";
   const treeVersion =
-    specMeta.treeVersion ?? (ATTR_TREE_VER_RE.exec(xmlNoComments)?.[1]?.trim() || "0_5");
+    specMeta.treeVersion ?? (readXmlAttr(xmlNoComments, "treeVersion")?.trim() || "0_5");
   return {
     level,
     classId,
