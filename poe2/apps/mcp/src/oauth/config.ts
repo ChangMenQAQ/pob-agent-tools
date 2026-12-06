@@ -76,6 +76,14 @@ export function validateOAuthPublicUrl(rawUrl: string, allowHttpLoopback: boolea
       { exitCode: EXIT_CODES.INVALID_ARGS },
     );
   }
+  if (parsed.pathname !== "/" && parsed.pathname !== "") {
+    throw new AppError(
+      "POE2-INVALID-ARGS",
+      "InvalidArgs",
+      "POB2_MCP_PUBLIC_URL must be a root origin without a subpath (e.g. https://mcp.example.com).",
+      { exitCode: EXIT_CODES.INVALID_ARGS },
+    );
+  }
   if (parsed.protocol === "https:") {
     return parsed.toString().replace(/\/+$/, "");
   }
