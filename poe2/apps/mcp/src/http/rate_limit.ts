@@ -1,7 +1,98 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import type { IncomingMessage } from "node:http";
 import net from "node:net";
+import { isRecord, readOptionalString } from "@pob4agents/core";
 import type { TrustProxyMode } from "../config.js";
+
+export type McpUserRateLimitBucket = "handshake" | "tool_call";
+
+export const HANDSHAKE_MCP_RPC_METHODS: ReadonlySet<string> = new Set([
+  "initialize",
+  "notifications/initialized",
+  "tools/list",
+  "ping",
+  "server/discover",
+]);
+
+export const MIN_USER_HANDSHAKE_RATE_LIMIT_PER_MIN = 300 as const;
+export const USER_HANDSHAKE_RATE_LIMIT_MULTIPLIER = 6 as const;
+
+export function computeUserHandshakeRateLimit(toolCallLimitPerMin: number): number {
+  const safeLimit = Math.max(1, Math.trunc(toolCallLimitPerMin));
+  return Math.max(
+    safeLimit * USER_HANDSHAKE_RATE_LIMIT_MULTIPLIER,
+    MIN_USER_HANDSHAKE_RATE_LIMIT_PER_MIN,
+  );
+}
+
+/**
+ * Header-only fast-path classification before reading/parsing a POST body:
+ * - `GET` / `DELETE` probes (stateless 405s) belong to the `handshake` bucket.
+ * - Non-`POST` unexpected HTTP methods fail closed to `tool_call`.
+ * - A `POST` declaring a non-handshake `Mcp-Method` header (e.g. `tools/call`) fails closed
+ *   to `tool_call` immediately with zero body parsing.
+ * - Returns `null` when the parsed JSON-RPC body must be inspected (legacy requests without
+ *   `Mcp-Method`, or `Mcp-Method` claiming a handshake method so header spoofing cannot bypass
+ *   the tight `tool_call` bucket).
+ */
+export function classifyMcpHeaderOnlyRateLimitBucket(
+  httpMethod: string,
+  mcpMethodHeader: string | null,
+): McpUserRateLimitBucket | null {
+  const method = httpMethod.toUpperCase();
+  if (method === "GET" || method === "DELETE") {
+    return "handshake";
+  }
+  if (method !== "POST") {
+    return "tool_call";
+  }
+  const headerMethod = mcpMethodHeader?.trim() ?? "";
+  if (headerMethod.length > 0 && !HANDSHAKE_MCP_RPC_METHODS.has(headerMethod)) {
+    return "tool_call";
+  }
+  return null;
+}
+
+/**
+ * Classify a parsed POST JSON-RPC payload into `handshake` vs `tool_call`.
+ * Unparseable/non-JSON bodies, batches containing any non-handshake/tools/call entry,
+ * header/body method mismatches, and unknown methods all fail closed to `tool_call`.
+ */
+export function classifyMcpParsedBodyRateLimitBucket(
+  mcpMethodHeader: string | null,
+  parsedBody: unknown,
+): McpUserRateLimitBucket {
+  if (parsedBody === undefined) {
+    return "tool_call";
+  }
+  const headerMethod = mcpMethodHeader?.trim() ?? "";
+  if (Array.isArray(parsedBody)) {
+    if (parsedBody.length === 0) {
+      return "tool_call";
+    }
+    for (const entry of parsedBody) {
+      if (!isRecord(entry)) {
+        return "tool_call";
+      }
+      const entryMethod = readOptionalString(entry, "method")?.trim() ?? "";
+      if (entryMethod.length === 0 || !HANDSHAKE_MCP_RPC_METHODS.has(entryMethod)) {
+        return "tool_call";
+      }
+    }
+    return "handshake";
+  }
+  if (!isRecord(parsedBody)) {
+    return "tool_call";
+  }
+  const bodyMethod = readOptionalString(parsedBody, "method")?.trim() ?? "";
+  if (bodyMethod.length === 0 || !HANDSHAKE_MCP_RPC_METHODS.has(bodyMethod)) {
+    return "tool_call";
+  }
+  if (headerMethod.length > 0 && headerMethod !== bodyMethod) {
+    return "tool_call";
+  }
+  return "handshake";
+}
 
 export interface RateLimitDecision {
   readonly allowed: boolean;
@@ -125,5 +216,47 @@ export class SlidingWindowRateLimiter {
       }
       this.buckets.delete(oldestKey);
     }
+  }
+}
+
+export interface UserMcpRateLimiterOptions {
+  readonly toolCallLimit: number;
+  readonly windowMs: number;
+  readonly handshakeLimit?: number | undefined;
+  readonly maxKeys?: number | undefined;
+}
+
+/**
+ * Dual-bucket per-authenticated-user `/mcp` rate limiter:
+ * - `tool_call`: tight budget for engine-backed `tools/call` (and fail-closed fallback).
+ * - `handshake`: separate higher-capacity flood guard for zero-engine protocol probes/handshakes.
+ */
+export class UserMcpRateLimiter {
+  readonly toolCallLimiter: SlidingWindowRateLimiter;
+  readonly handshakeLimiter: SlidingWindowRateLimiter;
+
+  constructor(options: UserMcpRateLimiterOptions) {
+    this.toolCallLimiter = new SlidingWindowRateLimiter({
+      limit: options.toolCallLimit,
+      windowMs: options.windowMs,
+      maxKeys: options.maxKeys,
+    });
+    const handshakeLimit =
+      options.handshakeLimit ?? computeUserHandshakeRateLimit(options.toolCallLimit);
+    this.handshakeLimiter = new SlidingWindowRateLimiter({
+      limit: handshakeLimit,
+      windowMs: options.windowMs,
+      maxKeys: options.maxKeys,
+    });
+  }
+
+  consume(
+    userId: string,
+    bucket: McpUserRateLimitBucket,
+    nowMs: number = Date.now(),
+  ): RateLimitDecision {
+    return bucket === "handshake"
+      ? this.handshakeLimiter.consume(userId, nowMs)
+      : this.toolCallLimiter.consume(userId, nowMs);
   }
 }

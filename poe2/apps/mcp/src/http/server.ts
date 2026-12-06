@@ -23,7 +23,7 @@ import {
   sanitizeLogToken,
 } from "./access_log.js";
 import { createDualEraMcpHandler } from "./mcp_handler.js";
-import { resolveClientIp, SlidingWindowRateLimiter } from "./rate_limit.js";
+import { resolveClientIp, SlidingWindowRateLimiter, UserMcpRateLimiter } from "./rate_limit.js";
 
 export interface ExtraHttpRouteContext {
   readonly pathname: string;
@@ -215,7 +215,6 @@ interface HttpDispatchDeps {
   readonly authenticator: AuthMiddleware;
   readonly extraRoutes: ExtraHttpRouteHandler | undefined;
   readonly ipLimiter: SlidingWindowRateLimiter;
-  readonly userLimiter: SlidingWindowRateLimiter;
   readonly nodeMcpHandler: (req: NodeIncomingMessageLike, res: ServerResponse) => Promise<void>;
   readonly onError: ((err: Error) => void) | undefined;
   readonly onAccessLog: AccessLogSink | undefined;
@@ -402,18 +401,6 @@ async function dispatchHttpRequest(
       return;
     }
 
-    const userDecision = deps.userLimiter.consume(authResult.auth.userId);
-    if (!userDecision.allowed) {
-      directErrorCode = "user_rate_limit_exceeded";
-      writeJson(
-        res,
-        429,
-        { ok: false, error: "user_rate_limit_exceeded", retry_after: userDecision.retryAfterSec },
-        { ...mcpCorsHeaders, "Retry-After": String(userDecision.retryAfterSec) },
-      );
-      return;
-    }
-
     for (const [key, val] of Object.entries(mcpCorsHeaders)) {
       res.setHeader(key, val);
     }
@@ -549,8 +536,13 @@ export async function startMcpHttpServer(
       workerFactory: options.workerFactory,
     });
   const services: McpRuntimeServices = { config, cache, enginePool };
+  const userRateLimiter = new UserMcpRateLimiter({
+    toolCallLimit: config.rateLimitUserPerMin,
+    windowMs: ONE_MINUTE_MS,
+  });
   const mcpHandler = createDualEraMcpHandler(services, {
     maxRequestBodySize: MCP_BODY_MAX_BYTES,
+    userRateLimiter,
     ...(options.onError !== undefined ? { onerror: options.onError } : {}),
   });
   const nodeMcpHandler = toNodeHandler(mcpHandler, {
@@ -565,10 +557,6 @@ export async function startMcpHttpServer(
     extraRoutes: options.extraRoutes,
     ipLimiter: new SlidingWindowRateLimiter({
       limit: config.rateLimitMcpPerMin,
-      windowMs: ONE_MINUTE_MS,
-    }),
-    userLimiter: new SlidingWindowRateLimiter({
-      limit: config.rateLimitUserPerMin,
       windowMs: ONE_MINUTE_MS,
     }),
     nodeMcpHandler,

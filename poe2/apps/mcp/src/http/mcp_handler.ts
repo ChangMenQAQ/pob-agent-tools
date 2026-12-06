@@ -6,6 +6,7 @@ import {
   isLegacyRequest,
   type McpHandlerRequestOptions,
   type McpServerFactory,
+  readRequestBody,
   WebStandardStreamableHTTPServerTransport,
 } from "@modelcontextprotocol/server";
 import { extractAuthContextFromSdkAuthInfo } from "../auth.js";
@@ -18,6 +19,12 @@ import {
   inspectMcpResponsePayload,
   recordMcpExchangeLogMeta,
 } from "./access_log.js";
+import {
+  classifyMcpHeaderOnlyRateLimitBucket,
+  classifyMcpParsedBodyRateLimitBucket,
+  type McpUserRateLimitBucket,
+  type UserMcpRateLimiter,
+} from "./rate_limit.js";
 
 export interface DualEraMcpHandler {
   readonly fetch: (request: Request, options?: McpHandlerRequestOptions) => Promise<Response>;
@@ -27,6 +34,7 @@ export interface DualEraMcpHandler {
 export interface DualEraMcpHandlerOptions {
   readonly maxRequestBodySize?: number | undefined;
   readonly onerror?: ((error: Error) => void) | undefined;
+  readonly userRateLimiter?: UserMcpRateLimiter | undefined;
 }
 
 const LEGACY_ALLOW_HEADER = "POST, OPTIONS" as const;
@@ -48,12 +56,28 @@ function jsonRpcErrorResponse(
   );
 }
 
+function userRateLimitedResponse(retryAfterSec: number): Response {
+  const serialized = JSON.stringify({
+    ok: false,
+    error: "user_rate_limit_exceeded",
+    retry_after: retryAfterSec,
+  });
+  return new Response(serialized, {
+    status: 429,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Retry-After": String(retryAfterSec),
+    },
+  });
+}
+
 /**
  * Legacy 2025-era clients that send only `Accept: application/json`, only `Accept: text/event-stream`,
  * `* / *`, or omit `Accept` should still be served cleanly by the stateless JSON response transport
  * instead of receiving HTTP 406. Explicit unrelated media types (e.g. `image/png`) stay untouched.
  */
-function normalizeLegacyAcceptRequest(request: Request): Request {
+function normalizeLegacyAcceptRequest(request: Request, hasParsedBody: boolean): Request {
   const accept = request.headers.get("accept");
   const lower = accept?.toLowerCase() ?? "";
   if (lower.includes("application/json") && lower.includes("text/event-stream")) {
@@ -70,30 +94,47 @@ function normalizeLegacyAcceptRequest(request: Request): Request {
   }
   const headers = new Headers(request.headers);
   headers.set("accept", "application/json, text/event-stream");
+  if (hasParsedBody) {
+    return new Request(request.url, {
+      method: request.method,
+      headers,
+      signal: request.signal,
+    });
+  }
   return new Request(request, { headers });
 }
 
-async function peekJsonBodyForLog(request: Request, parsedBody?: unknown): Promise<unknown> {
-  if (!hasActiveMcpExchangeLogRecorder()) {
-    return undefined;
-  }
-  if (parsedBody !== undefined) {
-    return parsedBody;
+type SingleReadBodyResult =
+  | { readonly kind: "not_applicable" }
+  | { readonly kind: "too_large" }
+  | { readonly kind: "parsed"; readonly value: unknown }
+  | { readonly kind: "unparsed"; readonly rawText: string };
+
+async function readAndParsePostJsonOnce(
+  request: Request,
+  preParsed: unknown,
+  maxRequestBodySize: number,
+): Promise<SingleReadBodyResult> {
+  if (preParsed !== undefined) {
+    return { kind: "parsed", value: preParsed };
   }
   if (request.method.toUpperCase() !== "POST") {
-    return undefined;
+    return { kind: "not_applicable" };
   }
   if (!isJsonContentType(request.headers.get("content-type"))) {
-    return undefined;
+    return { kind: "not_applicable" };
+  }
+  const read = await readRequestBody(request, maxRequestBodySize);
+  if (read.tooLarge) {
+    return { kind: "too_large" };
+  }
+  if (read.text.length === 0) {
+    return { kind: "unparsed", rawText: "" };
   }
   try {
-    const text = await request.clone().text();
-    if (text.length === 0) {
-      return undefined;
-    }
-    return JSON.parse(text);
+    return { kind: "parsed", value: JSON.parse(read.text) };
   } catch {
-    return undefined;
+    return { kind: "unparsed", rawText: read.text };
   }
 }
 
@@ -138,6 +179,101 @@ async function finalizeLoggedResponse(
     respBytes: 0,
   });
   return response;
+}
+
+type PreparedMcpRequest =
+  | { readonly kind: "short_circuit"; readonly response: Response }
+  | {
+      readonly kind: "ready";
+      readonly request: Request;
+      readonly parsedBody: unknown;
+      readonly options: McpHandlerRequestOptions;
+    };
+
+async function prepareInboundMcpRequest(
+  request: Request,
+  reqOptions: McpHandlerRequestOptions | undefined,
+  maxRequestBodySize: number,
+  userRateLimiter: UserMcpRateLimiter | undefined,
+): Promise<PreparedMcpRequest> {
+  if (request.signal.aborted) {
+    return { kind: "short_circuit", response: new Response(null, { status: 499 }) };
+  }
+  const auth =
+    userRateLimiter !== undefined ? extractAuthContextFromSdkAuthInfo(reqOptions?.authInfo) : null;
+  const mcpMethodHeader = request.headers.get("mcp-method");
+
+  let bucket: McpUserRateLimitBucket | null =
+    userRateLimiter !== undefined && auth !== null
+      ? classifyMcpHeaderOnlyRateLimitBucket(request.method, mcpMethodHeader)
+      : null;
+  if (bucket !== null && userRateLimiter !== undefined && auth !== null) {
+    const decision = userRateLimiter.consume(auth.userId, bucket);
+    if (!decision.allowed) {
+      return {
+        kind: "short_circuit",
+        response: await finalizeLoggedResponse(
+          request,
+          reqOptions?.parsedBody,
+          userRateLimitedResponse(decision.retryAfterSec),
+        ),
+      };
+    }
+  }
+
+  const bodyResult = await readAndParsePostJsonOnce(
+    request,
+    reqOptions?.parsedBody,
+    maxRequestBodySize,
+  );
+  if (bodyResult.kind === "too_large") {
+    const tooLargeRes = jsonRpcErrorResponse(
+      413,
+      -32000,
+      `Payload Too Large: Request body must not exceed ${maxRequestBodySize} bytes`,
+      SHUTDOWN_HEADERS,
+    );
+    return {
+      kind: "short_circuit",
+      response: await finalizeLoggedResponse(request, undefined, tooLargeRes),
+    };
+  }
+
+  const parsedBody = bodyResult.kind === "parsed" ? bodyResult.value : undefined;
+  const effectiveRequest =
+    bodyResult.kind === "unparsed"
+      ? new Request(request.url, {
+          method: request.method,
+          headers: request.headers,
+          body: bodyResult.rawText,
+          signal: request.signal,
+        })
+      : request;
+
+  if (bucket === null && userRateLimiter !== undefined && auth !== null) {
+    bucket = classifyMcpParsedBodyRateLimitBucket(mcpMethodHeader, parsedBody);
+    const decision = userRateLimiter.consume(auth.userId, bucket);
+    if (!decision.allowed) {
+      return {
+        kind: "short_circuit",
+        response: await finalizeLoggedResponse(
+          effectiveRequest,
+          parsedBody,
+          userRateLimitedResponse(decision.retryAfterSec),
+        ),
+      };
+    }
+  }
+
+  return {
+    kind: "ready",
+    request: effectiveRequest,
+    parsedBody,
+    options: {
+      ...(reqOptions?.authInfo !== undefined ? { authInfo: reqOptions.authInfo } : {}),
+      ...(parsedBody !== undefined ? { parsedBody } : {}),
+    },
+  };
 }
 
 /**
@@ -188,7 +324,10 @@ export function createDualEraMcpHandler(
         "Unsupported Media Type: Content-Type must be application/json",
       );
     }
-    const normalizedReq = normalizeLegacyAcceptRequest(request);
+    const normalizedReq = normalizeLegacyAcceptRequest(
+      request,
+      reqOptions?.parsedBody !== undefined,
+    );
     const signal = normalizedReq.signal;
     if (signal.aborted) {
       return new Response(null, { status: 499 });
@@ -274,14 +413,22 @@ export function createDualEraMcpHandler(
 
   return {
     async fetch(request: Request, reqOptions?: McpHandlerRequestOptions): Promise<Response> {
-      const parsedForLog = await peekJsonBodyForLog(request, reqOptions?.parsedBody);
-      const legacy = await isLegacyRequest(request, reqOptions?.parsedBody, {
+      const prepared = await prepareInboundMcpRequest(
+        request,
+        reqOptions,
+        maxRequestBodySize,
+        options.userRateLimiter,
+      );
+      if (prepared.kind === "short_circuit") {
+        return prepared.response;
+      }
+      const legacy = await isLegacyRequest(prepared.request, prepared.parsedBody, {
         maxRequestBodySize,
       });
       const response = legacy
-        ? await handleLegacy(request, reqOptions)
-        : await modernHandler.fetch(request, reqOptions);
-      return finalizeLoggedResponse(request, parsedForLog, response);
+        ? await handleLegacy(prepared.request, prepared.options)
+        : await modernHandler.fetch(prepared.request, prepared.options);
+      return finalizeLoggedResponse(prepared.request, prepared.parsedBody, response);
     },
     close: async () => {
       if (!closing) {

@@ -399,7 +399,9 @@ async function startOAuthWiredServer(params: {
       publicUrl,
       dataDir: params.dataDir,
       trustProxy: params.trustProxy ?? "none",
-      rateLimitMcpPerMin: params.rateLimitMcpPerMin ?? 60,
+      ...(params.rateLimitMcpPerMin !== undefined
+        ? { rateLimitMcpPerMin: params.rateLimitMcpPerMin }
+        : {}),
       rateLimitDcrPerHour: params.rateLimitDcrPerHour ?? 10,
     },
     {},
