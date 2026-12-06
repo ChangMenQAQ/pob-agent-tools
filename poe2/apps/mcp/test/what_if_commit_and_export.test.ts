@@ -166,12 +166,13 @@ describe("PoE2 MCP what_if commit write-back, export_build, tenant isolation, an
         );
       }
 
-      // Restart persistence preserves committed revision & XML.
+      // Restart persistence preserves committed revision & XML under the same engine/tree version.
       const reopened = new BuildCacheStore({
         dataDir: dir,
         maxEntries: 50,
         maxTotalBytes: 8 * 1024 * 1024,
         ttlMs: 60_000,
+        ...server.services.cache.cacheVersion,
       });
       const persistedA = reopened.get(TENANT_A_ID, buildIdA);
       assert.equal(persistedA.revision, 2);

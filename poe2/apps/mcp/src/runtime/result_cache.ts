@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { isRecord } from "@pob4agents/core";
+import { normalizeRuntimeCacheVersion, type RuntimeCacheVersion } from "./cache_version.js";
 
 export const DEFAULT_RESULT_CACHE_MAX_ENTRIES = 128 as const;
 export const DEFAULT_RESULT_CACHE_MAX_TOTAL_BYTES = 8 * 1024 * 1024;
@@ -12,6 +13,8 @@ export interface ResultCacheKeyInput {
   readonly contentHash: string;
   readonly toolName: string;
   readonly params: Readonly<Record<string, unknown>>;
+  readonly engineVersion?: string | undefined;
+  readonly treeVersion?: string | undefined;
 }
 
 export interface ReadOnlyResultCacheOptions {
@@ -19,6 +22,8 @@ export interface ReadOnlyResultCacheOptions {
   readonly maxTotalBytes?: number | undefined;
   readonly ttlMs?: number | undefined;
   readonly now?: (() => number) | undefined;
+  readonly engineVersion?: string | undefined;
+  readonly treeVersion?: string | undefined;
 }
 
 export interface ReadOnlyResultCacheStats {
@@ -95,7 +100,13 @@ export function canonicalizeJsonValue(value: unknown): string {
 }
 
 export function buildResultCacheKey(input: ResultCacheKeyInput): string {
+  const version = normalizeRuntimeCacheVersion({
+    engineVersion: input.engineVersion,
+    treeVersion: input.treeVersion,
+  });
   return JSON.stringify([
+    version.engineVersion,
+    version.treeVersion,
     input.userId.trim(),
     input.buildId.trim(),
     input.revision,
@@ -120,6 +131,7 @@ export class ReadOnlyResultCache {
   private readonly now: () => number;
   private readonly entries = new Map<string, ResultCacheEntry>();
   private readonly inflight = new Map<string, Promise<Record<string, unknown>>>();
+  private currentVersion: RuntimeCacheVersion;
   private totalBytes = 0;
   private clearEpoch = 0;
 
@@ -134,6 +146,49 @@ export class ReadOnlyResultCache {
     );
     this.ttlMs = Math.max(1, Math.trunc(options.ttlMs ?? DEFAULT_RESULT_CACHE_TTL_MS));
     this.now = options.now ?? (() => Date.now());
+    this.currentVersion = normalizeRuntimeCacheVersion({
+      engineVersion: options.engineVersion,
+      treeVersion: options.treeVersion,
+    });
+  }
+
+  get cacheVersion(): RuntimeCacheVersion {
+    return this.currentVersion;
+  }
+
+  setCacheVersion(next: {
+    readonly engineVersion?: string | undefined;
+    readonly treeVersion?: string | undefined;
+  }): boolean {
+    const resolved = normalizeRuntimeCacheVersion({
+      engineVersion: next.engineVersion ?? this.currentVersion.engineVersion,
+      treeVersion: next.treeVersion ?? this.currentVersion.treeVersion,
+    });
+    if (
+      resolved.engineVersion === this.currentVersion.engineVersion &&
+      resolved.treeVersion === this.currentVersion.treeVersion
+    ) {
+      return false;
+    }
+    this.currentVersion = resolved;
+    this.clear();
+    return true;
+  }
+
+  private resolveKey(keyInput: ResultCacheKeyInput): string {
+    const engineVersion = keyInput.engineVersion?.trim();
+    const treeVersion = keyInput.treeVersion?.trim();
+    return buildResultCacheKey({
+      ...keyInput,
+      engineVersion:
+        engineVersion !== undefined && engineVersion.length > 0
+          ? engineVersion
+          : this.currentVersion.engineVersion,
+      treeVersion:
+        treeVersion !== undefined && treeVersion.length > 0
+          ? treeVersion
+          : this.currentVersion.treeVersion,
+    });
   }
 
   private removeEntry(key: string, entry: ResultCacheEntry): void {
@@ -188,7 +243,7 @@ export class ReadOnlyResultCache {
   }
 
   get(keyInput: ResultCacheKeyInput): Record<string, unknown> | null {
-    const key = buildResultCacheKey(keyInput);
+    const key = this.resolveKey(keyInput);
     const entry = this.entries.get(key);
     if (entry === undefined) {
       return null;
@@ -215,7 +270,7 @@ export class ReadOnlyResultCache {
       return cached;
     }
 
-    const key = buildResultCacheKey(keyInput);
+    const key = this.resolveKey(keyInput);
     const existing = this.inflight.get(key);
     if (existing !== undefined) {
       const shared = await existing;
