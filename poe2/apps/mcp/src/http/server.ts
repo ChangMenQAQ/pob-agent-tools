@@ -10,6 +10,7 @@ import {
   type McpServerConfig,
 } from "../config.js";
 import { BuildCacheStore } from "../runtime/build_cache.js";
+import { resolveRuntimeCacheVersion } from "../runtime/cache_version.js";
 import { McpEnginePool, type McpEngineWorkerFactory } from "../runtime/engine_pool.js";
 import { ReadOnlyResultCache } from "../runtime/result_cache.js";
 import { sanitizeErrorMessage } from "../security.js";
@@ -525,6 +526,7 @@ export async function startMcpHttpServer(
   }
 
   const ownsPool = options.enginePool === undefined;
+  const cacheVersion = resolveRuntimeCacheVersion(config);
   const cache =
     options.cache ??
     new BuildCacheStore({
@@ -533,6 +535,7 @@ export async function startMcpHttpServer(
       maxTotalBytes: config.cacheMaxTotalBytes,
       ttlMs: config.cacheTtlMs,
       maxLockQueueDepth: config.maxQueueDepth,
+      ...cacheVersion,
     });
   const enginePool =
     options.enginePool ??
@@ -545,8 +548,9 @@ export async function startMcpHttpServer(
       assetsDir: config.assetsDir,
       workerFactory: options.workerFactory,
     });
-  const resultCache = options.resultCache ?? new ReadOnlyResultCache({ ttlMs: config.cacheTtlMs });
-  const services: McpRuntimeServices = { config, cache, enginePool, resultCache };
+  const resultCache =
+    options.resultCache ?? new ReadOnlyResultCache({ ttlMs: config.cacheTtlMs, ...cacheVersion });
+  const services: McpRuntimeServices = { config, cache, enginePool, resultCache, cacheVersion };
   const userRateLimiter = new UserMcpRateLimiter({
     toolCallLimit: config.rateLimitUserPerMin,
     windowMs: ONE_MINUTE_MS,

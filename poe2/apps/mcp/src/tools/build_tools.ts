@@ -212,7 +212,7 @@ function registerImportBuildTool(server: McpServer, ctx: McpToolContext): void {
 }
 
 function registerDiagnoseBuildTool(server: McpServer, ctx: McpToolContext): void {
-  const { config, cache, enginePool, resultCache } = ctx.services;
+  const { config, cache, enginePool, resultCache, cacheVersion } = ctx.services;
 
   server.registerTool(
     "poe2_diagnose_build",
@@ -238,6 +238,8 @@ function registerDiagnoseBuildTool(server: McpServer, ctx: McpToolContext): void
             buildId: snapshot.buildId,
             revision: snapshot.revision,
             contentHash: snapshot.contentHash,
+            engineVersion: cacheVersion?.engineVersion ?? snapshot.engineVersion,
+            treeVersion: cacheVersion?.treeVersion ?? snapshot.treeVersion,
             toolName: "poe2_diagnose_build",
             params: {
               ...(overcap !== undefined ? { overcap } : {}),
@@ -300,7 +302,7 @@ function registerDiagnoseBuildTool(server: McpServer, ctx: McpToolContext): void
 }
 
 function registerInspectBuildTool(server: McpServer, ctx: McpToolContext): void {
-  const { config, cache, enginePool, resultCache } = ctx.services;
+  const { config, cache, enginePool, resultCache, cacheVersion } = ctx.services;
 
   server.registerTool(
     "poe2_inspect_build",
@@ -336,6 +338,8 @@ function registerInspectBuildTool(server: McpServer, ctx: McpToolContext): void 
             buildId: snapshot.buildId,
             revision: snapshot.revision,
             contentHash: snapshot.contentHash,
+            engineVersion: cacheVersion?.engineVersion ?? snapshot.engineVersion,
+            treeVersion: cacheVersion?.treeVersion ?? snapshot.treeVersion,
             toolName: "poe2_inspect_build",
             params: {
               view,

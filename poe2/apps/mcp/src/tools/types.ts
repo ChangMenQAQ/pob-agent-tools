@@ -6,6 +6,7 @@ import { locatePoe2Assets } from "@pob4agents/lua-bridge";
 import type { AuthContext } from "../auth.js";
 import type { McpServerConfig } from "../config.js";
 import type { BuildCacheStore } from "../runtime/build_cache.js";
+import type { RuntimeCacheVersion } from "../runtime/cache_version.js";
 import type { McpEnginePool } from "../runtime/engine_pool.js";
 import type { ReadOnlyResultCache } from "../runtime/result_cache.js";
 import { McpGuardError } from "../security.js";
@@ -15,6 +16,7 @@ export interface McpRuntimeServices {
   readonly cache: BuildCacheStore;
   readonly enginePool: McpEnginePool;
   readonly resultCache: ReadOnlyResultCache;
+  readonly cacheVersion?: RuntimeCacheVersion | undefined;
 }
 
 export interface McpToolContext {

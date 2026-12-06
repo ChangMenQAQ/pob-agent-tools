@@ -3,9 +3,10 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { RedTextGateSlotState } from "@pob4agents/analyzer";
-import { isRecord, readOptionalNumber, readOptionalString } from "@pob4agents/core";
+import { isRecord, ownValue } from "@pob4agents/core";
 import { atomicWriteFile } from "@pob4agents/updater";
 import { McpGuardError } from "../security.js";
+import { normalizeRuntimeCacheVersion, type RuntimeCacheVersion } from "./cache_version.js";
 
 export const MAX_BUILD_XML_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_MAX_LOCK_QUEUE_DEPTH = 16 as const;
@@ -13,6 +14,8 @@ export const DEFAULT_MAX_LOCK_QUEUE_DEPTH = 16 as const;
 export interface CachedBuildRecord {
   readonly userId: string;
   readonly buildId: string;
+  readonly engineVersion: string;
+  readonly treeVersion: string;
   readonly revision: number;
   readonly contentHash: string;
   readonly code: string;
@@ -45,6 +48,8 @@ export interface BuildCacheStoreOptions {
   readonly maxTotalBytes: number;
   readonly ttlMs: number;
   readonly maxLockQueueDepth?: number | undefined;
+  readonly engineVersion?: string | undefined;
+  readonly treeVersion?: string | undefined;
 }
 
 export interface BuildCacheStats {
@@ -56,6 +61,8 @@ export interface BuildCacheStats {
 
 interface PersistedBuildFile {
   readonly version: 1;
+  readonly engineVersion: string;
+  readonly treeVersion: string;
   readonly userId: string;
   readonly buildId: string;
   readonly revision: number;
@@ -89,21 +96,36 @@ function safeUnlink(filePath: string): void {
   }
 }
 
+function readOwnString(obj: Readonly<Record<string, unknown>>, key: string): string | undefined {
+  const val = ownValue(obj, key);
+  return typeof val === "string" ? val : undefined;
+}
+
+function readOwnNumber(obj: Readonly<Record<string, unknown>>, key: string): number | undefined {
+  const val = ownValue(obj, key);
+  return typeof val === "number" && Number.isFinite(val) ? val : undefined;
+}
+
 function parsePersistedFile(raw: unknown): PersistedBuildFile | null {
-  if (!isRecord(raw) || raw.version !== 1) {
+  if (!isRecord(raw) || ownValue(raw, "version") !== 1) {
     return null;
   }
-  const userId = readOptionalString(raw, "userId");
-  const buildId = readOptionalString(raw, "buildId");
-  const code = readOptionalString(raw, "code");
-  const xml = readOptionalString(raw, "xml");
-  const sourceKind = readOptionalString(raw, "sourceKind");
-  const sourceLabel = readOptionalString(raw, "sourceLabel");
-  const xmlBytes = readOptionalNumber(raw, "xmlBytes");
-  const createdAtMs = readOptionalNumber(raw, "createdAtMs");
-  const lastAccessMs = readOptionalNumber(raw, "lastAccessMs");
-  const rawRevision = readOptionalNumber(raw, "revision");
+  const engineVersion = readOwnString(raw, "engineVersion")?.trim();
+  const treeVersion = readOwnString(raw, "treeVersion")?.trim();
+  const userId = readOwnString(raw, "userId");
+  const buildId = readOwnString(raw, "buildId");
+  const code = readOwnString(raw, "code");
+  const xml = readOwnString(raw, "xml");
+  const sourceKind = readOwnString(raw, "sourceKind");
+  const sourceLabel = readOwnString(raw, "sourceLabel");
+  const xmlBytes = readOwnNumber(raw, "xmlBytes");
+  const createdAtMs = readOwnNumber(raw, "createdAtMs");
+  const lastAccessMs = readOwnNumber(raw, "lastAccessMs");
+  const rawRevision = readOwnNumber(raw, "revision");
+  const buildInfo = ownValue(raw, "buildInfo");
   if (
+    !engineVersion ||
+    !treeVersion ||
     !userId ||
     !buildId ||
     !code ||
@@ -114,7 +136,7 @@ function parsePersistedFile(raw: unknown): PersistedBuildFile | null {
     createdAtMs === undefined ||
     lastAccessMs === undefined ||
     (rawRevision !== undefined && (!Number.isInteger(rawRevision) || rawRevision < 1)) ||
-    !isRecord(raw.buildInfo)
+    !isRecord(buildInfo)
   ) {
     return null;
   }
@@ -123,12 +145,14 @@ function parsePersistedFile(raw: unknown): PersistedBuildFile | null {
   }
   return {
     version: 1,
+    engineVersion,
+    treeVersion,
     userId,
     buildId,
     revision: rawRevision ?? 1,
     code,
     xml,
-    buildInfo: raw.buildInfo,
+    buildInfo,
     sourceKind,
     sourceLabel,
     xmlBytes,
@@ -143,6 +167,7 @@ function parsePersistedFile(raw: unknown): PersistedBuildFile | null {
  */
 export class BuildCacheStore {
   readonly maxBuildXmlBytes = MAX_BUILD_XML_BYTES;
+  readonly cacheVersion: RuntimeCacheVersion;
   private readonly buildsDir: string;
   private readonly maxEntries: number;
   private readonly maxTotalBytes: number;
@@ -162,6 +187,10 @@ export class BuildCacheStore {
       0,
       Math.trunc(options.maxLockQueueDepth ?? DEFAULT_MAX_LOCK_QUEUE_DEPTH),
     );
+    this.cacheVersion = normalizeRuntimeCacheVersion({
+      engineVersion: options.engineVersion,
+      treeVersion: options.treeVersion,
+    });
     this.hydrateFromDisk(Date.now());
   }
 
@@ -173,8 +202,14 @@ export class BuildCacheStore {
     if (!fs.existsSync(this.buildsDir)) {
       return;
     }
+    let dirEntries: fs.Dirent[];
+    try {
+      dirEntries = fs.readdirSync(this.buildsDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
     const loaded: CachedBuildRecord[] = [];
-    for (const entry of fs.readdirSync(this.buildsDir, { withFileTypes: true })) {
+    for (const entry of dirEntries) {
       if (!entry.isFile() || !entry.name.endsWith(".json")) {
         continue;
       }
@@ -187,6 +222,8 @@ export class BuildCacheStore {
         const actualXmlBytes = doc !== null ? Buffer.byteLength(doc.xml, "utf8") : -1;
         if (
           doc === null ||
+          doc.engineVersion !== this.cacheVersion.engineVersion ||
+          doc.treeVersion !== this.cacheVersion.treeVersion ||
           actualXmlBytes > MAX_BUILD_XML_BYTES ||
           recordBytes > this.maxTotalBytes ||
           nowMs - doc.lastAccessMs > this.ttlMs
@@ -197,6 +234,8 @@ export class BuildCacheStore {
         loaded.push({
           userId: doc.userId,
           buildId: doc.buildId,
+          engineVersion: doc.engineVersion,
+          treeVersion: doc.treeVersion,
           revision: doc.revision,
           contentHash: sha256Digest(doc.xml),
           code: doc.code,
@@ -330,6 +369,8 @@ export class BuildCacheStore {
     const contentHash = sha256Digest(input.xml);
     const persisted: PersistedBuildFile = {
       version: 1,
+      engineVersion: this.cacheVersion.engineVersion,
+      treeVersion: this.cacheVersion.treeVersion,
       userId,
       buildId,
       revision,
@@ -354,6 +395,8 @@ export class BuildCacheStore {
     const record: CachedBuildRecord = {
       userId,
       buildId,
+      engineVersion: persisted.engineVersion,
+      treeVersion: persisted.treeVersion,
       revision,
       contentHash,
       code: persisted.code,
