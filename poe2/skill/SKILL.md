@@ -13,6 +13,7 @@ description: PoE2 (流放之路2/降临) headless PoB2 (`pob2`): diagnose, what-
 > 5. **禁整块回读截断文件**：落盘（`output.txt`）禁整块 `read_file`，改 Markdown、`--fields`/`--section` 或极小切片。
 > 6. **禁复写长码 + 权限逃生**：`>4,096` 字符走 `--clipboard`/`@file`/`-`，禁回显原文/Cookie；`POE2-RUNTIME-DIR-PERMISSION`/`EACCES` 设 `POB2_RUNTIME_DIR=<工作区>/.pob2-runtime`。
 > 7. **纯中文汇报**：中文提问全中文作答（技能/辅助/装备/天赋/术语/红字，如 Presence→存在范围、Shock Effect→感电效果），禁贴英文或混杂；仅索要英文名或国际服市集/PoB 检索时附英文；禁为译名额外跑命令，缺译直接通顺意译。
+> 8. **做装止步**：拿到 `plan-v2`/`next-v2` 路线结论即直接作答，不反查 `craft odds --outcomes` 拆权重表。
 
 ## 1. 实证执行红线
 1. **禁翻源码/裸 `--json`**：取字段用 `--json --fields`/`--section` 或查 `references/`，禁裸 `--json` 与读 `node_modules`/源码。

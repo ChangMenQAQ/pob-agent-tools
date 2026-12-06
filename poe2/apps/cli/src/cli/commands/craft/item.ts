@@ -31,7 +31,11 @@ import {
   parseTrade2RealmFlag,
   resolveCliCxPriceBook,
 } from "../trade/helpers.js";
-import { formatInspectMarkdown, serializeInspectionReport } from "./format.js";
+import {
+  formatBasePoolMarkdown,
+  formatInspectMarkdown,
+  serializeInspectionReport,
+} from "./format.js";
 
 const TABLET_CLASS_OR_BASE_RE =
   /^(?:Item Class\s*:\s*.*Tablet|物品类别\s*[:：]\s*.*石板|物品種類\s*[:：]\s*.*碑牌|.*\b(?:Precursor\s+)?Tablet\s*$|.*(?:裂隙|驱灵仪式|惊悸迷雾|先祖秘藏|深渊|首领|神庙|辐照|照耀|祭祀|譫妄|探險|裂痕|頭目|神殿)(?:先驱)?(?:石板|碑牌)\s*$)/im;
@@ -281,8 +285,7 @@ async function handleItemInspect(ctx: CliCommandContext, args: readonly string[]
     const baseReport = inspectBasePool(baseOverride, engine, {
       ...(ilvlOverride !== undefined ? { ilvl: ilvlOverride } : {}),
     });
-    const md = `### PoE2 ${baseReport.patch} Base Pool — ${baseReport.baseType} (\`${baseReport.baseSlug}\`, ilvl ${baseReport.ilvl})`;
-    return emitCommandOutput(ctx, { ...baseReport }, md);
+    return emitCommandOutput(ctx, { ...baseReport }, formatBasePoolMarkdown(baseReport));
   } else {
     throw new AppError(
       "POE2-INVALID-ARGS",

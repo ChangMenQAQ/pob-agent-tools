@@ -305,6 +305,52 @@ describe("Stage 2B CLI Contract Matrix & Offline Commands", () => {
       const dbObj = parseJsonObj(dbRes.stdout);
       assert.equal(dbObj.ok, true);
       assert.ok(Array.isArray(dbObj.results));
+
+      // `item inspect --base <name> --ilvl <n>` must render the shared multi-line Markdown base summary
+      // (matching `craft inspect --base`) and keep the JSON payload stable.
+      const itemBaseMd = await captureCli([
+        "item",
+        "inspect",
+        "--base",
+        "Attuned Wand",
+        "--ilvl",
+        "82",
+      ]);
+      const craftBaseMd = await captureCli([
+        "craft",
+        "inspect",
+        "--base",
+        "Attuned Wand",
+        "--ilvl",
+        "82",
+      ]);
+      assert.equal(itemBaseMd.code, 0, itemBaseMd.stderr || itemBaseMd.stdout);
+      assert.equal(craftBaseMd.code, 0, craftBaseMd.stderr || craftBaseMd.stdout);
+      assert.equal(itemBaseMd.stdout, craftBaseMd.stdout);
+      const mdLines = itemBaseMd.stdout.trim().split(/\r?\n/);
+      assert.ok(
+        mdLines.length >= 3,
+        `Expected multi-line Markdown overview:\n${itemBaseMd.stdout}`,
+      );
+      assert.match(itemBaseMd.stdout, /Category:/);
+      assert.match(itemBaseMd.stdout, /Slots:\s*\d+P\/\d+S/);
+      assert.match(itemBaseMd.stdout, /Families:\s*\d+\s*\|\s*Total weight:\s*\d+/);
+
+      const itemBaseJson = await captureCli([
+        "item",
+        "inspect",
+        "--base",
+        "Attuned Wand",
+        "--ilvl",
+        "82",
+        "--json",
+      ]);
+      assert.equal(itemBaseJson.code, 0, itemBaseJson.stderr || itemBaseJson.stdout);
+      const itemBaseObj = parseJsonObj(itemBaseJson.stdout);
+      assert.equal(itemBaseObj.ok, true);
+      assert.equal(itemBaseObj.mode, "base_pool");
+      assert.equal(itemBaseObj.baseType, "Attuned Wand");
+      assert.equal(itemBaseObj.ilvl, 82);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -15,7 +15,11 @@ import { parseIntFlag, parseSubFlags } from "../../args.js";
 import { resolveCliInput } from "../../clipboard.js";
 import { emitCommandOutput } from "../../output.js";
 import type { CliCommandContext } from "../../types.js";
-import { formatInspectMarkdown, serializeInspectionReport } from "./format.js";
+import {
+  formatBasePoolMarkdown,
+  formatInspectMarkdown,
+  serializeInspectionReport,
+} from "./format.js";
 
 export function handleCraftInspect(ctx: CliCommandContext, args: readonly string[]): number {
   const parsed = parseSubFlags(
@@ -56,12 +60,7 @@ export function handleCraftInspect(ctx: CliCommandContext, args: readonly string
       ...(leverFlag !== undefined ? { leverName: leverFlag } : {}),
       ...(omensFlag !== undefined ? { omens: omensFlag } : {}),
     });
-    const md = [
-      `### PoE2 ${baseReport.patch} Base Pool —${baseReport.baseType} (\`${baseReport.baseSlug}\`, ilvl ${baseReport.ilvl})`,
-      `- Category: ${baseReport.itemCategory} | Slots: ${baseReport.maxPrefixes}P/${baseReport.maxSuffixes}S | Measured weights: ${baseReport.hasMeasuredWeights}`,
-      `- Families: ${baseReport.outcomesReport.familyCount} | Total weight: ${baseReport.outcomesReport.totalPoolWeight}`,
-    ].join("\n");
-    return emitCommandOutput(ctx, { ...baseReport }, md);
+    return emitCommandOutput(ctx, { ...baseReport }, formatBasePoolMarkdown(baseReport));
   }
 
   const resolved = resolveCliInput({

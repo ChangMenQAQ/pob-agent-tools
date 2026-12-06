@@ -538,7 +538,7 @@ export function registerCraftCommands(registry: CliCommandRegistry): void {
       {
         name: "plan-v2",
         usage:
-          "--base <Base> [--ilvl 82] (--want <mod>... | --flex <a|b>...) [--base-rarity normal|magic|any] [--jackpot [--jackpot-resale <id>=<ex>]] [--compare-v1]",
+          "--base <Base> [--ilvl 82] (--want <mod>... | --flex <a|b>...) [--base-cost <ex>] [--buy-price <ex>] [--fractured-buyout <ex> [--fractured-target <mod>]] [--compare-market [--base-rarity normal|magic|any]] [--jackpot [--jackpot-resale <id>=<ex>]] [--compare-v1]",
         summary:
           "Standalone Hypergraph SSP v2 planner: bidirectional pruning, flexible goals, 2D ergonomic gates & multi-routes.",
       },
@@ -551,7 +551,7 @@ export function registerCraftCommands(registry: CliCommandRegistry): void {
       {
         name: "next-v2",
         usage:
-          "(--text <txt> | --file <path> | --clipboard) (--want <mod>... | --flex <a|b>...) [--jackpot [--jackpot-resale <id>=<ex>]] [--compare-v1]",
+          "(--text <txt> | --file <path> | --clipboard) (--want <mod>... | --flex <a|b>...) [--base-cost <ex>] [--buy-price <ex>] [--fractured-buyout <ex> [--fractured-target <mod>]] [--compare-market [--base-rarity normal|magic|any]] [--jackpot [--jackpot-resale <id>=<ex>]] [--compare-v1]",
         summary:
           "Standalone Hypergraph SSP v2 next-step & multi-route stop-loss evaluator on an in-progress item.",
       },
