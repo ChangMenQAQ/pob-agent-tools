@@ -4,9 +4,9 @@
   "license": "GPL-3.0-only",
   "assetRoot": "assets",
   "counts": {
-    "lua": 20,
+    "lua": 21,
     "data": 10,
-    "total": 30
+    "total": 31
   },
   "requiredRuntimeEntries": {
     "lua": [
@@ -75,9 +75,14 @@
       "sha256": "e0d779b6914cae8372bf4a51ad078aaab3f873787d55252b9779b52db700f634"
     },
     {
+      "file": "lua/poe2_keystone_radius_shield.lua",
+      "bytes": 4572,
+      "sha256": "02c5ff8f2078f39024c4526915738a6530b2245d3310501c4c703015bbe1f80c"
+    },
+    {
       "file": "lua/poe2_shields.lua",
-      "bytes": 18827,
-      "sha256": "752dd448f05b730889ceadda4553a518fb757bc9a479c09ae34ee9346e6b8713"
+      "bytes": 19188,
+      "sha256": "272770db38f8182962384e7136ff79292732c5f17ce2cbc20020ce44738598ff"
     },
     {
       "file": "lua/poe2_tree_fallback_shield.lua",

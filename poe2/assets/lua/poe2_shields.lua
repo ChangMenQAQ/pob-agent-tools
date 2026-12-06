@@ -6,6 +6,7 @@
 --   2. #2582 `0.5.5` missing base silent item-drop detector: intercepts ItemsTab:Load / AddItem
 --      when an item base is missing from data.itemBases and PoB2 silently drops the item (causing
 --      weapons to disappear and DPS to fall to 0), emitting structured warnings.
+--   3. From Nothing jewels without a `Radius:` line (poe2_keystone_radius_shield.lua).
 local H = require("pob_host")
 local function load_sibling(mod_name)
 	local ok, mod = pcall(require, mod_name)
@@ -15,6 +16,7 @@ local function load_sibling(mod_name)
 	return dofile(dir .. "/" .. mod_name .. ".lua")
 end
 local TF = load_sibling("poe2_tree_fallback_shield")
+local KR = load_sibling("poe2_keystone_radius_shield")
 local M = {}
 
 local state = {
@@ -59,6 +61,7 @@ local function resolve_tab_class(global_cls, field_name, common_name)
 end
 
 local tree_fallback = TF.create(resolve_tab_class)
+local keystone_radius = KR.create()
 
 local function parse_raw_header(raw_text)
 	if type(raw_text) ~= "string" then return "Normal", "", "" end
@@ -413,6 +416,7 @@ function M.ensure_hooks()
 	wrap_item_class()
 	wrap_skills_tab_class()
 	tree_fallback.ensure_hooks()
+	keystone_radius.ensure_hooks()
 	return ok1, ok2
 end
 
@@ -432,6 +436,9 @@ function M.get_diagnostics()
 	end
 	for _, fb in ipairs(tree_fallback.get_fallbacks()) do
 		warnings[#warnings + 1] = fb
+	end
+	for _, w in ipairs(keystone_radius.get_warnings()) do
+		warnings[#warnings + 1] = w
 	end
 	return {
 		ok = true,
@@ -455,6 +462,7 @@ function M.get_diagnostics()
 			bypassReason = state.skillsTabShield.bypassReason,
 		},
 		missingTreeFallbackShield = tree_fallback.get_diagnostics(),
+		keystoneRadiusShield = keystone_radius.get_diagnostics(),
 		engineWarnings = warnings,
 	}
 end

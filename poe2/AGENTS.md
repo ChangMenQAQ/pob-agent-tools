@@ -51,7 +51,7 @@ A change to `assets/` or to behaviour covered by `CONTRACT.md` also runs `data-p
 - **Dual weapon sets**: node-level `allocMode (0|1|2)`, per-skill `set1`/`set2` (`weaponSetEnvs`), and `+5 Str/Dex/Int` attribute overrides must snapshot and roll back idempotently.
 - **Rules that differ from PoE1**: Spirit pool (`Spirit - SpiritUnreserved`); 50% base block cap; Deflection; Armour applies before elemental resistance; two-step final-only conversion; Quality = 1% MORE; Chaos deals 2x to ES, and Bleed/Poison bypass ES; no 0.033 s CoC tick breakpoints (Meta Energy replaces them); no `tj_open`/`tattoo_open`.
 - **Supports and crafting**: normal supports stack across skills; only `isLineage` and global reservation supports are limited to 1 copy (same-skill exclusion by `gemFamily`). Max 1 `Crafted` mod per item (fractured still occupies a slot; `Desecrated` max 1 independently). Scouring, Alteration, Homogenising Omens, and the Recombinator are removed.
-- **Engine shields**: guard `#2529` (`mainOutput == nil` crash) and `#2582` (missing `0.5.5` base silently drops the weapon).
+- **Engine shields**: guard `#2529` (`mainOutput == nil` crash), `#2582` (missing `0.5.5` base silently drops the weapon) and a From Nothing jewel with no `Radius:` line (`NodeInKeystoneRadius` crash on load).
 
 ## TypeScript rules
 
