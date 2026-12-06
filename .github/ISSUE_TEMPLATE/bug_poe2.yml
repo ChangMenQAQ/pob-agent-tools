@@ -3,22 +3,72 @@ description: Report a bug in pob4agents2 (Path of Exile 2 CLI, poe2/)
 title: "[PoE2] "
 labels: ["bug", "game:poe2"]
 body:
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Before you file
+      description: Reports from an older build may be closed without investigation. Check the [latest release](https://github.com/exilemoulei/pob4agents/releases) first.
+      options:
+        - label: "`pob2 update --check --cli` reports the latest release, I ran `pob2 update` for the engine, and the bug still happens on both"
+          required: true
+        - label: I searched open and closed issues for this bug
+          required: true
   - type: input
     id: version
     attributes:
       label: pob2 version
-      description: Output of `pob2 --version`
-      placeholder: "pob2 0.1.0 (poe2)"
+      description: Output of `pob2 --version`, after updating
+      placeholder: "pob2 X.Y.Z (poe2)"
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent or harness
+      description: The tool that ran the command, with its version. Write "none" if you ran it by hand.
+      placeholder: "Claude Code / Codex CLI / Cursor / none"
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: The exact model the agent used. Write "none" if you ran it by hand.
+      placeholder: "claude-opus-5-5 / none"
     validations:
       required: true
   - type: dropdown
     id: os
     attributes:
-      label: Operating System
+      label: Operating system
       options:
         - Windows
         - macOS
         - Linux
+    validations:
+      required: true
+  - type: input
+    id: os_version
+    attributes:
+      label: OS version
+      placeholder: "Windows 11 24H2 / macOS 27.2 / Ubuntu 24.04"
+    validations:
+      required: true
+  - type: dropdown
+    id: shell
+    attributes:
+      label: Shell
+      description: The shell the command ran in (for agents, the shell the harness uses).
+      options:
+        - Windows PowerShell 5.1
+        - PowerShell 7+
+        - cmd
+        - Git Bash / MSYS2
+        - WSL
+        - bash
+        - zsh
+        - fish
+        - Other (name it in the steps below)
     validations:
       required: true
   - type: textarea
