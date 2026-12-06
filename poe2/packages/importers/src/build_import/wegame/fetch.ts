@@ -203,7 +203,11 @@ function discoverOptionalL10nLocaleDirs(
   }
   const effEngine = engineDir?.trim() || (env[POB2_ENV_KEYS.ENGINE_DIR] ?? "").trim();
   if (effEngine.length > 0) {
-    roots.push(path.join(path.dirname(effEngine), "Data", "poe2"));
+    // CLI callers pass the engine root (`<engine>/Data/poe2`); some pass its `PoE2/` game dir.
+    roots.push(
+      path.join(effEngine, "Data", "poe2"),
+      path.join(path.dirname(effEngine), "Data", "poe2"),
+    );
   }
 
   let cnDir: string | null = null;

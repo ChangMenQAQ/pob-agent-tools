@@ -264,6 +264,24 @@ describe("WeGame Allocates precedence, passives cleaning, conflict disambiguatio
     );
   });
 
+  it("finds runtime zh-rCN templates from the engine root that pob2 import passes", () => {
+    const engineRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-wegame-engine-root-"));
+    try {
+      fs.mkdirSync(path.join(engineRoot, "PoE2"), { recursive: true });
+      writeL10nJson(path.join(engineRoot, "Data", "poe2", "zh-rCN"), "stats.json", {
+        "{0}% to all Elemental Resistances per Socket filled": "每个镶嵌的插槽使所有元素抗性 {0}%",
+      });
+      const line = "每个镶嵌的插槽使所有元素抗性 +9%";
+      const expected = "+9% to all Elemental Resistances per Socket filled";
+      for (const dir of [engineRoot, path.join(engineRoot, "PoE2")]) {
+        const tr = createWeGameTranslatorFromStore(new GameDataStore(), dir, {});
+        assert.equal(tr.translateStatLine(line).translated, expected, dir);
+      }
+    } finally {
+      fs.rmSync(engineRoot, { recursive: true, force: true });
+    }
+  });
+
   it("caches createWeGameTranslatorFromStore per store and invalidates automatically when l10n files change", () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-wegame-cache-"));
     try {
