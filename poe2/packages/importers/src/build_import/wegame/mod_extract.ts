@@ -17,13 +17,7 @@ export const SPECIAL_MOD_FIELDS: ReadonlyArray<readonly [string, string]> = [
   ["mutatedMods", "mutated"],
 ];
 
-export const MOD_LINE_FLAG_KEYS = [
-  "corrupted",
-  "fractured",
-  "crafted",
-  "desecrated",
-  "mutated",
-] as const;
+const MOD_LINE_FLAG_KEYS = ["corrupted", "fractured", "crafted", "desecrated", "mutated"] as const;
 
 export interface ParsedWeGameMod {
   readonly lines: readonly string[];

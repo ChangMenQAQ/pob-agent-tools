@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { GameDataStore } from "@pob4agents/importers";
 import {
@@ -222,10 +225,46 @@ describe("WeGame multiline sliding window, compound prefixes, magic base fallbac
       pluralTr.translateStatLine("你的基础能量护盾充能延迟为 15 秒").translated,
       "Your base Energy Shield Recharge Delay is 15 seconds",
     );
-    // P0 runtime guard adds `+` after `also grant ` even if template omitted it
+    // P0 & P2-1 runtime guard adds `+` after `also grant `, `have `, `bonded: `, and `\n` line starts
     assert.equal(
       pluralTr.translateStatLine("范围内的小型天赋同时提供 15 生命上限").translated,
       "Small Passive Skills in Radius also grant +15 to maximum Life",
+    );
+    const plusTr = new WeGameTranslator({
+      zhStatTemplateLayers: [
+        {
+          priority: 25,
+          entries: [
+            [
+              "你和在场的友军混沌抗性 #%",
+              "You and Allies in your Presence have #% to Chaos Resistance",
+            ],
+            ["羁绊： # 能量护盾上限", "Bonded: # to maximum Energy Shield"],
+            ["羁绊： 狂怒球数量上限 #", "Bonded: # to Maximum Frenzy Charges"],
+            ["多行加号第一行\n多行加号第二行 # 力量", "First line\n# to Strength"],
+          ],
+        },
+      ],
+    });
+    assert.equal(
+      plusTr.translateStatLine("你和在场的友军混沌抗性 19%").translated,
+      "You and Allies in your Presence have +19% to Chaos Resistance",
+    );
+    assert.equal(
+      plusTr.translateStatLine("你和在场的友军混沌抗性 -10%").translated,
+      "You and Allies in your Presence have -10% to Chaos Resistance",
+    );
+    assert.equal(
+      plusTr.translateStatLine("羁绊： 45 能量护盾上限").translated,
+      "Bonded: +45 to maximum Energy Shield",
+    );
+    assert.equal(
+      plusTr.translateStatLine("羁绊： 狂怒球数量上限 1").translated,
+      "Bonded: +1 to Maximum Frenzy Charges",
+    );
+    assert.equal(
+      plusTr.translateMultilineStat("多行加号第一行\n多行加号第二行 12 力量").translated,
+      "First line\n+12 to Strength",
     );
 
     // 2. P1-2: Exact CN/TW keys never collide regardless of UTF-16 insertion order
@@ -350,5 +389,47 @@ describe("WeGame multiline sliding window, compound prefixes, magic base fallbac
       atdNotable.translated,
       "Notable Passive Skills in Radius also grant +12 to Spirit",
     );
+  });
+
+  it("skips leading/trailing-space dirty fragments in runtime l10n uniques.json and items.json", () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-wegame-dirty-uniques-"));
+    try {
+      const twDir = path.join(tmpRoot, "zh-rTW");
+      const cnDir = path.join(tmpRoot, "zh-rCN");
+      fs.mkdirSync(twDir, { recursive: true });
+      fs.mkdirSync(cnDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(twDir, "uniques.json"),
+        JSON.stringify({
+          entries: {
+            "Veil of the Night": "夜幕",
+            " Curtain": " 夜幕",
+            Deerstalker: "獵蹤",
+            " Quarry": " 獵蹤",
+            " Sentry": " 哨兵",
+            " Vision": " 遠見",
+          },
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(cnDir, "uniques.json"),
+        JSON.stringify({
+          entries: {
+            "Veil of the Night": "夜幕",
+          },
+        }),
+        "utf8",
+      );
+
+      const store = new GameDataStore();
+      const tr = createWeGameTranslatorFromStore(store, undefined, { POB2_L10N_DIR: tmpRoot });
+
+      assert.equal(tr.translateItemName("夜幕", true).translated, "Veil of the Night");
+      assert.equal(tr.translateItemName("獵蹤", true).translated, "Deerstalker");
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

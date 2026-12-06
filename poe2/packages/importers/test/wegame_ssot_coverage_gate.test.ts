@@ -201,12 +201,13 @@ describe("WeGame SSOT offline coverage and safety regression gate", () => {
     );
 
     const missingPlusGrant = templateEntries.filter(
-      ([, en]) => typeof en === "string" && /(?:also grant |grant: )#%?\s+to\s+/i.test(en),
+      ([, en]) =>
+        typeof en === "string" && /(?:also grant |grant: |have |bonded:\s*)#%?\s+to\s+/i.test(en),
     );
     assert.equal(
       missingPlusGrant.length,
       0,
-      `Found ${missingPlusGrant.length} 'also grant # to' templates missing leading '+'`,
+      `Found ${missingPlusGrant.length} 'also grant/grant:/have/bonded: # to' templates missing leading '+'`,
     );
 
     const uniqueEnTargets = new Set(

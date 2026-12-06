@@ -7,7 +7,7 @@ import type { WeGameTranslator } from "./translate.js";
  * Parent equipment slots that natively own `Jewel Socket 1..6` in upstream PoB2
  * (`Classes/ItemsTab.lua:243-256`).
  */
-export const EQUIPMENT_JEWEL_PARENT_SLOTS: ReadonlySet<string> = new Set([
+const EQUIPMENT_JEWEL_PARENT_SLOTS: ReadonlySet<string> = new Set([
   "Weapon 1",
   "Weapon 2",
   "Weapon 1 Swap",
@@ -22,7 +22,7 @@ export const EQUIPMENT_JEWEL_PARENT_SLOTS: ReadonlySet<string> = new Set([
   "Ring 3",
 ]);
 
-export const MAX_JEWEL_SOCKETS_PER_EQUIPMENT = 6;
+const MAX_JEWEL_SOCKETS_PER_EQUIPMENT = 6;
 
 const EQUIPMENT_JEWEL_BASES: ReadonlySet<string> = new Set([
   "Ruby",
@@ -36,7 +36,7 @@ const EQUIPMENT_JEWEL_BASES: ReadonlySet<string> = new Set([
   "Timeless Jewel",
 ]);
 
-export function isEquipmentJewelBase(translatedBase: string): boolean {
+function isEquipmentJewelBase(translatedBase: string): boolean {
   return EQUIPMENT_JEWEL_BASES.has(translatedBase);
 }
 
@@ -83,6 +83,7 @@ export function partitionEquipmentSockets(
     readonly item: Readonly<Record<string, unknown>>;
   }> = [];
   const consumedChildren = new Set<number>();
+  const occupiedJewelIndices = new Set<number>();
 
   for (let idx = 0; idx < sockets.length; idx += 1) {
     const sock = sockets[idx];
@@ -102,6 +103,7 @@ export function partitionEquipmentSockets(
     if (isJewelSock) {
       jewelSocketCount += 1;
       if (childRecord !== null) {
+        occupiedJewelIndices.add(jewelSocketCount);
         socketedJewels.push({ jewelIndex: jewelSocketCount, item: childRecord });
       }
       continue;
@@ -123,7 +125,8 @@ export function partitionEquipmentSockets(
     }
   }
 
-  // Handle any socketed jewels whose `socket` index was omitted or exceeded `sockets.length`.
+  // Handle any socketed jewels whose `socket` index was omitted or exceeded `sockets.length`,
+  // filling the first unoccupied jewel socket before synthesizing an extra socket.
   for (let i = 0; i < socketedItems.length; i += 1) {
     if (consumedChildren.has(i)) {
       continue;
@@ -132,9 +135,21 @@ export function partitionEquipmentSockets(
     if (!isRecord(child) || !looksLikeJewelSocketedItem(child, translator)) {
       continue;
     }
-    jewelSocketCount += 1;
-    socketedJewels.push({ jewelIndex: jewelSocketCount, item: child });
+    let freeIndex = 0;
+    for (let slot = 1; slot <= jewelSocketCount; slot += 1) {
+      if (!occupiedJewelIndices.has(slot)) {
+        freeIndex = slot;
+        break;
+      }
+    }
+    if (freeIndex === 0) {
+      jewelSocketCount += 1;
+      freeIndex = jewelSocketCount;
+    }
+    occupiedJewelIndices.add(freeIndex);
+    socketedJewels.push({ jewelIndex: freeIndex, item: child });
   }
+  socketedJewels.sort((a, b) => a.jewelIndex - b.jewelIndex);
 
   return { runeSocketCount, jewelSocketCount, runeNames, socketedJewels };
 }

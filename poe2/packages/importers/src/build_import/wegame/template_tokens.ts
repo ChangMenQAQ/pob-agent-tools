@@ -64,7 +64,7 @@ export interface SplitTagsResult {
   readonly body: string;
 }
 
-function isAsciiDigit(code: number): boolean {
+export function isAsciiDigit(code: number): boolean {
   return code >= 48 && code <= 57;
 }
 

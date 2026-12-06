@@ -30,6 +30,7 @@ import {
 import type { ClassSpec } from "./tables.js";
 import { countChar } from "./template_conflicts.js";
 import { stripEnRangeParens } from "./template_tokens.js";
+import { normExactWeGameKey } from "./text_normalize.js";
 import {
   cleanWeGameText,
   normWeGameKey,
@@ -37,9 +38,8 @@ import {
   WeGameTranslator,
 } from "./translate.js";
 
-export const WEGAME_API_BASE =
-  "https://www.wegame.com.cn/api/v1/wegame.pallas.poe2.Profile/" as const;
-export const WEGAME_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const WEGAME_API_BASE = "https://www.wegame.com.cn/api/v1/wegame.pallas.poe2.Profile/" as const;
+const WEGAME_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 const SHARE_FRAGMENT_RE = /^#?\/share\/([A-Za-z0-9_-]{16,256})\/?$/;
 
@@ -326,6 +326,88 @@ function isBrokenTruncatedStat(zhCleaned: string, enCleaned: string): boolean {
   return zhLines > 3 || enLines > 4;
 }
 
+interface L10nOverlayBuffers {
+  readonly validSet: ReadonlySet<string>;
+  readonly knownRuneNames: ReadonlySet<string>;
+  readonly zhToBaseMap: Map<string, string>;
+  readonly zhToUniqueMap: Map<string, string>;
+  readonly zhToPassiveMap: Map<string, string>;
+  readonly extraRunes: Array<{
+    readonly name: string;
+    readonly zhCn?: string | undefined;
+    readonly zhTw?: string | undefined;
+  }>;
+  readonly targetTemplates: Array<readonly [string, string]>;
+}
+
+function mergeL10nDirIntoCatalog(locDir: string, isCn: boolean, out: L10nOverlayBuffers): void {
+  for (const [en, zh] of readL10nEntries(path.join(locDir, "items.json"))) {
+    // Skip dirty leading/trailing-space fragments in upstream l10n tables.
+    if (en.length === 0 || en !== en.trim()) {
+      continue;
+    }
+    const exactZh = normExactWeGameKey(zh);
+    if (exactZh.length === 0) {
+      continue;
+    }
+    if (
+      (out.validSet.size === 0 || out.validSet.has(en)) &&
+      (isCn || !out.zhToBaseMap.has(exactZh))
+    ) {
+      out.zhToBaseMap.set(exactZh, en);
+    }
+    if (out.knownRuneNames.has(en)) {
+      out.extraRunes.push(isCn ? { name: en, zhCn: exactZh } : { name: en, zhTw: exactZh });
+    }
+  }
+  for (const [en, zh] of readL10nEntries(path.join(locDir, "uniques.json"))) {
+    // Skip dirty partial-name fragments (e.g. `" Curtain": " 夜幕"` in zh-rTW/uniques.json).
+    if (en.length === 0 || en !== en.trim()) {
+      continue;
+    }
+    const exactZh = normExactWeGameKey(zh);
+    if (exactZh.length === 0) {
+      continue;
+    }
+    if (isCn || !out.zhToUniqueMap.has(exactZh)) {
+      out.zhToUniqueMap.set(exactZh, en);
+    }
+  }
+  for (const [en, zh] of readL10nEntries(path.join(locDir, "passives.json"))) {
+    if (PASSIVE_ZH_DIRTY_RE.test(zh)) {
+      continue;
+    }
+    const cleanEn = cleanPassiveNameEn(en);
+    if (cleanEn === null) {
+      continue;
+    }
+    const compactZh = normWeGameKey(cleanWeGameText(zh)).replace(/\s+/g, "");
+    if (compactZh.length > 0 && (isCn || !out.zhToPassiveMap.has(compactZh))) {
+      out.zhToPassiveMap.set(compactZh, cleanEn);
+    }
+  }
+  for (const [en, zh] of readL10nEntries(path.join(locDir, "stats.json"))) {
+    const cleanZh = normalizeStatMultiline(cleanWeGameText(zh));
+    let cleanEn = normalizeStatMultiline(stripEnRangeParens(en));
+    if (isBrokenTruncatedStat(cleanZh, cleanEn)) {
+      continue;
+    }
+    // Single-line ZH mapped to a display-wrapped 2-line EN sentence (common in zh-rTW stats.json):
+    // collapse the mid-sentence wrap to a single space so PoB2 parses it as one mod line.
+    if (!cleanZh.includes("\n") && cleanEn.includes("\n") && countLineBreaks(cleanEn) === 1) {
+      cleanEn = cleanEn.replaceAll("\n", " ");
+    }
+    const hasBrace = cleanZh.includes("{") || cleanEn.includes("{");
+    if (!hasBrace && (cleanZh.includes("#") || cleanEn.includes("#"))) {
+      // Red line: never blindly register >=2 `#` positional templates (reversed CN slot risk).
+      if (countChar(cleanZh, 35) > 1 || countChar(cleanEn, 35) > 1) {
+        continue;
+      }
+    }
+    out.targetTemplates.push([cleanZh, cleanEn]);
+  }
+}
+
 /**
  * Construct a `WeGameTranslator` enriched from the unified SSOT `GameDataStore`
  * (including `poe2_craft_l10n.json.gz` stat templates) plus optional local `Data/poe2` l10n overlays.
@@ -392,8 +474,20 @@ export function createWeGameTranslatorFromStore(
 
   const validBases = Object.keys(l10n.baseToSlug);
   const validSet = new Set(validBases);
-  const zhToBaseMap = new Map<string, string>(Object.entries(l10n.zhToBase));
-  const zhToUniqueMap = new Map<string, string>(Object.entries(cnStatPatch.zhToUnique));
+  const zhToBaseMap = new Map<string, string>();
+  for (const [zh, en] of Object.entries(l10n.zhToBase)) {
+    const exactZh = normExactWeGameKey(zh);
+    if (exactZh.length > 0) {
+      zhToBaseMap.set(exactZh, en);
+    }
+  }
+  const zhToUniqueMap = new Map<string, string>();
+  for (const [zh, en] of Object.entries(cnStatPatch.zhToUnique)) {
+    const exactZh = normExactWeGameKey(zh);
+    if (exactZh.length > 0) {
+      zhToUniqueMap.set(exactZh, en);
+    }
+  }
   const zhToPassiveMap = new Map<string, string>();
   const zhToInstillMap = new Map<string, string>();
   const twTemplates: Array<readonly [string, string]> = [];
@@ -413,56 +507,15 @@ export function createWeGameTranslatorFromStore(
     if (locDir === null) {
       continue;
     }
-    for (const [en, zh] of readL10nEntries(path.join(locDir, "items.json"))) {
-      if ((validSet.size === 0 || validSet.has(en)) && (isCn || !zhToBaseMap.has(zh))) {
-        zhToBaseMap.set(zh, en);
-      }
-      if (knownRuneNames.has(en)) {
-        extraRunes.push(isCn ? { name: en, zhCn: zh } : { name: en, zhTw: zh });
-      }
-    }
-    for (const [en, zh] of readL10nEntries(path.join(locDir, "uniques.json"))) {
-      if (isCn || !zhToUniqueMap.has(zh)) {
-        zhToUniqueMap.set(zh, en);
-      }
-    }
-    for (const [en, zh] of readL10nEntries(path.join(locDir, "passives.json"))) {
-      if (PASSIVE_ZH_DIRTY_RE.test(zh)) {
-        continue;
-      }
-      const cleanEn = cleanPassiveNameEn(en);
-      if (cleanEn === null) {
-        continue;
-      }
-      const compactZh = normWeGameKey(cleanWeGameText(zh)).replace(/\s+/g, "");
-      if (compactZh.length > 0 && (isCn || !zhToPassiveMap.has(compactZh))) {
-        zhToPassiveMap.set(compactZh, cleanEn);
-      }
-    }
-    const targetTemplates = isCn ? cnTemplates : twTemplates;
-    for (const [en, zh] of readL10nEntries(path.join(locDir, "stats.json"))) {
-      const cleanZh = normalizeStatMultiline(cleanWeGameText(zh));
-      let cleanEn = normalizeStatMultiline(stripEnRangeParens(en));
-      if (isBrokenTruncatedStat(cleanZh, cleanEn)) {
-        continue;
-      }
-      // Single-line ZH mapped to a display-wrapped 2-line EN sentence (common in zh-rTW stats.json):
-      // collapse the mid-sentence wrap to a single space so PoB2 parses it as one mod line.
-      if (!cleanZh.includes("\n") && cleanEn.includes("\n") && countLineBreaks(cleanEn) === 1) {
-        cleanEn = cleanEn.replaceAll("\n", " ");
-      }
-      const hasBrace = cleanZh.includes("{") || cleanEn.includes("{");
-      if (!hasBrace && (cleanZh.includes("#") || cleanEn.includes("#"))) {
-        // Red line: never blindly register >=2 `#` positional templates (reversed CN slot risk).
-        if (countChar(cleanZh, 35) > 1 || countChar(cleanEn, 35) > 1) {
-          continue;
-        }
-      }
-      // Route both zero-placeholder and parameterized stats.json entries through the priority-
-      // and conflict-guarded template index so dirty stats.json lines cannot silently shadow
-      // poe2_craft_l10n or emit unguarded opposite-polarity/cross-class mistranslations.
-      targetTemplates.push([cleanZh, cleanEn]);
-    }
+    mergeL10nDirIntoCatalog(locDir, isCn, {
+      validSet,
+      knownRuneNames,
+      zhToBaseMap,
+      zhToUniqueMap,
+      zhToPassiveMap,
+      extraRunes,
+      targetTemplates: isCn ? cnTemplates : twTemplates,
+    });
   }
 
   // SSOT instills (anointable PoE2 Notables) live in their own map so spaced Tencent CN anoints

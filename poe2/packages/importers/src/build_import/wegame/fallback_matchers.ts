@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { HAS_CJK_RE } from "@pob4agents/core";
+import { isAsciiDigit } from "./template_tokens.js";
 
 /**
  * Real PoE2/WeGame Chinese compound stat prefixes whose inner clause can be translated
@@ -26,10 +27,6 @@ const COMPOUND_STAT_PREFIXES: ReadonlyArray<readonly [string, string]> = [
 ];
 
 const MAX_COMPOUND_DEPTH = 2;
-
-function isAsciiDigit(code: number): boolean {
-  return code >= 48 && code <= 57;
-}
 
 function isCjkCodePoint(code: number): boolean {
   return (code >= 0x3400 && code <= 0x9fff) || (code >= 0xf900 && code <= 0xfaff);
@@ -136,7 +133,7 @@ export function sameStringArray(a: readonly string[], b: readonly string[]): boo
  * Linear O(N) extraction of all unsigned numeric tokens (sorted) so compound-prefix recursion
  * can verify that every inner number survived verbatim in the translated English output.
  */
-export function extractUnsignedNumberMultiset(text: string): readonly string[] {
+function extractUnsignedNumberMultiset(text: string): readonly string[] {
   const nums: string[] = [];
   let i = 0;
   const len = text.length;

@@ -58,7 +58,7 @@ const ZH_EXPLICIT_ELEMENT_CHECKS: ReadonlyArray<{
  * named in the Chinese pattern (e.g. `击中时造成火焰曝晒` prefers `Inflict Fire Exposure on Hit`
  * over a generic `Inflict Exposure on Hit` that drops `Fire`).
  */
-export function scoreElementPreservation(unsignedPat: string, enLower: string): number {
+function scoreElementPreservation(unsignedPat: string, enLower: string): number {
   let score = 0;
   for (const check of ZH_EXPLICIT_ELEMENT_CHECKS) {
     let zhHas = false;
@@ -109,7 +109,7 @@ export function countChar(text: string, code: number): number {
   return n;
 }
 
-export function canonicalizeEnForCompare(en: string, tokens: readonly TemplateToken[]): string {
+function canonicalizeEnForCompare(en: string, tokens: readonly TemplateToken[]): string {
   if (tokens.length === 0) {
     return en.replace(/\s+/g, " ").trim().toLowerCase();
   }
@@ -132,14 +132,14 @@ export function canonicalizeEnForCompare(en: string, tokens: readonly TemplateTo
   return canonical.replace(/\s+/g, " ").trim().toLowerCase();
 }
 
-export function getEntryEnNorm(entry: StatTemplateEntry): string {
+function getEntryEnNorm(entry: StatTemplateEntry): string {
   if (entry.enNorm === undefined) {
     entry.enNorm = canonicalizeEnForCompare(entry.enTmpl, entry.tokens);
   }
   return entry.enNorm;
 }
 
-export function getEntryQualityScore(entry: StatTemplateEntry): number {
+function getEntryQualityScore(entry: StatTemplateEntry): number {
   if (entry.qualityScore === undefined) {
     entry.qualityScore = scoreEnglishTemplate(entry.enTmpl, entry.zhPercentCount, entry.mode);
   }
@@ -156,7 +156,7 @@ function hasSingularArticleBefore(words: readonly string[], idx: number): boolea
   return false;
 }
 
-export function isPluralVariantPair(a: string, b: string): number {
+function isPluralVariantPair(a: string, b: string): number {
   const rawA = a.replace(/\$(\d+)|#/g, "{#}").split(" ");
   const rawB = b.replace(/\$(\d+)|#/g, "{#}").split(" ");
   const tokensA = rawA.filter((w) => w !== "a" && w !== "an");
@@ -287,18 +287,14 @@ function hasNonNegationConflict(a: string, b: string): boolean {
   return hasCompetingDomainConflict(a, b);
 }
 
-export function hasTrueSemanticConflict(a: string, b: string): boolean {
+function hasTrueSemanticConflict(a: string, b: string): boolean {
   if (hasNonNegationConflict(a, b)) {
     return true;
   }
   return NEGATION_RE.test(a) !== NEGATION_RE.test(b);
 }
 
-export function scoreEnglishTemplate(
-  en: string,
-  zhPercentCount: number,
-  mode: TemplateMode,
-): number {
+function scoreEnglishTemplate(en: string, zhPercentCount: number, mode: TemplateMode): number {
   let score = 0;
   if (mode === "indexed") {
     score += 20;

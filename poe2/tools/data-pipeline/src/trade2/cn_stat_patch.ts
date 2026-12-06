@@ -69,15 +69,14 @@ const STAT_GROUP_PRIORITY: ReadonlyMap<string, number> = new Map([
 ]);
 
 /**
- * Linear O(N) normalizer inserting `+` before `#(%?) to <Stat>` after `also grant ` or `grant: `
- * (e.g. Against the Darkness `Small Passive Skills in Radius also grant # to maximum Life` ->
- * `... also grant +# to maximum Life`), which PoB2 `ModParser.lua` requires.
+ * Linear O(N) normalizer inserting `+` before `#(%?) to <Stat>` after `also grant `, `grant: `,
+ * `have `, or `bonded: ` (required by PoB2 `ModParser.lua`), and collapsing From Nothing wrap.
  */
 function ensurePlusBeforeGrantHashTo(en: string): string {
-  const lower = en.toLowerCase();
-  const markers = ["also grant ", "grant: "] as const;
+  const markers = ["also grant ", "grant: ", "have ", "bonded: "] as const;
   let out = en;
   for (const marker of markers) {
+    let lower = out.toLowerCase();
     let searchFrom = 0;
     while (searchFrom < out.length) {
       const idx = lower.indexOf(marker, searchFrom);
@@ -92,7 +91,9 @@ function ensurePlusBeforeGrantHashTo(en: string): string {
         }
         if (out.slice(after, after + 4).toLowerCase() === " to ") {
           out = `${out.slice(0, pos)}+${out.slice(pos)}`;
-          return out;
+          lower = out.toLowerCase();
+          searchFrom = pos + 2;
+          continue;
         }
       }
       searchFrom = pos;

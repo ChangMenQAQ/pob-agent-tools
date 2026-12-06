@@ -228,17 +228,6 @@ describe("Trade2 CN dual-source alignment (static, items, instills, and 0/1-# st
               text: "Allocates Lightning Storm",
               type: "explicit",
             },
-            // Missing leading `+` after `also grant ` must be normalized for PoB2 ModParser
-            {
-              id: "explicit.stat_atd_life",
-              text: "Small Passive Skills in Radius also grant # to maximum Life",
-              type: "explicit",
-            },
-            {
-              id: "explicit.stat_atd_fire_res",
-              text: "Notable Passive Skills in Radius also grant #% to Fire Resistance",
-              type: "explicit",
-            },
           ],
         },
       ],
@@ -305,6 +294,72 @@ describe("Trade2 CN dual-source alignment (static, items, instills, and 0/1-# st
               text: "配置 闪电风暴",
               type: "explicit",
             },
+          ],
+        },
+      ],
+    };
+
+    const patch = buildTrade2CnStatPatch(intlStats, cnStats);
+    assert.equal(patch.rejectedMultiHashCount, 2);
+    assert.equal(patch.rejectedHashMismatchCount, 1);
+    assert.equal(patch.rejectedLiteralShadowCount, 1);
+    assert.equal(patch.statCount, 3);
+    assert.equal(patch.multilineCount, 1);
+    assert.equal(
+      patch.templates["含有被腐化的魔法珠宝的\n珠宝插槽天赋效果提高 #%"],
+      "#% increased Effect of Jewel Socket Passive Skills\ncontaining Corrupted Magic Jewels",
+    );
+    assert.equal(patch.templates["护甲提高 #%"], "#% increased Armour");
+    assert.equal(patch.templates["击退距离提高 #%"], "#% increased Knockback Distance");
+    assert.equal(patch.templates["击退距离提高 200%"], undefined);
+    assert.equal(patch.templates["范围内每配置 # 点力量，图腾生命提高 #%"], undefined);
+    assert.equal(patch.templates["附加 # 至 # 点火焰伤害"], undefined);
+    assert.equal(patch.templates.不造成冰霜伤害, undefined);
+    assert.equal(patch.templates["总生命上限 +#"], undefined);
+  });
+
+  it("normalizes missing '+' after also grant, have, and bonded: clauses in Trade2 CN stat patch", () => {
+    const intlStats: Trade2StatsDoc = {
+      result: [
+        {
+          id: "explicit",
+          label: "Explicit",
+          entries: [
+            {
+              id: "explicit.stat_atd_life",
+              text: "Small Passive Skills in Radius also grant # to maximum Life",
+              type: "explicit",
+            },
+            {
+              id: "explicit.stat_atd_fire_res",
+              text: "Notable Passive Skills in Radius also grant #% to Fire Resistance",
+              type: "explicit",
+            },
+            {
+              id: "explicit.stat_allies_chaos",
+              text: "You and Allies in your Presence have #% to Chaos Resistance",
+              type: "explicit",
+            },
+            {
+              id: "rune.stat_bonded_es",
+              text: "Bonded: # to maximum Energy Shield",
+              type: "rune",
+            },
+            {
+              id: "rune.stat_bonded_frenzy",
+              text: "Bonded: # to Maximum Frenzy Charges",
+              type: "rune",
+            },
+          ],
+        },
+      ],
+    };
+    const cnStats: Trade2StatsDoc = {
+      result: [
+        {
+          id: "explicit",
+          label: "词缀",
+          entries: [
             {
               id: "explicit.stat_atd_life",
               text: "范围内的小型天赋同时提供 # 生命上限",
@@ -315,21 +370,28 @@ describe("Trade2 CN dual-source alignment (static, items, instills, and 0/1-# st
               text: "范围内的核心天赋同时提供 #% 火焰抗性",
               type: "explicit",
             },
+            {
+              id: "explicit.stat_allies_chaos",
+              text: "你和在场的友军混沌抗性 #%",
+              type: "explicit",
+            },
+            {
+              id: "rune.stat_bonded_es",
+              text: "羁绊： # 能量护盾上限",
+              type: "rune",
+            },
+            {
+              id: "rune.stat_bonded_frenzy",
+              text: "羁绊： 狂怒球数量上限 #",
+              type: "rune",
+            },
           ],
         },
       ],
     };
 
     const patch = buildTrade2CnStatPatch(intlStats, cnStats);
-    assert.equal(patch.rejectedMultiHashCount, 2);
-    assert.equal(patch.rejectedHashMismatchCount, 1);
-    assert.equal(patch.rejectedLiteralShadowCount, 1);
     assert.equal(patch.statCount, 5);
-    assert.equal(patch.multilineCount, 1);
-    assert.equal(
-      patch.templates["含有被腐化的魔法珠宝的\n珠宝插槽天赋效果提高 #%"],
-      "#% increased Effect of Jewel Socket Passive Skills\ncontaining Corrupted Magic Jewels",
-    );
     assert.equal(
       patch.templates["范围内的小型天赋同时提供 # 生命上限"],
       "Small Passive Skills in Radius also grant +# to maximum Life",
@@ -338,13 +400,15 @@ describe("Trade2 CN dual-source alignment (static, items, instills, and 0/1-# st
       patch.templates["范围内的核心天赋同时提供 #% 火焰抗性"],
       "Notable Passive Skills in Radius also grant +#% to Fire Resistance",
     );
-    assert.equal(patch.templates["护甲提高 #%"], "#% increased Armour");
-    assert.equal(patch.templates["击退距离提高 #%"], "#% increased Knockback Distance");
-    assert.equal(patch.templates["击退距离提高 200%"], undefined);
-    assert.equal(patch.templates["范围内每配置 # 点力量，图腾生命提高 #%"], undefined);
-    assert.equal(patch.templates["附加 # 至 # 点火焰伤害"], undefined);
-    assert.equal(patch.templates.不造成冰霜伤害, undefined);
-    assert.equal(patch.templates["总生命上限 +#"], undefined);
+    assert.equal(
+      patch.templates["你和在场的友军混沌抗性 #%"],
+      "You and Allies in your Presence have +#% to Chaos Resistance",
+    );
+    assert.equal(patch.templates["羁绊： # 能量护盾上限"], "Bonded: +# to maximum Energy Shield");
+    assert.equal(
+      patch.templates["羁绊： 狂怒球数量上限 #"],
+      "Bonded: +# to Maximum Frenzy Charges",
+    );
   });
 
   it("emits wegame_cn_stat_patch.json.gz through compileSsotArtifacts + emitSsotBundle within budget", () => {

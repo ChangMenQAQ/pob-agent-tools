@@ -11,6 +11,7 @@ import {
   buildStatSkeleton,
   extractIndexedSlotIndices,
   hasIndexedSlot,
+  isAsciiDigit,
   LOCAL_PREFIX_RE,
   type ParsedNumberVal,
   replaceIndexedSlots,
@@ -35,25 +36,17 @@ const EN_MALFORMED_RE = /[@<>]|\{\}|\r/;
 const MAX_MULTILINE_ZH_LINES = 3;
 const MAX_MULTILINE_EN_LINES = 4;
 
-function isAsciiDigitCode(code: number): boolean {
-  return code >= 48 && code <= 57;
-}
-
 function startsUnsignedNumberToClause(text: string, pos: number): boolean {
-  if (pos >= text.length || !isAsciiDigitCode(text.charCodeAt(pos))) {
+  if (pos >= text.length || !isAsciiDigit(text.charCodeAt(pos))) {
     return false;
   }
   let i = pos;
-  while (i < text.length && isAsciiDigitCode(text.charCodeAt(i))) {
+  while (i < text.length && isAsciiDigit(text.charCodeAt(i))) {
     i += 1;
   }
-  if (
-    i + 1 < text.length &&
-    text.charCodeAt(i) === 46 &&
-    isAsciiDigitCode(text.charCodeAt(i + 1))
-  ) {
+  if (i + 1 < text.length && text.charCodeAt(i) === 46 && isAsciiDigit(text.charCodeAt(i + 1))) {
     i += 1;
-    while (i < text.length && isAsciiDigitCode(text.charCodeAt(i))) {
+    while (i < text.length && isAsciiDigit(text.charCodeAt(i))) {
       i += 1;
     }
   }
@@ -70,25 +63,37 @@ function startsUnsignedNumberToClause(text: string, pos: number): boolean {
 }
 
 /**
- * Linear O(N) helper adding `+` before `<num>%? to <Stat>` at line starts and right after
- * `also grant ` / `grant: ` (required by PoB2 `ModParser.lua` for Against the Darkness / clusters).
+ * Linear O(N) helper adding `+` before `<num>%? to <Stat>` at line starts (including after `\n`)
+ * and right after `also grant ` / `grant: ` / `have ` / `bonded: ` (required by PoB2 `ModParser.lua`).
  */
 function ensurePlusBeforeToClauses(text: string): string {
   let out = text;
   if (startsUnsignedNumberToClause(out, 0)) {
     out = `+${out}`;
   }
-  const markers = ["also grant ", "grant: "] as const;
+  let nlPos = out.indexOf("\n");
+  while (nlPos >= 0) {
+    const lineStart = nlPos + 1;
+    if (startsUnsignedNumberToClause(out, lineStart)) {
+      out = `${out.slice(0, lineStart)}+${out.slice(lineStart)}`;
+      nlPos = out.indexOf("\n", lineStart + 2);
+    } else {
+      nlPos = out.indexOf("\n", lineStart);
+    }
+  }
+  const markers = ["also grant ", "grant: ", "have ", "bonded: "] as const;
   for (const marker of markers) {
+    let lower = out.toLowerCase();
     let from = 0;
     while (from < out.length) {
-      const idx = out.toLowerCase().indexOf(marker, from);
+      const idx = lower.indexOf(marker, from);
       if (idx < 0) {
         break;
       }
       const pos = idx + marker.length;
       if (startsUnsignedNumberToClause(out, pos)) {
         out = `${out.slice(0, pos)}+${out.slice(pos)}`;
+        lower = out.toLowerCase();
         from = pos + 2;
       } else {
         from = pos;

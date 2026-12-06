@@ -242,9 +242,10 @@ function wrapModWithFlags(entry: unknown, extraFlags: Readonly<Record<string, bo
       }
     }
     if (isRecord(entry.flags)) {
-      for (const [k, v] of Object.entries(entry.flags)) {
-        if (typeof v === "boolean") {
-          mergedFlags[k] = v;
+      for (const key of JEWEL_MOD_FLAG_KEYS) {
+        const flagVal = readOptionalBoolean(entry.flags, key);
+        if (flagVal !== undefined) {
+          mergedFlags[key] = flagVal;
         }
       }
     }

@@ -109,6 +109,47 @@ describe("WeGame native PoB2 equipment jewel sockets (Sockets: J and <Slot name=
     assert.ok(converted.xml.includes("Emerald"));
   });
 
+  it("reuses the first unoccupied jewel socket when a socketed jewel omits its socket index instead of creating an extra J socket", () => {
+    const store = new GameDataStore();
+    const tr = createWeGameTranslatorFromStore(store, undefined, {});
+
+    const converted = convertWeGameBundleToPob2Xml(
+      makeBaseBundle([
+        {
+          inventoryId: "Belt",
+          baseType: "Fine Belt",
+          name: "Darkness Enthroned",
+          frameType: 3,
+          ilvl: 80,
+          sockets: [{ type: "jewel" }, { type: "jewel" }],
+          socketedItems: [
+            // Omitted `socket` index must fill free Jewel Socket 1, NOT allocate Jewel Socket 3!
+            {
+              baseType: "红玉",
+              name: "Unindexed Jewel",
+              frameType: 2,
+              explicitMods: ["火焰抗性 +12%"],
+            },
+            {
+              socket: 1,
+              baseType: "翡翠",
+              name: "Indexed Second Jewel",
+              frameType: 2,
+              explicitMods: ["冰霜抗性 +15%"],
+            },
+          ],
+        },
+      ]),
+      { translator: tr },
+    );
+
+    assert.ok(converted.xml.includes("Sockets: J J\n"));
+    assert.equal(converted.xml.includes("Sockets: J J J"), false);
+    assert.ok(converted.xml.includes('<Slot name="Belt Jewel Socket 1" itemId="2"/>'));
+    assert.ok(converted.xml.includes('<Slot name="Belt Jewel Socket 2" itemId="3"/>'));
+    assert.equal(converted.xml.includes('<Slot name="Belt Jewel Socket 3"'), false);
+  });
+
   it("supports up to 6 jewel sockets on Body Armour (Tabula Rasa) and warns cleanly on >6 or unsupported parent slot", () => {
     const store = new GameDataStore();
     const tr = createWeGameTranslatorFromStore(store, undefined, {});
