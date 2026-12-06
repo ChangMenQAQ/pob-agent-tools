@@ -56,17 +56,53 @@ const ZH_STARTING_POINT_CLASSES: ReadonlyArray<readonly [string, string]> = [
   ["决斗者", "duelist"],
 ];
 
-const STAT_GROUP_PRIORITY: Readonly<Record<string, number>> = {
-  explicit: 50,
-  rune: 45,
-  desecrated: 42,
-  implicit: 40,
-  enchant: 38,
-  fractured: 35,
-  crafted: 32,
-  skill: 20,
-  sanctum: 15,
-};
+const STAT_GROUP_PRIORITY: ReadonlyMap<string, number> = new Map([
+  ["explicit", 50],
+  ["rune", 45],
+  ["desecrated", 42],
+  ["implicit", 40],
+  ["enchant", 38],
+  ["fractured", 35],
+  ["crafted", 32],
+  ["skill", 20],
+  ["sanctum", 15],
+]);
+
+/**
+ * Linear O(N) normalizer inserting `+` before `#(%?) to <Stat>` after `also grant ` or `grant: `
+ * (e.g. Against the Darkness `Small Passive Skills in Radius also grant # to maximum Life` ->
+ * `... also grant +# to maximum Life`), which PoB2 `ModParser.lua` requires.
+ */
+function ensurePlusBeforeGrantHashTo(en: string): string {
+  const lower = en.toLowerCase();
+  const markers = ["also grant ", "grant: "] as const;
+  let out = en;
+  for (const marker of markers) {
+    let searchFrom = 0;
+    while (searchFrom < out.length) {
+      const idx = lower.indexOf(marker, searchFrom);
+      if (idx < 0) {
+        break;
+      }
+      const pos = idx + marker.length;
+      if (out.charAt(pos) === "#") {
+        let after = pos + 1;
+        if (out.charAt(after) === "%") {
+          after += 1;
+        }
+        if (out.slice(after, after + 4).toLowerCase() === " to ") {
+          out = `${out.slice(0, pos)}+${out.slice(pos)}`;
+          return out;
+        }
+      }
+      searchFrom = pos;
+    }
+  }
+  return out.replace(
+    "can be Allocated\nwithout being connected to your tree",
+    "can be Allocated without being connected to your tree",
+  );
+}
 
 export interface BuildTrade2CnStatPatchOptions {
   readonly excludeCnKeys?: ReadonlySet<string> | undefined;
@@ -215,7 +251,7 @@ export function buildTrade2CnStatPatch(
     if (group.id === "pseudo") {
       continue;
     }
-    const groupPriority = STAT_GROUP_PRIORITY[group.id] ?? 10;
+    const groupPriority = STAT_GROUP_PRIORITY.get(group.id) ?? 10;
     for (const entry of group.entries) {
       if (entry.id.includes("stat_2954116742|")) {
         continue;
@@ -235,9 +271,8 @@ export function buildTrade2CnStatPatch(
         continue;
       }
 
-      const enClean = stripTrailingSuffixes(
-        normalizeStatLines(entry.text),
-        TRADE2_EN_SCOPE_SUFFIXES,
+      const enClean = ensurePlusBeforeGrantHashTo(
+        stripTrailingSuffixes(normalizeStatLines(entry.text), TRADE2_EN_SCOPE_SUFFIXES),
       );
       const cnClean = stripTrailingSuffixes(normalizeStatLines(rawCn), TRADE2_CN_SCOPE_SUFFIXES);
       if (
@@ -306,7 +341,7 @@ export function buildTrade2CnStatPatch(
     }
   }
 
-  const templates: Record<string, string> = {};
+  const templateEntries: Array<readonly [string, string]> = [];
   let statCount = 0;
   let multilineCount = 0;
   let rejectedLiteralShadowCount = 0;
@@ -325,7 +360,7 @@ export function buildTrade2CnStatPatch(
     if (exclude?.has(val.cn)) {
       continue;
     }
-    templates[val.cn] = val.en;
+    templateEntries.push([val.cn, val.en]);
     statCount += 1;
     if (val.cn.includes("\n")) {
       multilineCount += 1;
@@ -333,7 +368,7 @@ export function buildTrade2CnStatPatch(
   }
 
   return {
-    templates,
+    templates: Object.fromEntries(templateEntries),
     statCount,
     multilineCount,
     rejectedMultiHashCount,

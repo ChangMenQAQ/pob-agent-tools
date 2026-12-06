@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { gunzipSync, gzipSync } from "node:zlib";
 import { EMPTY_POBTOOLS_ZH_PACK, foldHanLite, type PobToolsZhPack } from "../common/pobtools_zh.js";
 import {
   type CraftL10nDoc,
@@ -40,47 +38,10 @@ import {
 } from "../schemas.js";
 import { lookupStaticCnName } from "../trade2/cn_items_alignment.js";
 import { buildWegameCnStatPatchDoc, type Trade2CnOverlay } from "../trade2/cn_overlay.js";
-import { isRecord, isUnknownArray } from "../types.js";
 import { syncAssetsManifestForDataDir } from "./assets_manifest.js";
+import { canonicalizeJson, deterministicGzip, writeGzipAtomic } from "./gzip_io.js";
 
-export function canonicalizeJson(value: unknown): unknown {
-  if (isUnknownArray(value)) {
-    return value.map((item) => canonicalizeJson(item));
-  }
-  if (isRecord(value)) {
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value).sort()) {
-      const child = value[key];
-      if (child !== undefined) {
-        out[key] = canonicalizeJson(child);
-      }
-    }
-    return out;
-  }
-  return value;
-}
-
-/**
- * Produces a 100% deterministic gzip buffer:
- * - Recursively sorts all JSON object keys lexicographically.
- * - Compresses with zlib level 9 and pins header bytes 4..7 (`mtime = 0`) + byte 9 (`OS = 255`)
- *   so repeated runs across Windows/Linux/macOS produce identical SHA-256 digests.
- */
-export function deterministicGzip(payload: unknown): {
-  readonly gzBuffer: Buffer;
-  readonly uncompressedBytes: number;
-  readonly sha256: string;
-} {
-  const canonicalJson = JSON.stringify(canonicalizeJson(payload));
-  const rawBuf = Buffer.from(canonicalJson, "utf8");
-  const gzBuffer = Buffer.from(gzipSync(rawBuf, { level: 9 }));
-  if (gzBuffer.byteLength >= 10) {
-    gzBuffer.writeUInt32LE(0, 4); // mtime = 0
-    gzBuffer[9] = 255; // RFC 1952 canonical OS unknown
-  }
-  const sha256 = createHash("sha256").update(gzBuffer).digest("hex");
-  return { gzBuffer, uncompressedBytes: rawBuf.byteLength, sha256 };
-}
+export { canonicalizeJson, deterministicGzip, writeGzipAtomic };
 
 export const DEFAULT_SSOT_DATA_REL_DIR = path.join("assets", "data");
 
@@ -112,25 +73,6 @@ export function assertSafeOutDir(outDir: string): void {
       `Refusing to write data-pipeline outputs into the frozen deprecated oracle '${outDir}'. Target 'assets/data' or pass an explicit --out-dir instead.`,
     );
   }
-}
-
-export function writeGzipAtomic(
-  filePath: string,
-  payload: unknown,
-): { readonly diskBytes: number; readonly uncompressedBytes: number; readonly sha256: string } {
-  const { gzBuffer, uncompressedBytes, sha256 } = deterministicGzip(payload);
-  // Round-trip verify before touching target path
-  const checkText = gunzipSync(gzBuffer).toString("utf8");
-  const parsedCheck: unknown = JSON.parse(checkText);
-  if (parsedCheck === undefined) {
-    throw new Error(`Invalid empty JSON round-trip for '${filePath}'`);
-  }
-
-  const tmpPath = `${filePath}.tmp.${process.pid}`;
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(tmpPath, gzBuffer);
-  fs.renameSync(tmpPath, filePath);
-  return { diskBytes: gzBuffer.byteLength, uncompressedBytes, sha256 };
 }
 
 export interface SsotCompileInput {
@@ -165,10 +107,51 @@ export interface CompiledSsotArtifacts {
   readonly questSpectreCatalog: QuestSpectreCatalogDoc;
 }
 
+function replaceBraceSlotsLinear(text: string): string {
+  if (!text.includes("{")) {
+    return text;
+  }
+  let out = "";
+  let last = 0;
+  let nextClose = -1;
+  let i = 0;
+  while (i < text.length) {
+    if (text.charCodeAt(i) === 123) {
+      let j = i + 1;
+      const numStart = j;
+      while (j < text.length && text.charCodeAt(j) >= 48 && text.charCodeAt(j) <= 57) {
+        j += 1;
+      }
+      if (j > numStart && j < text.length) {
+        const sep = text.charCodeAt(j);
+        let close = -1;
+        if (sep === 125) {
+          close = j;
+        } else if (sep === 58) {
+          if (nextClose !== -2 && nextClose <= j) {
+            const found = text.indexOf("}", j + 1);
+            nextClose = found === -1 ? -2 : found;
+          }
+          if (nextClose > j) {
+            close = nextClose;
+          }
+        }
+        if (close > i) {
+          out += `${text.slice(last, i)}#`;
+          i = close + 1;
+          last = i;
+          continue;
+        }
+      }
+    }
+    i += 1;
+  }
+  return last === 0 ? text : out + text.slice(last);
+}
+
 function normalizeCraftTemplateKey(text: string): string {
-  return text
+  return replaceBraceSlotsLinear(text)
     .replace(/\(\d+(?:\.\d+)?-\d+(?:\.\d+)?\)/g, "#")
-    .replace(/\{\d+(?::[^}]+)?\}/g, "#")
     .replace(/\b\d+(?:\.\d+)?\b/g, "#")
     .replace(/[+-]#/g, "#")
     .replace(/\s+/g, " ")

@@ -151,21 +151,21 @@ export function buildWegameCnStatPatchDoc(
     return null;
   }
 
-  const templates: Record<string, string> = {};
+  const templatesMap = new Map<string, string>();
   let statCount = 0;
   let multilineCount = 0;
   for (const [cn, en] of Object.entries(overlay.statPatch.templates)) {
     if (excludeCnStatKeys?.has(cn)) {
       continue;
     }
-    templates[cn] = en;
+    templatesMap.set(cn, en);
     statCount += 1;
     if (cn.includes("\n")) {
       multilineCount += 1;
     }
   }
 
-  const zhToUnique: Record<string, string> = {};
+  const zhToUniqueMap = new Map<string, string>();
   const uniqueNames = new Set(pob2Uniques.map((u) => u.name.trim()).filter((n) => n.length > 0));
   const twUniques = zh.twUniques ?? {};
   const cnUniques = zh.cnUniques ?? {};
@@ -173,18 +173,18 @@ export function buildWegameCnStatPatchDoc(
   // Populate TW first, then CN, then official Trade2 CN unique alignment (CN wins).
   for (const [en, tw] of Object.entries(twUniques)) {
     if ((uniqueNames.size === 0 || uniqueNames.has(en)) && tw.length > 0) {
-      zhToUnique[tw] = en;
+      zhToUniqueMap.set(tw, en);
     }
   }
   for (const [en, cn] of Object.entries(cnUniques)) {
     if ((uniqueNames.size === 0 || uniqueNames.has(en)) && cn.length > 0) {
-      zhToUnique[cn] = en;
+      zhToUniqueMap.set(cn, en);
     }
   }
   if (overlay.itemsCn !== undefined) {
     for (const [en, cn] of overlay.itemsCn.uniqueEnToCn) {
       if ((uniqueNames.size === 0 || uniqueNames.has(en)) && cn.length > 0) {
-        zhToUnique[cn] = en;
+        zhToUniqueMap.set(cn, en);
       }
     }
   }
@@ -200,8 +200,8 @@ export function buildWegameCnStatPatchDoc(
       stat_count: statCount,
       multiline_count: multilineCount,
       rejected_multi_hash_count: overlay.statPatch.rejectedMultiHashCount,
-      templates,
-      zh_to_unique: zhToUnique,
+      templates: Object.fromEntries(templatesMap),
+      zh_to_unique: Object.fromEntries(zhToUniqueMap),
     },
     "wegame_cn_stat_patch.json",
   );

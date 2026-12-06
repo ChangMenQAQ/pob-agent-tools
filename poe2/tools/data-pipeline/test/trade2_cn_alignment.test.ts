@@ -228,6 +228,17 @@ describe("Trade2 CN dual-source alignment (static, items, instills, and 0/1-# st
               text: "Allocates Lightning Storm",
               type: "explicit",
             },
+            // Missing leading `+` after `also grant ` must be normalized for PoB2 ModParser
+            {
+              id: "explicit.stat_atd_life",
+              text: "Small Passive Skills in Radius also grant # to maximum Life",
+              type: "explicit",
+            },
+            {
+              id: "explicit.stat_atd_fire_res",
+              text: "Notable Passive Skills in Radius also grant #% to Fire Resistance",
+              type: "explicit",
+            },
           ],
         },
       ],
@@ -294,6 +305,16 @@ describe("Trade2 CN dual-source alignment (static, items, instills, and 0/1-# st
               text: "配置 闪电风暴",
               type: "explicit",
             },
+            {
+              id: "explicit.stat_atd_life",
+              text: "范围内的小型天赋同时提供 # 生命上限",
+              type: "explicit",
+            },
+            {
+              id: "explicit.stat_atd_fire_res",
+              text: "范围内的核心天赋同时提供 #% 火焰抗性",
+              type: "explicit",
+            },
           ],
         },
       ],
@@ -303,11 +324,19 @@ describe("Trade2 CN dual-source alignment (static, items, instills, and 0/1-# st
     assert.equal(patch.rejectedMultiHashCount, 2);
     assert.equal(patch.rejectedHashMismatchCount, 1);
     assert.equal(patch.rejectedLiteralShadowCount, 1);
-    assert.equal(patch.statCount, 3);
+    assert.equal(patch.statCount, 5);
     assert.equal(patch.multilineCount, 1);
     assert.equal(
       patch.templates["含有被腐化的魔法珠宝的\n珠宝插槽天赋效果提高 #%"],
       "#% increased Effect of Jewel Socket Passive Skills\ncontaining Corrupted Magic Jewels",
+    );
+    assert.equal(
+      patch.templates["范围内的小型天赋同时提供 # 生命上限"],
+      "Small Passive Skills in Radius also grant +# to maximum Life",
+    );
+    assert.equal(
+      patch.templates["范围内的核心天赋同时提供 #% 火焰抗性"],
+      "Notable Passive Skills in Radius also grant +#% to Fire Resistance",
     );
     assert.equal(patch.templates["护甲提高 #%"], "#% increased Armour");
     assert.equal(patch.templates["击退距离提高 #%"], "#% increased Knockback Distance");
