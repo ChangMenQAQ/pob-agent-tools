@@ -13,10 +13,10 @@ const COMPOUND_STAT_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ["范围内的小型天赋同时提供", "Small Passive Skills in Radius also grant "],
   ["范围内的小天赋还获得", "Small Passive Skills in Radius also grant "],
   ["范围内的小型天赋也提供", "Small Passive Skills in Radius also grant "],
-  ["增加的小天赋还获得", "Added Small Passive Skills grant: "],
-  ["附加的小型天赋给予", "Added Small Passive Skills grant: "],
-  ["增加的小天赋获得", "Added Small Passive Skills grant: "],
-  ["附加的小天赋给予", "Added Small Passive Skills grant: "],
+  ["增加的小天赋还获得", "Added Small Passive Skills also grant: "],
+  ["附加的小型天赋给予", "Added Small Passive Skills also grant: "],
+  ["增加的小天赋获得", "Added Small Passive Skills also grant: "],
+  ["附加的小天赋给予", "Added Small Passive Skills also grant: "],
   ["左边的戒指栏位", "Left ring slot: "],
   ["右边的戒指栏位", "Right ring slot: "],
   ["左手戒指栏位", "Left ring slot: "],
@@ -45,9 +45,96 @@ function countCjkChars(text: string): number {
   return count;
 }
 
+/** Linear O(N) stripper for trailing ASCII/full-width colons (`:` / `：`). */
+export function trimTrailingColons(text: string): string {
+  let end = text.length;
+  while (end > 0) {
+    const ch = text.charAt(end - 1);
+    if (ch === ":" || ch === "：") {
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  return end === text.length ? text : text.slice(0, end);
+}
+
+const PASSIVE_WRAP_OPEN = "【[「『\"'《";
+const PASSIVE_WRAP_CLOSE = "】]」』\"'》";
+
+/** Linear O(N) stripper for CJK/ASCII wrapper quotes around passive/keystone names. */
+export function stripPassiveWrappersLinear(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && PASSIVE_WRAP_OPEN.includes(text.charAt(start))) {
+    start += 1;
+  }
+  while (end > start && PASSIVE_WRAP_CLOSE.includes(text.charAt(end - 1))) {
+    end -= 1;
+  }
+  return text.slice(start, end).trim();
+}
+
+const FROM_NOTHING_TAILS: ReadonlySet<string> = new Set([
+  "",
+  "未连结至天赋树的情况下配置",
+  "未连接至天赋树的情况下配置",
+  "未连结天赋树的情况下配置",
+  "未连接天赋树的情况下配置",
+  "未连结你的天赋树的情况下配置",
+  "未连结至你的天赋树的情况下配置",
+  "无需连结至天赋树即可配置",
+  "无需连接至天赋树即可配置",
+  "无需连结你的天赋树即可配置",
+  "没有连结至天赋树下被配置",
+  "没有连结你的天赋树下被配置",
+  "没有连结至你的天赋树下被配置",
+  "未连结至你的天赋树下被配置",
+  "未连结你的天赋树下被配置",
+  "没有连接你的天赋树下被配置",
+]);
+
 /**
- * Linear O(N) extraction of all unsigned numeric tokens (normalized by removing leading zeros
- * on integers) so compound-prefix recursion can verify that every inner number survived intact.
+ * Linear O(N) extractor for `From Nothing` (`无根之源`/`无尽之钻`) keystone names from both
+ * CN (`<Keystone>范围内的天赋可以在[未连结至天赋树的情况下配置]`) and TW (`范围 <Keystone> 内的天赋可以在...`).
+ */
+export function extractFromNothingKeystoneLinear(foldedKey: string): string | null {
+  const marker = "内的天赋可以在";
+  const markerIdx = foldedKey.indexOf(marker);
+  if (markerIdx < 0) {
+    return null;
+  }
+  const tail = foldedKey.slice(markerIdx + marker.length).replace(/\s+/g, "");
+  if (!FROM_NOTHING_TAILS.has(tail)) {
+    return null;
+  }
+  const head = foldedKey.slice(0, markerIdx);
+  if (head.endsWith("范围")) {
+    const cnKeystone = head.slice(0, head.length - 2).trim();
+    return cnKeystone.length > 0 ? cnKeystone : null;
+  }
+  if (head.startsWith("范围")) {
+    const twKeystone = head.slice(2).trim();
+    return twKeystone.length > 0 ? twKeystone : null;
+  }
+  return null;
+}
+
+export function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Linear O(N) extraction of all unsigned numeric tokens (sorted) so compound-prefix recursion
+ * can verify that every inner number survived verbatim in the translated English output.
  */
 export function extractUnsignedNumberMultiset(text: string): readonly string[] {
   const nums: string[] = [];
@@ -74,18 +161,6 @@ export function extractUnsignedNumberMultiset(text: string): readonly string[] {
   return nums;
 }
 
-function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length !== b.length) {
-    return false;
-  }
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) {
-      return false;
-    }
-  }
-  return true;
-}
-
 /**
  * Strips a recognized Chinese compound stat prefix (followed by optional `:` / `：` and spaces),
  * recursively translates the inner clause, and verifies that the inner numeric multiset survives
@@ -110,7 +185,7 @@ export function translateCompoundPrefixedStat(
     if (rest.startsWith("：") || rest.startsWith(":")) {
       rest = rest.slice(1).trim();
     } else if (!enPrefix.endsWith("grant ")) {
-      // Colon-form prefixes (Left/Right ring slot, Added Small Passive Skills grant) require a colon.
+      // Colon-form prefixes (Left/Right ring slot, Added Small Passive Skills also grant) require a colon.
       continue;
     }
     if (rest.length === 0) {
@@ -136,14 +211,15 @@ export function translateCompoundPrefixedStat(
 
 /**
  * Builds a deterministic longest-first Chinese base dictionary for magic item `typeLine` fallback,
- * filtering out noisy `< 2` CJK keys so short substrings never false-match.
+ * requiring `>= 3` CJK characters so short 2-char jewel/generic words (`红玉`, `翡翠`, `戒指`)
+ * never falsely match inside magic affix prefixes/suffixes.
  */
 export function buildSortedBaseSubstringIndex(
   itemsByZh: ReadonlyMap<string, string>,
 ): ReadonlyArray<readonly [string, string]> {
   const entries: Array<readonly [string, string]> = [];
   for (const [zh, en] of itemsByZh) {
-    if (zh.length < 2 || countCjkChars(zh) < 2) {
+    if (zh.length < 3 || countCjkChars(zh) < 3) {
       continue;
     }
     entries.push([zh, en]);
@@ -160,32 +236,35 @@ export function buildSortedBaseSubstringIndex(
 /**
  * Deterministic longest-substring base lookup for magic items whose `baseType` is missing
  * and only an affix-decorated `typeLine` remains (e.g. `炽热的 宽矢箭袋` -> `Broadhead Quiver`).
- * Prefers a suffix match over an interior match at the same length.
+ * Strictly prefers suffix matches (`endsWith`) before interior matches.
  */
 export function matchLongestBaseSubstring(
   foldedKey: string,
   sortedBases: ReadonlyArray<readonly [string, string]>,
 ): string | null {
-  if (foldedKey.length < 2 || countCjkChars(foldedKey) < 2) {
+  if (foldedKey.length < 3 || countCjkChars(foldedKey) < 3) {
     return null;
   }
-  let bestLen = 0;
-  let bestEn: string | null = null;
-  let bestIsSuffix = false;
+  let bestSuffixLen = 0;
+  let bestSuffixEn: string | null = null;
+  let bestInteriorLen = 0;
+  let bestInteriorEn: string | null = null;
 
   for (const [zhBase, enBase] of sortedBases) {
-    if (zhBase.length < bestLen) {
+    if (bestSuffixLen > 0 && zhBase.length < bestSuffixLen) {
       break;
     }
-    if (!foldedKey.includes(zhBase)) {
+    if (foldedKey.endsWith(zhBase)) {
+      if (zhBase.length > bestSuffixLen) {
+        bestSuffixLen = zhBase.length;
+        bestSuffixEn = enBase;
+      }
       continue;
     }
-    const isSuffix = foldedKey.endsWith(zhBase);
-    if (zhBase.length > bestLen || (isSuffix && !bestIsSuffix)) {
-      bestLen = zhBase.length;
-      bestEn = enBase;
-      bestIsSuffix = isSuffix;
+    if (bestSuffixLen === 0 && zhBase.length > bestInteriorLen && foldedKey.includes(zhBase)) {
+      bestInteriorLen = zhBase.length;
+      bestInteriorEn = enBase;
     }
   }
-  return bestEn;
+  return bestSuffixEn ?? bestInteriorEn;
 }

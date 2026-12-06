@@ -645,7 +645,8 @@ describe("WeGame catalysts, unique aliases, Meta Gem active fallback, Spirit/Cha
     );
     assert.ok(beltText.includes("Charm Slots: 3"));
     assert.equal(beltText.match(/Charm Slots:/g)?.length, 1, "Charm Slots must not duplicate");
-    assert.ok(warnings.has("Equipment-socketed jewels require manual review."));
+    assert.ok(beltText.includes("Sockets: J"));
+    assert.equal(warnings.has("Equipment-socketed jewels require manual review."), false);
 
     const converted = convertWeGameBundleToPob2Xml(
       {

@@ -105,7 +105,7 @@ describe("WeGame multiline sliding window, compound prefixes, magic base fallbac
     );
     assert.equal(
       tr.translateStatLine("增加的小天赋还获得：生命上限 +12").translated,
-      "Added Small Passive Skills grant: +12 to maximum Life",
+      "Added Small Passive Skills also grant: +12 to maximum Life",
     );
     assert.equal(
       tr.translateStatLine("范围内的小天赋还获得：增加 8% 火焰伤害").translated,
@@ -117,13 +117,14 @@ describe("WeGame multiline sliding window, compound prefixes, magic base fallbac
     assert.equal(bad.matched, false);
   });
 
-  it("resolves magic items missing baseType via longest-substring base fallback while blocking <2 CJK noise", () => {
+  it("resolves magic items missing baseType via longest-substring base fallback while blocking <=2 CJK noise and preferring suffix hits", () => {
     const tr = new WeGameTranslator({
-      validBases: ["Broadhead Quiver", "Hardwood Targe", "Spiked Shield", "Iron Ring"],
+      validBases: ["Broadhead Quiver", "Hardwood Targe", "Spiked Shield", "Iron Ring", "Ruby"],
       zhToBase: {
         宽矢箭袋: "Broadhead Quiver",
         硬木圆盾: "Hardwood Targe",
         铁戒: "Iron Ring",
+        红玉: "Ruby",
         盾: "Spiked Shield", // 1-CJK noise key must be ignored!
       },
     });
@@ -143,9 +144,16 @@ describe("WeGame multiline sliding window, compound prefixes, magic base fallbac
     assert.equal(wMagic.size, 0);
     assert.ok(magicText.includes("Rarity: MAGIC\nBroadhead Quiver"));
 
-    // 1-CJK noise key `盾` must NEVER cause false match on unknown base
-    const noiseRes = tr.translateItemName("未知巨盾", false, true);
-    assert.equal(noiseRes.matched, false);
+    // 1-CJK and 2-CJK noise keys (`盾`, `红玉`, `铁戒`) must NEVER cause false substring matches
+    assert.equal(tr.translateItemName("未知巨盾", false, true).matched, false);
+    assert.equal(tr.translateItemName("红玉之未知前缀", false, true).matched, false);
+    assert.equal(tr.translateItemName("炽热的铁戒护符", false, true).matched, false);
+
+    // Suffix match (`endsWith`) strictly beats interior match of equal or shorter length
+    assert.equal(
+      tr.translateItemName("宽矢箭袋的硬木圆盾", false, true).translated,
+      "Hardwood Targe",
+    );
 
     // Non-magic item (e.g. RARE) with unknown baseType does NOT use substring fallback
     const wRare = new Set<string>();
@@ -162,6 +170,125 @@ describe("WeGame multiline sliding window, compound prefixes, magic base fallbac
     assert.ok([...wRare].some((w) => w.includes("Untranslated item base preserved")));
   });
 
+  it("preserves plural templates over higher-priority singular overrides, disambiguates CN/TW exact keys, and protects multiline tags/Bonded/Implicits", () => {
+    // 1. P1-1: Higher-priority Trade2 singular `# second` must NOT overwrite plural `{0} seconds`
+    const pluralTr = new WeGameTranslator({
+      zhStatTemplateLayers: [
+        {
+          priority: 20,
+          entries: [
+            [
+              "你的基础能量护盾充能延迟为 {0} 秒",
+              "Your base Energy Shield Recharge Delay is {0} seconds",
+            ],
+            ["测试上限 +{0}", "Skills have +{0} to Limit"],
+          ],
+        },
+        {
+          priority: 25,
+          entries: [
+            [
+              "你的基础能量护盾充能延迟为 # 秒",
+              "Your base Energy Shield Recharge Delay is # second",
+            ],
+            [
+              "范围内的小型天赋同时提供 # 生命上限",
+              "Small Passive Skills in Radius also grant # to maximum Life",
+            ],
+            [
+              "羁绊： 收集元素灌注时有 #% 的几率\n额外获得一个同类型的元素灌注",
+              "Bonded: #% chance when collecting an Elemental Infusion to gain an\nadditional Elemental Infusion of the same type",
+            ],
+            [
+              "含有被腐化的魔法珠宝的\n珠宝插槽天赋效果提高 #%",
+              "#% increased Effect of Jewel Socket Passive Skills\ncontaining Corrupted Magic Jewels",
+            ],
+          ],
+        },
+      ],
+      zhToBase: {
+        圣洁法器: "Sacred Focus",
+        聖潔法器: "Hallowed Focus",
+        神圣法器: "Hallowed Focus",
+        神聖法器: "Sacred Focus",
+      },
+      zhToUnique: {
+        阿兹里的蔑视: "Atziri's Contempt",
+        阿茲里的蔑視: "Atziri's Disdain",
+      },
+    });
+
+    assert.equal(
+      pluralTr.translateStatLine("你的基础能量护盾充能延迟为 15 秒").translated,
+      "Your base Energy Shield Recharge Delay is 15 seconds",
+    );
+    // P0 runtime guard adds `+` after `also grant ` even if template omitted it
+    assert.equal(
+      pluralTr.translateStatLine("范围内的小型天赋同时提供 15 生命上限").translated,
+      "Small Passive Skills in Radius also grant +15 to maximum Life",
+    );
+
+    // 2. P1-2: Exact CN/TW keys never collide regardless of UTF-16 insertion order
+    assert.equal(pluralTr.translateItemName("阿兹里的蔑视", true).translated, "Atziri's Contempt");
+    assert.equal(pluralTr.translateItemName("阿茲里的蔑視", true).translated, "Atziri's Disdain");
+    assert.equal(pluralTr.translateItemName("圣洁法器", false).translated, "Sacred Focus");
+    assert.equal(pluralTr.translateItemName("聖潔法器", false).translated, "Hallowed Focus");
+    assert.equal(pluralTr.translateItemName("神圣法器", false).translated, "Hallowed Focus");
+    assert.equal(pluralTr.translateItemName("神聖法器", false).translated, "Sacred Focus");
+
+    // 3. P1-4: Inline `{fractured}` preserved across multiline window; non-CJK not swallowed
+    const fracRes = pluralTr.translateMultilineStat(
+      "{fractured}含有被腐化的魔法珠宝的\n{fractured}珠宝插槽天赋效果提高 88%",
+    );
+    assert.equal(fracRes.matched, true);
+    assert.equal(
+      fracRes.translated,
+      "{fractured}88% increased Effect of Jewel Socket Passive Skills\n{fractured}containing Corrupted Magic Jewels",
+    );
+    assert.equal(pluralTr.translateMultilineStat("English line 1\nEnglish line 2").matched, false);
+
+    // 4. P1-4: 2-line Bonded rune -> collapsed 1-line implicit for Shaman, cleanly stripped for non-Shaman
+    const wNonShaman = new Set<string>();
+    const nonShamanText = renderWeGameItemText(
+      {
+        baseType: "Twig Focus",
+        name: "Bonded Test",
+        frameType: 2,
+        runeMods: ["羁绊： 收集元素灌注时有 20% 的几率\n额外获得一个同类型的元素灌注"],
+        explicitMods: ["+40 生命上限"],
+      },
+      pluralTr,
+      wNonShaman,
+      false,
+    );
+    assert.ok(nonShamanText.includes("Implicits: 0\n+40 to maximum Life"));
+    assert.equal(
+      [...wNonShaman].some((w) => w.includes("Untranslated mod preserved")),
+      false,
+      "Non-Shaman 2-line Bonded strip must leave zero orphan line 2",
+    );
+
+    const wShaman = new Set<string>();
+    const shamanText = renderWeGameItemText(
+      {
+        baseType: "Twig Focus",
+        name: "Bonded Test",
+        frameType: 2,
+        runeMods: ["羁绊： 收集元素灌注时有 20% 的几率\n额外获得一个同类型的元素灌注"],
+        explicitMods: ["+40 生命上限"],
+      },
+      pluralTr,
+      wShaman,
+      true,
+    );
+    assert.equal(wShaman.size, 0);
+    assert.ok(
+      shamanText.includes(
+        "Implicits: 1\n{enchant}{rune}Bonded: 20% chance when collecting an Elemental Infusion to gain an additional Elemental Infusion of the same type\n+40 to maximum Life",
+      ),
+    );
+  });
+
   it("loads offline SSOT Trade2 CN stat patch (The Adorned, Against the Darkness, uniques, and shield/focus bases) without local Data/poe2", () => {
     const store = new GameDataStore();
     const tr = createWeGameTranslatorFromStore(store, undefined, {});
@@ -170,10 +297,18 @@ describe("WeGame multiline sliding window, compound prefixes, magic base fallbac
     assert.equal(tr.translateItemName("无生之辱", true).translated, "Morior Invictus");
     assert.equal(tr.translateItemName("艾佐的诗篇", true).translated, "Rondel de Ezo");
     assert.equal(tr.translateItemName("无尽之钻", true).translated, "From Nothing");
+    assert.equal(tr.translateItemName("无根之源", true).translated, "From Nothing");
+    assert.equal(tr.translateItemName("泉井之心", true).translated, "Heart of the Well");
+    assert.equal(tr.translateItemName("阿兹里的蔑视", true).translated, "Atziri's Contempt");
+    assert.equal(tr.translateItemName("阿茲里的蔑視", true).translated, "Atziri's Disdain");
 
     // Offline CN shield/focus/quiver bases (from poe2_craft_l10n.json.gz Trade2 CN alignment)
     assert.equal(tr.translateItemName("宽矢箭袋", false).translated, "Broadhead Quiver");
     assert.equal(tr.translateItemName("枝条法器", false).translated, "Twig Focus");
+    assert.equal(tr.translateItemName("圣洁法器", false).translated, "Sacred Focus");
+    assert.equal(tr.translateItemName("聖潔法器", false).translated, "Hallowed Focus");
+    assert.equal(tr.translateItemName("神圣法器", false).translated, "Hallowed Focus");
+    assert.equal(tr.translateItemName("神聖法器", false).translated, "Sacred Focus");
     assert.equal(
       tr.translateItemName("符文师匠枝条法器", false).translated,
       "Runemastered Twig Focus",
@@ -202,15 +337,18 @@ describe("WeGame multiline sliding window, compound prefixes, magic base fallbac
       "containing Corrupted Magic Jewels",
     ]);
 
-    // Offline Against the Darkness real Tencent CN mods
+    // Offline Against the Darkness real Tencent CN mods (must include leading `+` for PoB2 ModParser)
     const atdSmall = tr.translateStatLine("范围内的小型天赋同时提供 15 生命上限");
     assert.equal(atdSmall.matched, true);
     assert.equal(
       atdSmall.translated,
-      "Small Passive Skills in Radius also grant 15 to maximum Life",
+      "Small Passive Skills in Radius also grant +15 to maximum Life",
     );
     const atdNotable = tr.translateStatLine("范围内的核心天赋同时提供 12 精魂");
     assert.equal(atdNotable.matched, true);
-    assert.equal(atdNotable.translated, "Notable Passive Skills in Radius also grant 12 to Spirit");
+    assert.equal(
+      atdNotable.translated,
+      "Notable Passive Skills in Radius also grant +12 to Spirit",
+    );
   });
 });

@@ -200,6 +200,15 @@ describe("WeGame SSOT offline coverage and safety regression gate", () => {
       `Found ${shadowedLiterals.length} literal entries shadowing parameterized skeletons`,
     );
 
+    const missingPlusGrant = templateEntries.filter(
+      ([, en]) => typeof en === "string" && /(?:also grant |grant: )#%?\s+to\s+/i.test(en),
+    );
+    assert.equal(
+      missingPlusGrant.length,
+      0,
+      `Found ${missingPlusGrant.length} 'also grant # to' templates missing leading '+'`,
+    );
+
     const uniqueEnTargets = new Set(
       Object.values(patchRaw.zh_to_unique).filter((v): v is string => typeof v === "string"),
     );
@@ -269,5 +278,85 @@ describe("WeGame SSOT offline coverage and safety regression gate", () => {
     idx.register("擊中時造成閃電曝曬", "Inflict Exposure on Hit", { priority: 10 });
     idx.register("擊中時造成閃電曝曬", "Inflict Lightning Exposure on Hit", { priority: 10 });
     assert.equal(idx.translate("擊中時造成閃電曝曬"), "Inflict Lightning Exposure on Hit");
+  });
+
+  it("verifies real Tencent CN rune names, From Nothing 2-line split, Heroic Tragedy, Heart of the Well, and CN/TW exact disambiguation offline", () => {
+    const store = new GameDataStore();
+    const tr = createWeGameTranslatorFromStore(store, undefined, {});
+
+    // 7 real Tencent CN runes/soul cores
+    const expectedRunes: ReadonlyArray<readonly [string, string]> = [
+      ["佳华尼的灵核", "Soul Core of Jiquani"],
+      ["卡迪甘的顿悟", "Cadigan's Epiphany"],
+      ["奥杜尔之热情", "Passion of Aldur"],
+      ["女巫阿桑德拉的智慧符文", "Hedgewitch Assandra's Rune of Wisdom"],
+      ["心脏之结界符文", "Warding Rune of Heart"],
+      ["根基符文", "Rune of Foundations"],
+      ["阿兹卡帕的灵核", "Soul Core of Azcapa"],
+    ];
+    for (const [zh, en] of expectedRunes) {
+      const res = tr.translateRune(zh);
+      assert.equal(res.matched, true, `Expected CN rune '${zh}' to match`);
+      assert.equal(res.translated, en, `CN rune '${zh}' mismatch`);
+    }
+
+    // From Nothing (`无根之源`) 2-line split — both `\n`-joined and consecutive entries yield 1 line and 0 warnings
+    assert.equal(tr.translateItemName("无根之源", true).translated, "From Nothing");
+    const fnWarningsJoined = new Set<string>();
+    const fnJoined = extractWeGameItemMods(
+      { explicitMods: ["野性涌动咒言范围内的天赋可以在\n未连结至天赋树的情况下配置"] },
+      "explicitMods",
+      tr,
+      fnWarningsJoined,
+      false,
+    );
+    assert.equal(fnWarningsJoined.size, 0);
+    assert.deepEqual(fnJoined[0]?.lines, [
+      "Passives in Radius of Wildsurge Incantation can be Allocated without being connected to your tree",
+    ]);
+
+    const fnWarningsSplit = new Set<string>();
+    const fnSplit = extractWeGameItemMods(
+      { explicitMods: ["野性涌动咒言范围内的天赋可以在", "未连结至天赋树的情况下配置"] },
+      "explicitMods",
+      tr,
+      fnWarningsSplit,
+      false,
+    );
+    assert.equal(fnWarningsSplit.size, 0);
+    assert.deepEqual(fnSplit[0]?.lines, [
+      "Passives in Radius of Wildsurge Incantation can be Allocated without being connected to your tree",
+    ]);
+
+    // Heroic Tragedy (`英雄的悲歌`) 2-line Olroth + Historic
+    assert.equal(tr.translateItemName("英雄的悲歌", true).translated, "Heroic Tragedy");
+    const htWarnings = new Set<string>();
+    const htMods = extractWeGameItemMods(
+      {
+        explicitMods: ["纪念 1234 件欧罗什世系值得传唱的事迹", "范围内的天赋被卡古兰抑制", "史实"],
+      },
+      "explicitMods",
+      tr,
+      htWarnings,
+      false,
+    );
+    assert.equal(htWarnings.size, 0);
+    assert.deepEqual(
+      htMods.flatMap((m) => m.lines),
+      [
+        "Remembrancing 1234 songworthy deeds by the line of Olroth",
+        "Passives in radius are Conquered by the Kalguur",
+        "Historic",
+      ],
+    );
+
+    // Heart of the Well (`泉井之心`) + CN/TW exact collision disambiguation
+    assert.equal(tr.translateItemName("泉井之心", true).translated, "Heart of the Well");
+    assert.equal(tr.translateItemName("阿兹里的蔑视", true).translated, "Atziri's Contempt");
+    assert.equal(tr.translateItemName("阿茲里的蔑視", true).translated, "Atziri's Disdain");
+    assert.equal(tr.translateItemName("圣洁法器", false).translated, "Sacred Focus");
+    assert.equal(tr.translateItemName("聖潔法器", false).translated, "Hallowed Focus");
+    assert.equal(tr.translateItemName("神圣法器", false).translated, "Hallowed Focus");
+    assert.equal(tr.translateItemName("神聖法器", false).translated, "Sacred Focus");
   });
 });

@@ -157,8 +157,8 @@ function hasSingularArticleBefore(words: readonly string[], idx: number): boolea
 }
 
 export function isPluralVariantPair(a: string, b: string): number {
-  const rawA = a.replace(/\$(\d+)/g, "{#}").split(" ");
-  const rawB = b.replace(/\$(\d+)/g, "{#}").split(" ");
+  const rawA = a.replace(/\$(\d+)|#/g, "{#}").split(" ");
+  const rawB = b.replace(/\$(\d+)|#/g, "{#}").split(" ");
   const tokensA = rawA.filter((w) => w !== "a" && w !== "an");
   const tokensB = rawB.filter((w) => w !== "a" && w !== "an");
   if (tokensA.length !== tokensB.length) {
@@ -364,6 +364,16 @@ export function shouldReplaceEntry(
     return "keep";
   }
   if (incoming.priority > existing.priority) {
+    // Never allow a higher-priority singular `# second`/`# metre` Trade2 template to overwrite
+    // a lower-priority plural `{0} seconds`/`{0} metres` template (PoB2 ModParser rejects singular).
+    if (
+      incoming.mode !== "literal" &&
+      existing.mode !== "literal" &&
+      !existing.ambiguous &&
+      isPluralVariantPair(getEntryEnNorm(incoming), getEntryEnNorm(existing)) < 0
+    ) {
+      return "keep";
+    }
     return "replace";
   }
   if (incoming.priority < existing.priority) {

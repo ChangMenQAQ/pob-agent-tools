@@ -31,10 +31,72 @@ export {
   stripDupSign,
 };
 
-const LEADING_TO_RE = /^\d+(?:\.\d+)?%?\s+to\s+/i;
 const EN_MALFORMED_RE = /[@<>]|\{\}|\r/;
 const MAX_MULTILINE_ZH_LINES = 3;
 const MAX_MULTILINE_EN_LINES = 4;
+
+function isAsciiDigitCode(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function startsUnsignedNumberToClause(text: string, pos: number): boolean {
+  if (pos >= text.length || !isAsciiDigitCode(text.charCodeAt(pos))) {
+    return false;
+  }
+  let i = pos;
+  while (i < text.length && isAsciiDigitCode(text.charCodeAt(i))) {
+    i += 1;
+  }
+  if (
+    i + 1 < text.length &&
+    text.charCodeAt(i) === 46 &&
+    isAsciiDigitCode(text.charCodeAt(i + 1))
+  ) {
+    i += 1;
+    while (i < text.length && isAsciiDigitCode(text.charCodeAt(i))) {
+      i += 1;
+    }
+  }
+  if (i < text.length && text.charCodeAt(i) === 37) {
+    i += 1;
+  }
+  if (i >= text.length || text.charCodeAt(i) !== 32) {
+    return false;
+  }
+  while (i < text.length && text.charCodeAt(i) === 32) {
+    i += 1;
+  }
+  return text.slice(i, i + 3).toLowerCase() === "to " && i + 3 < text.length;
+}
+
+/**
+ * Linear O(N) helper adding `+` before `<num>%? to <Stat>` at line starts and right after
+ * `also grant ` / `grant: ` (required by PoB2 `ModParser.lua` for Against the Darkness / clusters).
+ */
+function ensurePlusBeforeToClauses(text: string): string {
+  let out = text;
+  if (startsUnsignedNumberToClause(out, 0)) {
+    out = `+${out}`;
+  }
+  const markers = ["also grant ", "grant: "] as const;
+  for (const marker of markers) {
+    let from = 0;
+    while (from < out.length) {
+      const idx = out.toLowerCase().indexOf(marker, from);
+      if (idx < 0) {
+        break;
+      }
+      const pos = idx + marker.length;
+      if (startsUnsignedNumberToClause(out, pos)) {
+        out = `${out.slice(0, pos)}+${out.slice(pos)}`;
+        from = pos + 2;
+      } else {
+        from = pos;
+      }
+    }
+  }
+  return out;
+}
 
 export interface RegisterTemplateOptions {
   readonly overwrite?: boolean | undefined;
@@ -323,10 +385,7 @@ export class WeGameStatTemplateIndex {
     } else {
       out = entry.enTmpl;
     }
-    out = stripDupSign(out);
-    if (LEADING_TO_RE.test(out)) {
-      out = `+${out}`;
-    }
+    out = ensurePlusBeforeToClauses(stripDupSign(out));
     return out;
   }
 

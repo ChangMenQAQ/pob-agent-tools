@@ -8,6 +8,7 @@ import {
   readOptionalString,
 } from "@pob4agents/core";
 import { isRecord, isUnknownArray } from "../../shared/guards.js";
+import { trimTrailingColons } from "./fallback_matchers.js";
 import { resolveJewelBaseFromMetadataId } from "./tables.js";
 import { cleanWeGameText, normWeGameKey, type WeGameTranslator } from "./translate.js";
 
@@ -156,8 +157,9 @@ function extractRadiusFromJewelProperties(jewel: Readonly<Record<string, unknown
     if (!isRecord(prop)) {
       continue;
     }
-    const name = normWeGameKey(cleanWeGameText(readOptionalString(prop, "name") ?? ""))
-      .replace(/[:：]+$/, "")
+    const name = trimTrailingColons(
+      normWeGameKey(cleanWeGameText(readOptionalString(prop, "name") ?? "")),
+    )
       .trim()
       .toLowerCase();
     if (name !== "radius" && name !== "范围") {

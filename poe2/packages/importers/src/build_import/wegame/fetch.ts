@@ -28,6 +28,7 @@ import {
   type WeGameMethod,
 } from "./sanitize.js";
 import type { ClassSpec } from "./tables.js";
+import { countChar } from "./template_conflicts.js";
 import { stripEnRangeParens } from "./template_tokens.js";
 import {
   cleanWeGameText,
@@ -253,16 +254,6 @@ function readL10nEntries(filePath: string): ReadonlyArray<readonly [string, stri
   }
 }
 
-function countHashChars(text: string): number {
-  let n = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    if (text.charCodeAt(i) === 35) {
-      n += 1;
-    }
-  }
-  return n;
-}
-
 const L10N_FILES = ["items.json", "uniques.json", "passives.json", "stats.json"] as const;
 const MAX_TRANSLATOR_CACHE_PER_STORE = 8;
 const TRANSLATOR_STORE_CACHE = new WeakMap<GameDataStore, Map<string, WeGameTranslator>>();
@@ -463,7 +454,7 @@ export function createWeGameTranslatorFromStore(
       const hasBrace = cleanZh.includes("{") || cleanEn.includes("{");
       if (!hasBrace && (cleanZh.includes("#") || cleanEn.includes("#"))) {
         // Red line: never blindly register >=2 `#` positional templates (reversed CN slot risk).
-        if (countHashChars(cleanZh) > 1 || countHashChars(cleanEn) > 1) {
+        if (countChar(cleanZh, 35) > 1 || countChar(cleanEn, 35) > 1) {
           continue;
         }
       }
@@ -494,7 +485,7 @@ export function createWeGameTranslatorFromStore(
   }
   const trade2CnPatchEntries: Array<readonly [string, string]> = [];
   for (const [zhTmpl, enTmpl] of Object.entries(cnStatPatch.templates)) {
-    if (countHashChars(zhTmpl) <= 1 && countHashChars(enTmpl) <= 1) {
+    if (countChar(zhTmpl, 35) <= 1 && countChar(enTmpl, 35) <= 1) {
       trade2CnPatchEntries.push([zhTmpl, enTmpl]);
     }
   }

@@ -206,7 +206,7 @@ export function parseWegameCnStatPatchJson(raw: unknown): WegameCnStatPatchCatal
   if (!isRecord(raw)) {
     return { version: "0.5.5", maxPlaceholders: 1, templates: {}, zhToUnique: {} };
   }
-  const templates: Record<string, string> = {};
+  const templatesMap = new Map<string, string>();
   if (isRecord(raw.templates)) {
     for (const [cn, en] of Object.entries(raw.templates)) {
       if (typeof en !== "string" || cn.length === 0 || en.length === 0) {
@@ -216,21 +216,21 @@ export function parseWegameCnStatPatchJson(raw: unknown): WegameCnStatPatchCatal
       if (countHashInText(cn) > 1 || countHashInText(en) > 1) {
         continue;
       }
-      templates[cn] = en;
+      templatesMap.set(cn, en);
     }
   }
-  const zhToUnique: Record<string, string> = {};
+  const zhToUniqueMap = new Map<string, string>();
   if (isRecord(raw.zh_to_unique)) {
     for (const [zh, en] of Object.entries(raw.zh_to_unique)) {
       if (typeof en === "string" && zh.length > 0 && en.length > 0) {
-        zhToUnique[zh] = en;
+        zhToUniqueMap.set(zh, en);
       }
     }
   }
   return {
     version: readOptionalString(raw, "patch") ?? "0.5.5",
     maxPlaceholders: readOptionalNumber(raw, "max_placeholders") ?? 1,
-    templates,
-    zhToUnique,
+    templates: Object.fromEntries(templatesMap),
+    zhToUnique: Object.fromEntries(zhToUniqueMap),
   };
 }

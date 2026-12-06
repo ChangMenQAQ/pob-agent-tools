@@ -2,8 +2,11 @@
 import { foldHan, HAS_CJK_RE, ownValue, POE1_ZH_TO_POE2_ALIAS } from "@pob4agents/core";
 import {
   buildSortedBaseSubstringIndex,
+  extractFromNothingKeystoneLinear,
   matchLongestBaseSubstring,
+  stripPassiveWrappersLinear,
   translateCompoundPrefixedStat,
+  trimTrailingColons,
 } from "./fallback_matchers.js";
 import {
   matchBuiltinStatPattern,
@@ -17,95 +20,42 @@ import {
   RUNE_CN_OVERRIDES,
   RUNE_CN_TO_TW_BRIDGES,
 } from "./tables.js";
-import { signVal, stripWeGameRangeParens } from "./template_tokens.js";
+import { signVal } from "./template_tokens.js";
+import {
+  cleanWeGameText,
+  hasShamanBondedMarker,
+  isProgressCounterStat,
+  normExactWeGameKey,
+  normWeGameKey,
+  parseLeadingInt,
+  registerDualKeyZh,
+  stripShamanBondedPrefix,
+} from "./text_normalize.js";
 
-export { HAS_CJK_RE, matchBuiltinStatPattern, splitLeadingModTags, WeGameStatTemplateIndex };
+export {
+  cleanWeGameText,
+  HAS_CJK_RE,
+  hasShamanBondedMarker,
+  isProgressCounterStat,
+  matchBuiltinStatPattern,
+  normWeGameKey,
+  parseLeadingInt,
+  splitLeadingModTags,
+  stripShamanBondedPrefix,
+  WeGameStatTemplateIndex,
+};
 
 const CATALYST_PAREN_RE = /^品质\s*[（(]([^）)]+)[）)]$/;
-const LEADING_INT_RE = /^\s*\+?(\d+)/;
-const SHAMAN_PREFIX_RE = /^(?:羁绊|羈絆|Bonded)\s*[:：]\s*/i;
-const PROGRESS_COUNTER_RE = /(?:BrokenFace|毁面首领|毀面首領|Broken Boss Faces)/i;
 const SKILL_LEVEL_AFTER_RE = /^所有(.+?)技能等级\s*([+-]?\d+)$/;
 const SKILL_LEVEL_BEFORE_RE = /^([+-]?\d+)\s*所有(.+?)技能等级$/;
 const ALLOCATES_SPACED_RE = /^配置\s+(.+)$/;
 const ALLOCATES_PASSIVE_RE = /^配置\s*(.+)$/;
-const FROM_NOTHING_CN_RE =
-  /^(.+?)范围内的天赋可以在(?:(?:未|无需|没有)[连連][结結接](?:至)?(?:你的)?天赋树(?:的情况下|下被|即可)?配置)?$/;
-const FROM_NOTHING_TW_RE =
-  /^范围\s*(.+?)\s*内的天赋可以在(?:(?:没有|未|无需)[连連][结結接](?:至)?(?:你的)?天赋树(?:下被|的情况下|即可)?配置)?$/;
-const PASSIVE_WRAP_RE = /^[【[「『"'《]+|[】\]」』"'》]+$/g;
 
 const BASE_PREFIX_BRIDGES: ReadonlyArray<readonly [string, string]> = [
   ["符文师匠", "Runemastered "],
   ["符文锻造", "Runeforged "],
   ["符文", "Runeforged "],
 ];
-
-export function normWeGameKey(text: string): string {
-  const romanNorm = text
-    .replaceAll("Ⅰ", "I")
-    .replaceAll("Ⅱ", "II")
-    .replaceAll("Ⅲ", "III")
-    .replaceAll("Ⅳ", "IV")
-    .replaceAll("Ⅴ", "V");
-  return foldHan(romanNorm).trim();
-}
-
-export function cleanWeGameText(raw: string): string {
-  if (raw.length === 0) {
-    return "";
-  }
-  if (!raw.includes("[")) {
-    return stripWeGameRangeParens(raw);
-  }
-  // Uses lastIndexOf("|") and unwraps `[|x] -> x` (deliberately distinct from core.stripRichLinks).
-  const parts: string[] = [];
-  let rest = raw;
-  while (rest.length > 0) {
-    const start = rest.indexOf("[");
-    if (start < 0) {
-      parts.push(rest);
-      break;
-    }
-    parts.push(rest.slice(0, start));
-    const end = rest.indexOf("]", start);
-    if (end < 0) {
-      parts.push(rest.slice(start));
-      break;
-    }
-    const inner = rest.slice(start + 1, end);
-    const barIdx = inner.lastIndexOf("|");
-    parts.push(barIdx >= 0 ? inner.slice(barIdx + 1) : inner);
-    rest = rest.slice(end + 1);
-  }
-  return stripWeGameRangeParens(parts.join(""));
-}
-
-export function hasShamanBondedMarker(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (trimmed.includes("ShamanOnlyMods")) {
-    return true;
-  }
-  const { body } = splitLeadingModTags(trimmed);
-  const cleaned = cleanWeGameText(body);
-  return SHAMAN_PREFIX_RE.test(cleaned) || cleaned.startsWith("羁绊") || cleaned.startsWith("羈絆");
-}
-
-export function stripShamanBondedPrefix(cleaned: string): string {
-  return cleaned.trim().replace(SHAMAN_PREFIX_RE, "");
-}
-
-export function isProgressCounterStat(raw: string): boolean {
-  return PROGRESS_COUNTER_RE.test(raw);
-}
-
-export function parseLeadingInt(raw: string | null | undefined): number | null {
-  if (raw === undefined || raw === null || raw.length === 0) {
-    return null;
-  }
-  const m = LEADING_INT_RE.exec(raw.trim());
-  return m?.[1] !== undefined ? Number.parseInt(m[1], 10) : null;
-}
 
 export interface GemCandidate {
   readonly name: string;
@@ -160,7 +110,9 @@ export interface WeGameTranslatorCatalog {
  */
 export class WeGameTranslator {
   private readonly runesByZh = new Map<string, string>();
+  private readonly itemsByZhExact = new Map<string, string>();
   private readonly itemsByZh = new Map<string, string>();
+  private readonly uniquesByZhExact = new Map<string, string>();
   private readonly uniquesByZh = new Map<string, string>();
   private readonly instillsByZh = new Map<string, string>();
   private readonly passivesByZh = new Map<string, string>();
@@ -175,11 +127,11 @@ export class WeGameTranslator {
 
     for (const [zh, en] of Object.entries(BUNDLED_COMMON_BASES)) {
       if (this.validPoe2Bases.size === 0 || this.validPoe2Bases.has(en)) {
-        this.itemsByZh.set(normWeGameKey(zh), en);
+        registerDualKeyZh(this.itemsByZhExact, this.itemsByZh, zh, en);
       }
     }
     for (const [zh, en] of Object.entries(BUNDLED_COMMON_UNIQUES)) {
-      this.uniquesByZh.set(normWeGameKey(zh), en);
+      registerDualKeyZh(this.uniquesByZhExact, this.uniquesByZh, zh, en);
     }
     for (const [zh, en] of Object.entries(RUNE_CN_OVERRIDES)) {
       this.runesByZh.set(normWeGameKey(zh), en);
@@ -188,21 +140,21 @@ export class WeGameTranslator {
       const [enCanonical, poe2Zh] = alias;
       if (this.validPoe2Bases.size > 0 && this.validPoe2Bases.has(enCanonical)) {
         if (!this.itemsByZh.has(normWeGameKey(poe1Zh))) {
-          this.itemsByZh.set(normWeGameKey(poe1Zh), enCanonical);
+          registerDualKeyZh(this.itemsByZhExact, this.itemsByZh, poe1Zh, enCanonical);
         }
         if (!this.itemsByZh.has(normWeGameKey(poe2Zh))) {
-          this.itemsByZh.set(normWeGameKey(poe2Zh), enCanonical);
+          registerDualKeyZh(this.itemsByZhExact, this.itemsByZh, poe2Zh, enCanonical);
         }
       }
     }
 
     for (const [zh, en] of Object.entries(catalog.zhToBase ?? {})) {
       if (this.validPoe2Bases.size === 0 || this.validPoe2Bases.has(en)) {
-        this.itemsByZh.set(normWeGameKey(zh), en);
+        registerDualKeyZh(this.itemsByZhExact, this.itemsByZh, zh, en);
       }
     }
     for (const [zh, en] of Object.entries(catalog.zhToUnique ?? {})) {
-      this.uniquesByZh.set(normWeGameKey(zh), en);
+      registerDualKeyZh(this.uniquesByZhExact, this.uniquesByZh, zh, en);
     }
     for (const [zh, en] of Object.entries(catalog.zhToInstill ?? {})) {
       const compactKey = normWeGameKey(zh).replace(/\s+/g, "");
@@ -322,20 +274,24 @@ export class WeGameTranslator {
     if (!HAS_CJK_RE.test(cleaned)) {
       return { translated: cleaned, matched: true };
     }
-    const key = normWeGameKey(cleaned);
+    const exactKey = normExactWeGameKey(cleaned);
+    const key = foldHan(exactKey).trim();
     if (isUnique) {
-      const u = this.uniquesByZh.get(key);
+      const u = this.uniquesByZhExact.get(exactKey) ?? this.uniquesByZh.get(key);
       if (u !== undefined) {
         return { translated: u, matched: true };
       }
     }
-    const base = this.itemsByZh.get(key);
+    const base = this.itemsByZhExact.get(exactKey) ?? this.itemsByZh.get(key);
     if (base !== undefined) {
       return { translated: base, matched: true };
     }
     for (const [zhPref, enPref] of BASE_PREFIX_BRIDGES) {
       if (key.startsWith(zhPref)) {
-        const inner = this.itemsByZh.get(key.slice(zhPref.length).trim());
+        const innerExact = exactKey.slice(zhPref.length).trim();
+        const inner =
+          this.itemsByZhExact.get(innerExact) ??
+          this.itemsByZh.get(key.slice(zhPref.length).trim());
         if (inner !== undefined) {
           const composed = `${enPref}${inner}`;
           if (this.validPoe2Bases.size === 0 || this.validPoe2Bases.has(composed)) {
@@ -351,7 +307,7 @@ export class WeGameTranslator {
         return { translated: subHit, matched: true };
       }
     }
-    const uFallback = this.uniquesByZh.get(key);
+    const uFallback = this.uniquesByZhExact.get(exactKey) ?? this.uniquesByZh.get(key);
     if (uFallback !== undefined) {
       return { translated: uFallback, matched: true };
     }
@@ -423,7 +379,7 @@ export class WeGameTranslator {
   }
 
   private lookupPassiveName(rawTarget: string): string | null {
-    const cleaned = rawTarget.trim().replace(PASSIVE_WRAP_RE, "").trim();
+    const cleaned = stripPassiveWrappersLinear(rawTarget.trim());
     if (cleaned.length === 0) {
       return null;
     }
@@ -443,7 +399,7 @@ export class WeGameTranslator {
     if (rawTarget === undefined) {
       return null;
     }
-    const cleaned = rawTarget.trim().replace(PASSIVE_WRAP_RE, "").trim();
+    const cleaned = stripPassiveWrappersLinear(rawTarget.trim());
     if (cleaned.length === 0 || !HAS_CJK_RE.test(cleaned)) {
       return null;
     }
@@ -462,9 +418,8 @@ export class WeGameTranslator {
   }
 
   private translateFromNothing(foldedKey: string): string | null {
-    const m = FROM_NOTHING_TW_RE.exec(foldedKey) ?? FROM_NOTHING_CN_RE.exec(foldedKey);
-    const rawKeystone = m?.[1];
-    if (rawKeystone === undefined) {
+    const rawKeystone = extractFromNothingKeystoneLinear(foldedKey);
+    if (rawKeystone === null) {
       return null;
     }
     const enKeystone = this.lookupPassiveName(rawKeystone);
@@ -504,26 +459,51 @@ export class WeGameTranslator {
     if (!joinedRawLines.includes("\n")) {
       return this.translateStatLine(joinedRawLines);
     }
-    const { tags, body } = splitLeadingModTags(joinedRawLines);
-    const cleanedLines = body
+    const rawLines = joinedRawLines
       .replaceAll("\r\n", "\n")
       .replaceAll("\r", "\n")
       .split("\n")
-      .map((ln) => cleanWeGameText(ln).trim())
+      .map((ln) => ln.trim())
       .filter((ln) => ln.length > 0);
+    if (rawLines.length < 2) {
+      return { translated: joinedRawLines, matched: false };
+    }
+    const splitLines = rawLines.map((ln) => splitLeadingModTags(ln));
+    const sharedTags = splitLines[0]?.tags ?? "";
+    const compatibleTags = splitLines.every((s) => s.tags === sharedTags || s.tags.length === 0);
+    if (!compatibleTags) {
+      return { translated: joinedRawLines, matched: false };
+    }
+    const cleanedLines = splitLines.map((s) => cleanWeGameText(s.body).trim()).filter(Boolean);
     if (cleanedLines.length < 2) {
       return { translated: joinedRawLines, matched: false };
     }
     const joinedCleaned = cleanedLines.join("\n");
     if (!HAS_CJK_RE.test(joinedCleaned)) {
-      return { translated: `${tags}${joinedCleaned}`, matched: true };
+      return { translated: joinedRawLines, matched: false };
     }
-    const key = cleanedLines.map((ln) => normWeGameKey(ln)).join("\n");
-    const tmplHit = this.statTemplates.translate(key);
+    const foldedLines = cleanedLines.map((ln) => normWeGameKey(ln));
+    if (foldedLines.length === 2) {
+      const fromNothingHit = this.translateFromNothing(
+        `${foldedLines[0] ?? ""}${foldedLines[1] ?? ""}`,
+      );
+      if (fromNothingHit !== null) {
+        return { translated: `${sharedTags}${fromNothingHit}`, matched: true };
+      }
+    }
+    const tmplHit = this.statTemplates.translate(foldedLines.join("\n"));
     if (tmplHit !== null) {
-      return { translated: `${tags}${tmplHit}`, matched: true };
+      const normalizedHit = tmplHit.replace(
+        "can be Allocated\nwithout being connected to your tree",
+        "can be Allocated without being connected to your tree",
+      );
+      const tagged = normalizedHit
+        .split("\n")
+        .map((ln) => `${sharedTags}${ln.trim()}`)
+        .join("\n");
+      return { translated: tagged, matched: true };
     }
-    return { translated: `${tags}${joinedCleaned}`, matched: false };
+    return { translated: `${sharedTags}${joinedCleaned}`, matched: false };
   }
 
   private translateStatLineInternal(
@@ -585,10 +565,7 @@ export class WeGameTranslator {
   }
 
   formatQualityLine(rawName: string, rawVal: string): string | null {
-    const name = cleanWeGameText(rawName)
-      .trim()
-      .replace(/[:：]+$/, "")
-      .trim();
+    const name = trimTrailingColons(cleanWeGameText(rawName).trim()).trim();
     const val = rawVal.trim();
     if (val.length === 0) {
       return null;
