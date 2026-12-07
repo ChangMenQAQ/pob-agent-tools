@@ -69,6 +69,7 @@ import type {
   SchemaFingerprintsFile,
   TriRealmTabletRelicDict,
 } from "./schemas.js";
+import { loadTrade2CnOverlayDir } from "./trade2/cn_overlay.js";
 import {
   type AllNormativeIntentsResult,
   loadSnapshotBundles,
@@ -318,6 +319,7 @@ export interface RegenerateOptions {
   readonly luaDataDir?: string;
   readonly poe2RootDir?: string;
   readonly zhDir?: string;
+  readonly trade2CnDir?: string;
   readonly modsviewPath?: string;
   readonly overridesPath?: string;
   readonly factsPath?: string;
@@ -382,6 +384,66 @@ function loadOfflineEe2Data(ee2Dir: string | undefined): {
     Object.assign(twStatsByStatId, parsed.textsByStatId);
   }
   return { betterByStatId, twStatsByStatId };
+}
+
+function writePipelineOutputs(params: {
+  readonly options: RegenerateOptions;
+  readonly poe2Patch: string;
+  readonly generatedAt: string;
+  readonly fingerprints: SchemaFingerprintsFile;
+  readonly tabletRelicDict: TriRealmTabletRelicDict;
+  readonly statMap: CrossRealmStatMap;
+  readonly luaData: ExtractedPob2LuaData | null;
+  readonly ssotArtifacts: CompiledSsotArtifacts;
+}): DataManifestDoc | null {
+  const { options, poe2Patch, generatedAt, fingerprints, tabletRelicDict, statMap, luaData } =
+    params;
+  if (options.outDir === undefined) {
+    return null;
+  }
+  assertSafeOutDir(options.outDir);
+  const absOut = path.resolve(options.outDir);
+  fs.mkdirSync(absOut, { recursive: true });
+  writeSchemaFingerprintsFile(path.join(absOut, "schema_fingerprints.json"), fingerprints);
+  fs.writeFileSync(
+    path.join(absOut, "tablet_relic_dict.json"),
+    `${JSON.stringify(tabletRelicDict, null, 2)}\n`,
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(absOut, "cross_realm_stats.json"),
+    `${JSON.stringify(statMap, null, 2)}\n`,
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(absOut, "missing_translations.md"),
+    formatMissingTranslationReportMd(statMap),
+    "utf8",
+  );
+
+  if (options.writeGz !== true && options.emitSsot !== true) {
+    return null;
+  }
+  const emitted = emitSsotBundle(
+    absOut,
+    params.ssotArtifacts,
+    poe2Patch,
+    luaData?.tree?.treeVersion ?? "0_5",
+    generatedAt,
+    options.bundleBudgetBytes ?? TOTAL_BUNDLE_BUDGET_BYTES,
+  );
+  if (options.writeGz === true) {
+    const bundlePayload = {
+      poe2Patch,
+      tabletRelicDict,
+      crossRealmStats: statMap,
+      ...(luaData !== null ? { luaData } : {}),
+    };
+    const { gzBuffer } = deterministicGzip(bundlePayload);
+    fs.writeFileSync(path.join(absOut, "poe2_pipeline_bundle.json.gz"), gzBuffer);
+    syncAssetsManifestForDataDir(absOut);
+  }
+  return emitted.manifest;
 }
 
 export function runRegeneratePipeline(options: RegenerateOptions): RegenerateResult {
@@ -471,10 +533,19 @@ export function runRegeneratePipeline(options: RegenerateOptions): RegenerateRes
     }
   }
 
+  const trade2CnOverlay =
+    options.trade2CnDir !== undefined
+      ? loadTrade2CnOverlayDir(options.trade2CnDir, {
+          knownCnBases: zhPack.cnItems,
+          instills: luaData?.tree?.instills ?? [],
+        })
+      : null;
+
   const ssotArtifacts = compileSsotArtifacts({
     patch: poe2Patch,
     generatedAt,
     bases: luaData?.bases ?? [],
+    uniques: luaData?.uniques ?? [],
     runes: luaData?.runes ?? [],
     gems: luaData?.gems ?? [],
     emotions: luaData?.emotions ?? [],
@@ -488,6 +559,7 @@ export function runRegeneratePipeline(options: RegenerateOptions): RegenerateRes
     tabletRelicDict,
     modsviewDoc: modsviewWeights,
     trade2StatI18n,
+    trade2CnOverlay,
   });
 
   const invariantReport = verifyCrossAssetInvariants(ssotArtifacts, false);
@@ -507,52 +579,19 @@ export function runRegeneratePipeline(options: RegenerateOptions): RegenerateRes
   const exitCode: 0 | 1 | 2 =
     gateSeverity === "BLOCK_FATAL" ? 2 : gateSeverity === "WARN_DRIFT" ? 1 : 0;
 
-  let manifest: DataManifestDoc | null = null;
-  if (options.outDir !== undefined && exitCode === 0) {
-    assertSafeOutDir(options.outDir);
-    const absOut = path.resolve(options.outDir);
-    fs.mkdirSync(absOut, { recursive: true });
-    writeSchemaFingerprintsFile(path.join(absOut, "schema_fingerprints.json"), fingerprints);
-    fs.writeFileSync(
-      path.join(absOut, "tablet_relic_dict.json"),
-      `${JSON.stringify(tabletRelicDict, null, 2)}\n`,
-      "utf8",
-    );
-    fs.writeFileSync(
-      path.join(absOut, "cross_realm_stats.json"),
-      `${JSON.stringify(statMap, null, 2)}\n`,
-      "utf8",
-    );
-    fs.writeFileSync(
-      path.join(absOut, "missing_translations.md"),
-      formatMissingTranslationReportMd(statMap),
-      "utf8",
-    );
-
-    if (options.writeGz === true || options.emitSsot === true) {
-      const emitted = emitSsotBundle(
-        absOut,
-        ssotArtifacts,
-        poe2Patch,
-        luaData?.tree?.treeVersion ?? "0_5",
-        generatedAt,
-        options.bundleBudgetBytes ?? TOTAL_BUNDLE_BUDGET_BYTES,
-      );
-      manifest = emitted.manifest;
-
-      if (options.writeGz === true) {
-        const bundlePayload = {
+  const manifest =
+    exitCode === 0
+      ? writePipelineOutputs({
+          options,
           poe2Patch,
+          generatedAt,
+          fingerprints,
           tabletRelicDict,
-          crossRealmStats: statMap,
-          ...(luaData !== null ? { luaData } : {}),
-        };
-        const { gzBuffer } = deterministicGzip(bundlePayload);
-        fs.writeFileSync(path.join(absOut, "poe2_pipeline_bundle.json.gz"), gzBuffer);
-        syncAssetsManifestForDataDir(absOut);
-      }
-    }
-  }
+          statMap,
+          luaData,
+          ssotArtifacts,
+        })
+      : null;
 
   return {
     ok: exitCode === 0,

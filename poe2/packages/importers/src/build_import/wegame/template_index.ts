@@ -11,6 +11,7 @@ import {
   buildStatSkeleton,
   extractIndexedSlotIndices,
   hasIndexedSlot,
+  isAsciiDigit,
   LOCAL_PREFIX_RE,
   type ParsedNumberVal,
   replaceIndexedSlots,
@@ -31,8 +32,76 @@ export {
   stripDupSign,
 };
 
-const LEADING_TO_RE = /^\d+(?:\.\d+)?%?\s+to\s+/i;
-const EN_MALFORMED_RE = /[@<>]|\{\}|\r|\n/;
+const EN_MALFORMED_RE = /[@<>]|\{\}|\r/;
+const MAX_MULTILINE_ZH_LINES = 3;
+const MAX_MULTILINE_EN_LINES = 4;
+
+function startsUnsignedNumberToClause(text: string, pos: number): boolean {
+  if (pos >= text.length || !isAsciiDigit(text.charCodeAt(pos))) {
+    return false;
+  }
+  let i = pos;
+  while (i < text.length && isAsciiDigit(text.charCodeAt(i))) {
+    i += 1;
+  }
+  if (i + 1 < text.length && text.charCodeAt(i) === 46 && isAsciiDigit(text.charCodeAt(i + 1))) {
+    i += 1;
+    while (i < text.length && isAsciiDigit(text.charCodeAt(i))) {
+      i += 1;
+    }
+  }
+  if (i < text.length && text.charCodeAt(i) === 37) {
+    i += 1;
+  }
+  if (i >= text.length || text.charCodeAt(i) !== 32) {
+    return false;
+  }
+  while (i < text.length && text.charCodeAt(i) === 32) {
+    i += 1;
+  }
+  return text.slice(i, i + 3).toLowerCase() === "to " && i + 3 < text.length;
+}
+
+/**
+ * Linear O(N) helper adding `+` before `<num>%? to <Stat>` at line starts (including after `\n`)
+ * and right after `also grant ` / `grant: ` / `have ` / `bonded: ` (required by PoB2 `ModParser.lua`).
+ */
+function ensurePlusBeforeToClauses(text: string): string {
+  let out = text;
+  if (startsUnsignedNumberToClause(out, 0)) {
+    out = `+${out}`;
+  }
+  let nlPos = out.indexOf("\n");
+  while (nlPos >= 0) {
+    const lineStart = nlPos + 1;
+    if (startsUnsignedNumberToClause(out, lineStart)) {
+      out = `${out.slice(0, lineStart)}+${out.slice(lineStart)}`;
+      nlPos = out.indexOf("\n", lineStart + 2);
+    } else {
+      nlPos = out.indexOf("\n", lineStart);
+    }
+  }
+  const markers = ["also grant ", "grant: ", "have ", "bonded: "] as const;
+  for (const marker of markers) {
+    let lower = out.toLowerCase();
+    let from = 0;
+    while (from < out.length) {
+      const idx = lower.indexOf(marker, from);
+      if (idx < 0) {
+        break;
+      }
+      const pos = idx + marker.length;
+      if (startsUnsignedNumberToClause(out, pos)) {
+        out = `${out.slice(0, pos)}+${out.slice(pos)}`;
+        lower = out.toLowerCase();
+        from = pos + 2;
+      } else {
+        from = pos;
+      }
+    }
+  }
+  return out;
+}
 
 export interface RegisterTemplateOptions {
   readonly overwrite?: boolean | undefined;
@@ -146,6 +215,11 @@ function selectBestMatchCandidate(candidates: readonly MatchCandidate[]): MatchC
  */
 export class WeGameStatTemplateIndex {
   private readonly buckets = new Map<string, Map<string, StatTemplateEntry>>();
+  private maxMultiline = 1;
+
+  get maxMultilineLines(): number {
+    return this.maxMultiline;
+  }
 
   register(
     zhTmpl: string,
@@ -161,12 +235,23 @@ export class WeGameStatTemplateIndex {
     const preCleaned =
       typeof overwriteOrOptions !== "boolean" && overwriteOrOptions.preCleaned === true;
 
-    const cleanedEn = preCleaned ? enTmpl : stripEnRangeParens(enTmpl);
+    const cleanedEn = (preCleaned ? enTmpl : stripEnRangeParens(enTmpl)).replaceAll("\r\n", "\n");
     if (zhTmpl.length === 0 || cleanedEn.length === 0 || EN_MALFORMED_RE.test(cleanedEn)) {
       return;
     }
 
-    const parsed = tokenizeStatText(zhTmpl, true, preCleaned);
+    const normalizedZh = zhTmpl.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+    const zhLines = countChar(normalizedZh, 10) + 1;
+    const enLines = countChar(cleanedEn, 10) + 1;
+    if (
+      zhLines > MAX_MULTILINE_ZH_LINES ||
+      enLines > MAX_MULTILINE_EN_LINES ||
+      (zhLines === 1 && enLines > 1)
+    ) {
+      return;
+    }
+
+    const parsed = tokenizeStatText(normalizedZh, true, preCleaned);
     if (parsed.unsignedPat.length === 0) {
       return;
     }
@@ -232,12 +317,18 @@ export class WeGameStatTemplateIndex {
     const existing = bucket.get(constraintKey);
     if (existing === undefined) {
       bucket.set(constraintKey, incoming);
+      if (zhLines > this.maxMultiline) {
+        this.maxMultiline = zhLines;
+      }
       return;
     }
 
     const decision = shouldReplaceEntry(existing, incoming, overwrite, parsed.unsignedPat);
     if (decision === "replace") {
       bucket.set(constraintKey, incoming);
+      if (zhLines > this.maxMultiline) {
+        this.maxMultiline = zhLines;
+      }
     } else if (decision === "ambiguous") {
       bucket.set(constraintKey, { ...existing, ambiguous: true });
     }
@@ -299,10 +390,7 @@ export class WeGameStatTemplateIndex {
     } else {
       out = entry.enTmpl;
     }
-    out = stripDupSign(out);
-    if (LEADING_TO_RE.test(out)) {
-      out = `+${out}`;
-    }
+    out = ensurePlusBeforeToClauses(stripDupSign(out));
     return out;
   }
 

@@ -17,6 +17,7 @@ import {
   parseGemsFromWegamePayload,
   parseModsViewSummary,
   parseRuneInstillJson,
+  parseWegameCnStatPatchJson,
 } from "./catalog_parsers.js";
 import {
   buildGemQualityRulesFromLua,
@@ -114,6 +115,13 @@ export interface CraftL10nCatalog {
   readonly zhStatTemplates: Readonly<Record<string, string>>;
 }
 
+export interface WegameCnStatPatchCatalog {
+  readonly version: string;
+  readonly maxPlaceholders: number;
+  readonly templates: Readonly<Record<string, string>>;
+  readonly zhToUnique: Readonly<Record<string, string>>;
+}
+
 export interface MissingTranslationEntry {
   readonly kind: "stat" | "base" | "unique" | "gem" | "rune";
   readonly idOrKey: string;
@@ -164,6 +172,7 @@ export class GameDataStore {
   private craftL10nCache: CraftL10nCatalog | null = null;
   private enBasesCache: Readonly<Record<string, string>> | null = null;
   private runeInstillCache: RuneInstillData | null = null;
+  private wegameCnStatPatchCache: WegameCnStatPatchCatalog | null = null;
   private gemsCache: readonly CatalogGemEntry[] | null = null;
   private modSummaryCache: readonly ModPoolSummaryEntry[] | null = null;
   private companionsCache: readonly CompanionRecord[] | null = null;
@@ -277,6 +286,17 @@ export class GameDataStore {
       ? parseRuneInstillJson(readJsonFileSync(filePath))
       : parseRuneInstillJson({});
     return this.runeInstillCache;
+  }
+
+  getWegameCnStatPatch(): WegameCnStatPatchCatalog {
+    if (this.wegameCnStatPatchCache !== null) {
+      return this.wegameCnStatPatchCache;
+    }
+    const filePath = path.join(this.dataDir, "wegame_cn_stat_patch.json.gz");
+    this.wegameCnStatPatchCache = fs.existsSync(filePath)
+      ? parseWegameCnStatPatchJson(readJsonFileSync(filePath))
+      : parseWegameCnStatPatchJson({});
+    return this.wegameCnStatPatchCache;
   }
 
   getGems(): readonly CatalogGemEntry[] {

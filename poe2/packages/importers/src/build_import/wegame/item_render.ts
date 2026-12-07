@@ -9,21 +9,28 @@ import {
   readOptionalString,
 } from "@pob4agents/core";
 import { isRecord, isUnknownArray } from "../../shared/guards.js";
+import { partitionEquipmentSockets } from "./equipment_jewels.js";
+import { trimTrailingColons } from "./fallback_matchers.js";
+import {
+  collectWeGameExplicitMods,
+  extractWeGameItemMods,
+  type ParsedWeGameMod,
+  renderParsedModLines,
+  SPECIAL_MOD_FIELDS,
+} from "./mod_extract.js";
 import {
   cleanWeGameText,
-  hasShamanBondedMarker,
   normWeGameKey,
   parseLeadingInt,
-  stripShamanBondedPrefix,
   type WeGameTranslator,
 } from "./translate.js";
 
-export const SPECIAL_MOD_FIELDS: ReadonlyArray<readonly [string, string]> = [
-  ["craftedMods", "crafted"],
-  ["fracturedMods", "fractured"],
-  ["desecratedMods", "desecrated"],
-  ["mutatedMods", "mutated"],
-];
+export {
+  collectWeGameExplicitMods,
+  extractWeGameItemMods,
+  type ParsedWeGameMod,
+  SPECIAL_MOD_FIELDS,
+};
 
 const RARITY_MAP: Readonly<Record<number, string>> = {
   0: "NORMAL",
@@ -64,13 +71,6 @@ const REQ_LABEL_MAP: Readonly<Record<string, string>> = {
   等級: "LevelReq",
 };
 
-const MOD_LINE_FLAG_KEYS = ["corrupted", "fractured", "crafted", "desecrated", "mutated"] as const;
-
-export interface ParsedWeGameMod {
-  readonly lines: readonly string[];
-  readonly flags: Record<string, boolean>;
-}
-
 export interface RenderedWeGameGrantedSkill {
   readonly skillId: string;
   readonly name: string;
@@ -81,173 +81,6 @@ export interface RenderedWeGameGrantedSkill {
 
 const GRANTED_SKILL_LEVEL_RE = /^(?:等级|等級|Level)\s*(\d+)\s+(.+)$/i;
 const GRANTS_SKILL_IMPLICIT_RE = /^Grants\s+Skill:\s*(?:Level\s+\d+\s+)?(.+)$/i;
-
-function renderParsedModLines(mod: ParsedWeGameMod, fieldName: string): string[] {
-  const baseTags: string[] = [];
-  if (fieldName === "enchantMods") {
-    baseTags.push("{enchant}");
-  } else if (fieldName === "runeMods") {
-    baseTags.push("{enchant}{rune}");
-  }
-  for (const key of MOD_LINE_FLAG_KEYS) {
-    if (mod.flags[key] === true) {
-      baseTags.push(`{${key}}`);
-    }
-  }
-  return mod.lines.map((ln) => {
-    let prefix = "";
-    for (const tag of baseTags) {
-      if (!ln.startsWith(tag) && !prefix.includes(tag)) {
-        prefix += tag;
-      }
-    }
-    return `${prefix}${ln}`;
-  });
-}
-
-export function extractWeGameItemMods(
-  item: Readonly<Record<string, unknown>>,
-  fieldName: string,
-  translator: WeGameTranslator,
-  warnings: Set<string>,
-  isShaman: boolean,
-): ParsedWeGameMod[] {
-  const rawList = item[fieldName];
-  if (!isUnknownArray(rawList)) {
-    return [];
-  }
-  const out: ParsedWeGameMod[] = [];
-  for (const entry of rawList) {
-    let rawDesc = "";
-    let flagSrc: Readonly<Record<string, unknown>> = {};
-    if (typeof entry === "string") {
-      rawDesc = entry;
-    } else if (isRecord(entry)) {
-      rawDesc = readOptionalString(entry, "description") ?? "";
-      flagSrc = isRecord(entry.flags) ? entry.flags : entry;
-    } else {
-      continue;
-    }
-
-    const parsedLines: string[] = [];
-    for (const rawLine of rawDesc.split(/\r?\n/)) {
-      const trimmed = rawLine.trim();
-      if (trimmed.length === 0) {
-        continue;
-      }
-      if (hasShamanBondedMarker(trimmed)) {
-        if (!isShaman) {
-          warnings.add("Shaman-only Bonded rune modifier stripped for non-Shaman character.");
-          continue;
-        }
-        const inner = stripShamanBondedPrefix(cleanWeGameText(trimmed));
-        const res = translator.translateStatLine(inner);
-        if (!res.matched) {
-          warnings.add(`Untranslated mod preserved: ${inner}`);
-        }
-        parsedLines.push(`Bonded: ${res.translated}`);
-        continue;
-      }
-      const res = translator.translateStatLine(trimmed);
-      if (!res.matched) {
-        warnings.add(`Untranslated mod preserved: ${res.translated}`);
-      }
-      if (res.translated.length > 0) {
-        parsedLines.push(res.translated);
-      }
-    }
-    if (parsedLines.length === 0) {
-      continue;
-    }
-    const flags: Record<string, boolean> = {};
-    for (const flag of MOD_LINE_FLAG_KEYS) {
-      const flagVal = readOptionalBoolean(flagSrc, flag);
-      if (flagVal !== undefined) {
-        flags[flag] = flagVal;
-      }
-    }
-    out.push({ lines: parsedLines, flags });
-  }
-  return out;
-}
-
-function sameLines(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length !== b.length) {
-    return false;
-  }
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) {
-      return false;
-    }
-  }
-  return true;
-}
-
-export function collectWeGameExplicitMods(
-  item: Readonly<Record<string, unknown>>,
-  translator: WeGameTranslator,
-  warnings: Set<string>,
-  isShaman: boolean,
-): ParsedWeGameMod[] {
-  const mods = extractWeGameItemMods(item, "explicitMods", translator, warnings, isShaman);
-  const explicitCount = mods.length;
-
-  for (const [fieldName, flag] of SPECIAL_MOD_FIELDS) {
-    const earlierCount = mods.length;
-    const matchedIndices = new Set<number>();
-    const entries = extractWeGameItemMods(item, fieldName, translator, warnings, isShaman);
-    for (const entry of entries) {
-      entry.flags[flag] = true;
-      const isCompatible = (idx: number, existing: ParsedWeGameMod): boolean => {
-        if (matchedIndices.has(idx) || !sameLines(existing.lines, entry.lines)) {
-          return false;
-        }
-        for (const [k, v] of Object.entries(entry.flags)) {
-          if (existing.flags[k] !== undefined && existing.flags[k] !== v) {
-            return false;
-          }
-        }
-        return true;
-      };
-
-      let dupIdx: number | null = null;
-      for (let idx = 0; idx < earlierCount; idx += 1) {
-        const existing = mods[idx];
-        if (
-          existing !== undefined &&
-          isCompatible(idx, existing) &&
-          Object.entries(entry.flags).some(([k, v]) => v && existing.flags[k] === true)
-        ) {
-          dupIdx = idx;
-          break;
-        }
-      }
-      if (dupIdx === null) {
-        for (let idx = 0; idx < explicitCount; idx += 1) {
-          const existing = mods[idx];
-          if (
-            existing !== undefined &&
-            isCompatible(idx, existing) &&
-            !Object.values(existing.flags).some(Boolean)
-          ) {
-            dupIdx = idx;
-            break;
-          }
-        }
-      }
-      if (dupIdx !== null) {
-        const target = mods[dupIdx];
-        if (target !== undefined) {
-          matchedIndices.add(dupIdx);
-          Object.assign(target.flags, entry.flags);
-        }
-      } else {
-        mods.push(entry);
-      }
-    }
-  }
-  return mods;
-}
 
 function firstNestedString(raw: unknown): string {
   if (!isUnknownArray(raw) || raw.length === 0) {
@@ -275,9 +108,9 @@ function formatRequirementLines(
     if (!isRecord(req)) {
       continue;
     }
-    const name = cleanWeGameText(readOptionalString(req, "name") ?? "")
-      .replace(/[:：]+$/, "")
-      .trim();
+    const name = trimTrailingColons(
+      cleanWeGameText(readOptionalString(req, "name") ?? "").trim(),
+    ).trim();
     const num = parseLeadingInt(firstNestedString(req.values));
     if (num === null) {
       continue;
@@ -353,11 +186,15 @@ export function resolveWeGameItemDisplayName(
   item: Readonly<Record<string, unknown>>,
   translator: WeGameTranslator,
 ): string {
-  const rawBase =
-    readNonBlankString(item, "baseType") ?? readNonBlankString(item, "typeLine") ?? "";
-  const baseRes = translator.translateItemName(rawBase, false);
   const frameType = readOptionalNumber(item, "frameType") ?? 2;
   const rarity = RARITY_MAP[Math.trunc(frameType)] ?? "RARE";
+  const rawBaseType = readNonBlankString(item, "baseType");
+  const rawBase = rawBaseType ?? readNonBlankString(item, "typeLine") ?? "";
+  const baseRes = translator.translateItemName(
+    rawBase,
+    false,
+    rarity === "MAGIC" && rawBaseType === undefined,
+  );
   if (rarity === "RARE" || rarity === "UNIQUE") {
     const rawName = (readOptionalString(item, "name") ?? "").trim();
     const nameRes = translator.translateItemName(rawName, rarity === "UNIQUE");
@@ -378,9 +215,15 @@ export function renderWeGameItemText(
   warnings: Set<string>,
   isShaman: boolean,
 ): string {
-  const rawBase =
-    readNonBlankString(item, "baseType") ?? readNonBlankString(item, "typeLine") ?? "";
-  const baseRes = translator.translateItemName(rawBase, false);
+  const frameType = readOptionalNumber(item, "frameType") ?? 2;
+  const rarity = RARITY_MAP[Math.trunc(frameType)] ?? "RARE";
+  const rawBaseType = readNonBlankString(item, "baseType");
+  const rawBase = rawBaseType ?? readNonBlankString(item, "typeLine") ?? "";
+  const baseRes = translator.translateItemName(
+    rawBase,
+    false,
+    rarity === "MAGIC" && rawBaseType === undefined,
+  );
   if (baseRes.translated.length === 0) {
     throw new AppError(
       "POE2-IMPORT-ERROR",
@@ -395,8 +238,6 @@ export function renderWeGameItemText(
     warnings.add(`Untranslated item base preserved: ${baseRes.translated}`);
   }
 
-  const frameType = readOptionalNumber(item, "frameType") ?? 2;
-  const rarity = RARITY_MAP[Math.trunc(frameType)] ?? "RARE";
   const lines: string[] = [`Rarity: ${rarity}`];
 
   if (rarity === "RARE" || rarity === "UNIQUE") {
@@ -433,8 +274,7 @@ export function renderWeGameItemText(
       continue;
     }
     if (val0.length > 0 && rawPropName.length > 0) {
-      const normName = normWeGameKey(cleanWeGameText(rawPropName))
-        .replace(/[:：]+$/, "")
+      const normName = trimTrailingColons(normWeGameKey(cleanWeGameText(rawPropName)).trim())
         .trim()
         .toLowerCase();
       const headerKind = ownValue(NAMED_HEADER_PROP_MAP, normName);
@@ -464,34 +304,17 @@ export function renderWeGameItemText(
     lines.push(`Radius: ${radiusLabel}`);
   }
 
-  const sockets = isUnknownArray(item.sockets) ? item.sockets : [];
-  const socketedItems = isUnknownArray(item.socketedItems) ? item.socketedItems : [];
-  if (sockets.length > 0) {
-    const kinds = sockets.map((s) =>
-      isRecord(s) && readOptionalString(s, "type") === "jewel" ? "J" : "S",
-    );
-    lines.push(`Sockets: ${kinds.join(" ")}`);
-    for (let idx = 0; idx < sockets.length; idx += 1) {
-      const sock = sockets[idx];
-      if (isRecord(sock) && readOptionalString(sock, "type") === "jewel") {
-        warnings.add("Equipment-socketed jewels require manual review.");
-        continue;
-      }
-      const runeObj = socketedItems.find(
-        (r) => isRecord(r) && readOptionalNumber(r, "socket") === idx,
-      );
-      if (isRecord(runeObj)) {
-        const rawRune =
-          readNonBlankString(runeObj, "baseType") ?? readNonBlankString(runeObj, "typeLine") ?? "";
-        const runeRes = translator.translateRune(rawRune);
-        if (!runeRes.matched) {
-          warnings.add(`Untranslated rune preserved: ${runeRes.translated}`);
-        }
-        if (runeRes.translated.length > 0) {
-          lines.push(`Rune: ${runeRes.translated}`);
-        }
-      }
+  const partitionedSockets = partitionEquipmentSockets(item, translator, warnings);
+  if (partitionedSockets.runeSocketCount > 0) {
+    lines.push(`Sockets: ${Array<string>(partitionedSockets.runeSocketCount).fill("S").join(" ")}`);
+    for (const runeName of partitionedSockets.runeNames) {
+      lines.push(`Rune: ${runeName}`);
     }
+  }
+  if (partitionedSockets.jewelSocketCount > 0) {
+    lines.push(
+      `Sockets: ${Array<string>(partitionedSockets.jewelSocketCount).fill("J").join(" ")}`,
+    );
   }
 
   const enchantLines = extractWeGameItemMods(

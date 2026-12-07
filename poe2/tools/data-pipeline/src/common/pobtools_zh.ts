@@ -39,6 +39,8 @@ export function foldHanLite(text: string): string {
 export interface PobToolsZhPack {
   readonly cnItems: Readonly<Record<string, string>>;
   readonly twItems: Readonly<Record<string, string>>;
+  readonly cnUniques?: Readonly<Record<string, string>>;
+  readonly twUniques?: Readonly<Record<string, string>>;
   readonly cnGems: Readonly<Record<string, string>>;
   readonly twGems: Readonly<Record<string, string>>;
   readonly cnPassives: Readonly<Record<string, string>>;
@@ -51,6 +53,8 @@ export interface PobToolsZhPack {
 export const EMPTY_POBTOOLS_ZH_PACK: PobToolsZhPack = {
   cnItems: {},
   twItems: {},
+  cnUniques: {},
+  twUniques: {},
   cnGems: {},
   twGems: {},
   cnPassives: {},
@@ -102,6 +106,8 @@ export function loadPobToolsZhDir(zhDir: string): PobToolsZhPack {
   return {
     cnItems: readEntriesRecord(path.join(cnDir, "items.json")),
     twItems: readEntriesRecord(path.join(twDir, "items.json")),
+    cnUniques: readEntriesRecord(path.join(cnDir, "uniques.json")),
+    twUniques: readEntriesRecord(path.join(twDir, "uniques.json")),
     cnGems: readEntriesRecord(path.join(cnDir, "gems.json")),
     twGems: readEntriesRecord(path.join(twDir, "gems.json")),
     cnPassives: readEntriesRecord(path.join(cnDir, "passives.json")),

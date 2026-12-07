@@ -8,6 +8,7 @@ import {
   validateBuildXml,
 } from "@pob4agents/core";
 import { isRecord } from "../../shared/guards.js";
+import { extractEquipmentJewelBindings } from "./equipment_jewels.js";
 import {
   extractWeGameItemGrantedSkills,
   renderWeGameItemText,
@@ -339,6 +340,13 @@ function collectWeGameGear(
       });
     }
     nextItemId += 1;
+
+    for (const eqJewel of extractEquipmentJewelBindings(rawItem, slotName, translator, warnings)) {
+      const jewelId = nextItemId;
+      items.push([jewelId, renderWeGameItemText(eqJewel.item, translator, warnings, isShaman)]);
+      slotBindings.push([eqJewel.slotName, jewelId]);
+      nextItemId += 1;
+    }
   }
 
   const jewelRadiusMeta = isRecord(treeObj.jewel_radius_meta)

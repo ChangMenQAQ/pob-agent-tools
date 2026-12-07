@@ -9,6 +9,7 @@ import type {
   CatalogSpiritSupportEntry,
   ModPoolSummaryEntry,
   RuneInstillData,
+  WegameCnStatPatchCatalog,
 } from "./store.js";
 
 function parseRuneSlots(rawSlots: unknown): Readonly<Record<string, readonly string[]>> {
@@ -189,4 +190,47 @@ export function parseModsViewSummary(raw: unknown): readonly ModPoolSummaryEntry
     }
   }
   return out;
+}
+
+function countHashInText(text: string): number {
+  let n = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 35) {
+      n += 1;
+    }
+  }
+  return n;
+}
+
+export function parseWegameCnStatPatchJson(raw: unknown): WegameCnStatPatchCatalog {
+  if (!isRecord(raw)) {
+    return { version: "0.5.5", maxPlaceholders: 1, templates: {}, zhToUnique: {} };
+  }
+  const templatesMap = new Map<string, string>();
+  if (isRecord(raw.templates)) {
+    for (const [cn, en] of Object.entries(raw.templates)) {
+      if (typeof en !== "string" || cn.length === 0 || en.length === 0) {
+        continue;
+      }
+      // Defense-in-depth red line: never load any >=2 `#` positional template.
+      if (countHashInText(cn) > 1 || countHashInText(en) > 1) {
+        continue;
+      }
+      templatesMap.set(cn, en);
+    }
+  }
+  const zhToUniqueMap = new Map<string, string>();
+  if (isRecord(raw.zh_to_unique)) {
+    for (const [zh, en] of Object.entries(raw.zh_to_unique)) {
+      if (typeof en === "string" && zh.length > 0 && en.length > 0) {
+        zhToUniqueMap.set(zh, en);
+      }
+    }
+  }
+  return {
+    version: readOptionalString(raw, "patch") ?? "0.5.5",
+    maxPlaceholders: readOptionalNumber(raw, "max_placeholders") ?? 1,
+    templates: Object.fromEntries(templatesMap),
+    zhToUnique: Object.fromEntries(zhToUniqueMap),
+  };
 }

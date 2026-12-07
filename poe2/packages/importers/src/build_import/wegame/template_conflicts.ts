@@ -42,6 +42,40 @@ const NON_ELEMENT_EN_RE = /\bnon-(?:fire|cold|lightning|chaos|physical|elemental
 const TAKEN_RE = /\btaken\b/;
 const NO_NON_RE = /\b(?:no|cannot\s+deal)\s+non-/;
 const RES_IS_RE = /\bresistance is \$\d+%/;
+const ZH_EXPLICIT_ELEMENT_CHECKS: ReadonlyArray<{
+  readonly zhTokens: readonly string[];
+  readonly enRe: RegExp;
+}> = [
+  { zhTokens: ["火焰"], enRe: /\bfire\b/ },
+  { zhTokens: ["冰冷", "冰霜"], enRe: /\bcold\b/ },
+  { zhTokens: ["闪电"], enRe: /\blightning\b/ },
+  { zhTokens: ["混沌"], enRe: /\bchaos\b/ },
+  { zhTokens: ["物理"], enRe: /\bphysical\b/ },
+];
+
+/**
+ * Scores how faithfully an English candidate preserves explicit elemental/damage-type terms
+ * named in the Chinese pattern (e.g. `击中时造成火焰曝晒` prefers `Inflict Fire Exposure on Hit`
+ * over a generic `Inflict Exposure on Hit` that drops `Fire`).
+ */
+function scoreElementPreservation(unsignedPat: string, enLower: string): number {
+  let score = 0;
+  for (const check of ZH_EXPLICIT_ELEMENT_CHECKS) {
+    let zhHas = false;
+    for (const tok of check.zhTokens) {
+      if (unsignedPat.includes(tok)) {
+        zhHas = true;
+        break;
+      }
+    }
+    if (!zhHas) {
+      continue;
+    }
+    score += check.enRe.test(enLower) ? 10 : -10;
+  }
+  return score;
+}
+
 const STARTING_POINT_CLASS_RE = /\bfrom the ([a-z]+)'s starting point\b/;
 
 const ZH_STARTING_POINT_CLASSES: ReadonlyArray<readonly [string, string]> = [
@@ -75,7 +109,7 @@ export function countChar(text: string, code: number): number {
   return n;
 }
 
-export function canonicalizeEnForCompare(en: string, tokens: readonly TemplateToken[]): string {
+function canonicalizeEnForCompare(en: string, tokens: readonly TemplateToken[]): string {
   if (tokens.length === 0) {
     return en.replace(/\s+/g, " ").trim().toLowerCase();
   }
@@ -98,14 +132,14 @@ export function canonicalizeEnForCompare(en: string, tokens: readonly TemplateTo
   return canonical.replace(/\s+/g, " ").trim().toLowerCase();
 }
 
-export function getEntryEnNorm(entry: StatTemplateEntry): string {
+function getEntryEnNorm(entry: StatTemplateEntry): string {
   if (entry.enNorm === undefined) {
     entry.enNorm = canonicalizeEnForCompare(entry.enTmpl, entry.tokens);
   }
   return entry.enNorm;
 }
 
-export function getEntryQualityScore(entry: StatTemplateEntry): number {
+function getEntryQualityScore(entry: StatTemplateEntry): number {
   if (entry.qualityScore === undefined) {
     entry.qualityScore = scoreEnglishTemplate(entry.enTmpl, entry.zhPercentCount, entry.mode);
   }
@@ -122,9 +156,9 @@ function hasSingularArticleBefore(words: readonly string[], idx: number): boolea
   return false;
 }
 
-export function isPluralVariantPair(a: string, b: string): number {
-  const rawA = a.replace(/\$(\d+)/g, "{#}").split(" ");
-  const rawB = b.replace(/\$(\d+)/g, "{#}").split(" ");
+function isPluralVariantPair(a: string, b: string): number {
+  const rawA = a.replace(/\$(\d+)|#/g, "{#}").split(" ");
+  const rawB = b.replace(/\$(\d+)|#/g, "{#}").split(" ");
   const tokensA = rawA.filter((w) => w !== "a" && w !== "an");
   const tokensB = rawB.filter((w) => w !== "a" && w !== "an");
   if (tokensA.length !== tokensB.length) {
@@ -253,18 +287,14 @@ function hasNonNegationConflict(a: string, b: string): boolean {
   return hasCompetingDomainConflict(a, b);
 }
 
-export function hasTrueSemanticConflict(a: string, b: string): boolean {
+function hasTrueSemanticConflict(a: string, b: string): boolean {
   if (hasNonNegationConflict(a, b)) {
     return true;
   }
   return NEGATION_RE.test(a) !== NEGATION_RE.test(b);
 }
 
-export function scoreEnglishTemplate(
-  en: string,
-  zhPercentCount: number,
-  mode: TemplateMode,
-): number {
+function scoreEnglishTemplate(en: string, zhPercentCount: number, mode: TemplateMode): number {
   let score = 0;
   if (mode === "indexed") {
     score += 20;
@@ -330,6 +360,16 @@ export function shouldReplaceEntry(
     return "keep";
   }
   if (incoming.priority > existing.priority) {
+    // Never allow a higher-priority singular `# second`/`# metre` Trade2 template to overwrite
+    // a lower-priority plural `{0} seconds`/`{0} metres` template (PoB2 ModParser rejects singular).
+    if (
+      incoming.mode !== "literal" &&
+      existing.mode !== "literal" &&
+      !existing.ambiguous &&
+      isPluralVariantPair(getEntryEnNorm(incoming), getEntryEnNorm(existing)) < 0
+    ) {
+      return "keep";
+    }
     return "replace";
   }
   if (incoming.priority < existing.priority) {
@@ -375,6 +415,14 @@ export function shouldReplaceEntry(
     if (pluralDir < 0) {
       return "keep";
     }
+  }
+  const incomingElemScore = scoreElementPreservation(unsignedPat, incomingNorm);
+  const existingElemScore = scoreElementPreservation(unsignedPat, existingNorm);
+  if (incomingElemScore > existingElemScore) {
+    return "replace";
+  }
+  if (incomingElemScore < existingElemScore) {
+    return "keep";
   }
   const incomingScore = getEntryQualityScore(incoming);
   const existingScore = getEntryQualityScore(existing);

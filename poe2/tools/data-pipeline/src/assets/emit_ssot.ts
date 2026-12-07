@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { gunzipSync, gzipSync } from "node:zlib";
 import { EMPTY_POBTOOLS_ZH_PACK, foldHanLite, type PobToolsZhPack } from "../common/pobtools_zh.js";
 import {
   type CraftL10nDoc,
@@ -21,6 +19,7 @@ import {
   type RuneInstillCatalogDoc,
   RuneInstillCatalogDocSchema,
   type Trade2StatI18nDoc,
+  type WegameCnStatPatchDoc,
   type WegameRunesGemsDoc,
   WegameRunesGemsDocSchema,
 } from "../common/schemas.js";
@@ -33,50 +32,16 @@ import {
   type Pob2QuestReward,
   type Pob2Rune,
   type Pob2Spectre,
+  type Pob2UniqueItem,
   parseWithSchema,
   type TriRealmTabletRelicDict,
 } from "../schemas.js";
-import { isRecord, isUnknownArray } from "../types.js";
+import { lookupStaticCnName } from "../trade2/cn_items_alignment.js";
+import { buildWegameCnStatPatchDoc, type Trade2CnOverlay } from "../trade2/cn_overlay.js";
 import { syncAssetsManifestForDataDir } from "./assets_manifest.js";
+import { canonicalizeJson, deterministicGzip, writeGzipAtomic } from "./gzip_io.js";
 
-export function canonicalizeJson(value: unknown): unknown {
-  if (isUnknownArray(value)) {
-    return value.map((item) => canonicalizeJson(item));
-  }
-  if (isRecord(value)) {
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value).sort()) {
-      const child = value[key];
-      if (child !== undefined) {
-        out[key] = canonicalizeJson(child);
-      }
-    }
-    return out;
-  }
-  return value;
-}
-
-/**
- * Produces a 100% deterministic gzip buffer:
- * - Recursively sorts all JSON object keys lexicographically.
- * - Compresses with zlib level 9 and pins header bytes 4..7 (`mtime = 0`) + byte 9 (`OS = 255`)
- *   so repeated runs across Windows/Linux/macOS produce identical SHA-256 digests.
- */
-export function deterministicGzip(payload: unknown): {
-  readonly gzBuffer: Buffer;
-  readonly uncompressedBytes: number;
-  readonly sha256: string;
-} {
-  const canonicalJson = JSON.stringify(canonicalizeJson(payload));
-  const rawBuf = Buffer.from(canonicalJson, "utf8");
-  const gzBuffer = Buffer.from(gzipSync(rawBuf, { level: 9 }));
-  if (gzBuffer.byteLength >= 10) {
-    gzBuffer.writeUInt32LE(0, 4); // mtime = 0
-    gzBuffer[9] = 255; // RFC 1952 canonical OS unknown
-  }
-  const sha256 = createHash("sha256").update(gzBuffer).digest("hex");
-  return { gzBuffer, uncompressedBytes: rawBuf.byteLength, sha256 };
-}
+export { canonicalizeJson, deterministicGzip, writeGzipAtomic };
 
 export const DEFAULT_SSOT_DATA_REL_DIR = path.join("assets", "data");
 
@@ -110,29 +75,11 @@ export function assertSafeOutDir(outDir: string): void {
   }
 }
 
-export function writeGzipAtomic(
-  filePath: string,
-  payload: unknown,
-): { readonly diskBytes: number; readonly uncompressedBytes: number; readonly sha256: string } {
-  const { gzBuffer, uncompressedBytes, sha256 } = deterministicGzip(payload);
-  // Round-trip verify before touching target path
-  const checkText = gunzipSync(gzBuffer).toString("utf8");
-  const parsedCheck: unknown = JSON.parse(checkText);
-  if (parsedCheck === undefined) {
-    throw new Error(`Invalid empty JSON round-trip for '${filePath}'`);
-  }
-
-  const tmpPath = `${filePath}.tmp.${process.pid}`;
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(tmpPath, gzBuffer);
-  fs.renameSync(tmpPath, filePath);
-  return { diskBytes: gzBuffer.byteLength, uncompressedBytes, sha256 };
-}
-
 export interface SsotCompileInput {
   readonly patch: string;
   readonly generatedAt: string;
   readonly bases: readonly Pob2BaseItem[];
+  readonly uniques?: readonly Pob2UniqueItem[];
   readonly runes: readonly Pob2Rune[];
   readonly gems: readonly Pob2Gem[];
   readonly emotions: readonly Pob2LiquidEmotion[];
@@ -146,6 +93,7 @@ export interface SsotCompileInput {
   readonly tabletRelicDict?: TriRealmTabletRelicDict;
   readonly modsviewDoc?: ModsviewWeightsDoc | null;
   readonly trade2StatI18n?: Trade2StatI18nDoc | null;
+  readonly trade2CnOverlay?: Trade2CnOverlay | null;
 }
 
 export interface CompiledSsotArtifacts {
@@ -153,15 +101,57 @@ export interface CompiledSsotArtifacts {
   readonly craftL10n: CraftL10nDoc;
   readonly runeInstillCatalog: RuneInstillCatalogDoc;
   readonly wegameRunesGems: WegameRunesGemsDoc;
+  readonly wegameCnStatPatch: WegameCnStatPatchDoc | null;
   readonly modsviewWeights: ModsviewWeightsDoc | null;
   readonly trade2StatI18n: Trade2StatI18nDoc | null;
   readonly questSpectreCatalog: QuestSpectreCatalogDoc;
 }
 
+function replaceBraceSlotsLinear(text: string): string {
+  if (!text.includes("{")) {
+    return text;
+  }
+  let out = "";
+  let last = 0;
+  let nextClose = -1;
+  let i = 0;
+  while (i < text.length) {
+    if (text.charCodeAt(i) === 123) {
+      let j = i + 1;
+      const numStart = j;
+      while (j < text.length && text.charCodeAt(j) >= 48 && text.charCodeAt(j) <= 57) {
+        j += 1;
+      }
+      if (j > numStart && j < text.length) {
+        const sep = text.charCodeAt(j);
+        let close = -1;
+        if (sep === 125) {
+          close = j;
+        } else if (sep === 58) {
+          if (nextClose !== -2 && nextClose <= j) {
+            const found = text.indexOf("}", j + 1);
+            nextClose = found === -1 ? -2 : found;
+          }
+          if (nextClose > j) {
+            close = nextClose;
+          }
+        }
+        if (close > i) {
+          out += `${text.slice(last, i)}#`;
+          i = close + 1;
+          last = i;
+          continue;
+        }
+      }
+    }
+    i += 1;
+  }
+  return last === 0 ? text : out + text.slice(last);
+}
+
 function normalizeCraftTemplateKey(text: string): string {
-  return text
+  return replaceBraceSlotsLinear(text)
     .replace(/\(\d+(?:\.\d+)?-\d+(?:\.\d+)?\)/g, "#")
-    .replace(/\{\d+(?::[^}]+)?\}/g, "#")
     .replace(/\b\d+(?:\.\d+)?\b/g, "#")
     .replace(/[+-]#/g, "#")
     .replace(/\s+/g, " ")
@@ -218,15 +208,20 @@ function buildEnBasesAndCraftL10n(
   for (const rb of dict.relicBases) {
     enBases[rb.canonicalEn] = rb.slug;
   }
+  const itemsCn = input.trade2CnOverlay?.itemsCn;
   for (const base of input.bases) {
     enBases[base.name] = base.baseSlug;
     const cnName = zh.cnItems[base.name]?.trim();
+    const tradeCnName = itemsCn?.baseEnToCn.get(base.name)?.trim();
     const twName = zh.twItems[base.name]?.trim();
+    if (twName !== undefined && twName.length > 0) {
+      zhToBase[twName] = base.name;
+    }
     if (cnName !== undefined && cnName.length > 0) {
       zhToBase[cnName] = base.name;
     }
-    if (twName !== undefined && twName.length > 0) {
-      zhToBase[twName] = base.name;
+    if (tradeCnName !== undefined && tradeCnName.length > 0) {
+      zhToBase[tradeCnName] = base.name;
     }
   }
 
@@ -262,6 +257,8 @@ function buildRuneInstillCatalog(
   input: SsotCompileInput,
   zh: PobToolsZhPack,
 ): RuneInstillCatalogDoc {
+  const staticCn = input.trade2CnOverlay?.staticCn;
+  const instillsCn = input.trade2CnOverlay?.instillsCn;
   const runeCatalogEntries = input.runes.map((rune) => {
     const slotsOut: Record<
       string,
@@ -285,9 +282,10 @@ function buildRuneInstillCatalog(
         bonded: [...(rune.bondedSlots?.[skey] ?? [])],
       };
     }
+    const officialCn = staticCn !== undefined ? lookupStaticCnName(staticCn, rune.name) : undefined;
     return {
       name: rune.name,
-      zh_cn: zh.cnItems[rune.name] ?? "",
+      zh_cn: officialCn ?? zh.cnItems[rune.name] ?? "",
       zh_tw: zh.twItems[rune.name] ?? "",
       kind: rune.kind,
       is_socket_bound: rune.isSocketBound,
@@ -302,7 +300,13 @@ function buildRuneInstillCatalog(
     live_name: em.liveName,
     metadata_id: em.id,
     tier_level: em.tierLevel,
-    zh_cn: zh.cnItems[em.liveName] ?? zh.cnItems[em.legacyName] ?? "",
+    zh_cn:
+      (staticCn !== undefined
+        ? (lookupStaticCnName(staticCn, em.liveName) ?? lookupStaticCnName(staticCn, em.legacyName))
+        : undefined) ??
+      zh.cnItems[em.liveName] ??
+      zh.cnItems[em.legacyName] ??
+      "",
     zh_tw: zh.twItems[em.liveName] ?? zh.twItems[em.legacyName] ?? "",
   }));
 
@@ -311,7 +315,7 @@ function buildRuneInstillCatalog(
     return {
       node_id: ins.nodeId,
       name: ins.name,
-      zh_cn: zh.cnPassives[ins.name] ?? "",
+      zh_cn: instillsCn?.nodeIdToCn.get(ins.nodeId) ?? zh.cnPassives[ins.name] ?? "",
       recipe,
       stats: [...ins.stats],
     };
@@ -351,9 +355,12 @@ function buildWegameAndQuestCatalogs(
   readonly questSpectreCatalog: QuestSpectreCatalogDoc;
 } {
   const sortedBases = Object.keys(validatedEnBases).sort();
+  const staticCn = input.trade2CnOverlay?.staticCn;
   const wegameRunes: Array<[string, string, string]> = input.runes.map((r) => [
     r.name,
-    zh.cnItems[r.name] ?? "",
+    (staticCn !== undefined ? lookupStaticCnName(staticCn, r.name) : undefined) ??
+      zh.cnItems[r.name] ??
+      "",
     foldHanLite(zh.twItems[r.name] ?? ""),
   ]);
   const wegameGems: Array<[string, number, string, string, string, number, string, string]> =
@@ -428,11 +435,24 @@ export function compileSsotArtifacts(input: SsotCompileInput): CompiledSsotArtif
   const runeInstillCatalog = buildRuneInstillCatalog(input, zh);
   const { wegameRunesGems, questSpectreCatalog } = buildWegameAndQuestCatalogs(input, zh, enBases);
 
+  const overlay = input.trade2CnOverlay ?? null;
+  const wegameCnStatPatch =
+    overlay !== null
+      ? buildWegameCnStatPatchDoc(
+          input.patch,
+          overlay,
+          zh,
+          input.uniques ?? [],
+          new Set(Object.keys(craftL10n.zh_stat_templates)),
+        )
+      : null;
+
   return {
     enBases,
     craftL10n,
     runeInstillCatalog,
     wegameRunesGems,
+    wegameCnStatPatch,
     modsviewWeights: input.modsviewDoc ?? null,
     trade2StatI18n: input.trade2StatI18n ?? null,
     questSpectreCatalog,
@@ -535,6 +555,12 @@ export function emitSsotBundle(
     { fileName: "wegame_runes_gems.json.gz", payload: artifacts.wegameRunesGems },
     { fileName: "quest_spectre_catalog.json.gz", payload: artifacts.questSpectreCatalog },
   ];
+  if (artifacts.wegameCnStatPatch !== null) {
+    candidates.push({
+      fileName: "wegame_cn_stat_patch.json.gz",
+      payload: artifacts.wegameCnStatPatch,
+    });
+  }
   if (artifacts.modsviewWeights !== null) {
     candidates.push({ fileName: "modsview_weights.json.gz", payload: artifacts.modsviewWeights });
   }
