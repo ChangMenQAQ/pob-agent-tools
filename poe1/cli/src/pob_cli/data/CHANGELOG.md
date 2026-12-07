@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.11.4
+
+### 中文
+
+本次为小版本，修 bug 为主，另把自更新、技能部署和发行物三件事一并理顺了：
+1. 自更新改读 `bucket/pob.json`，不再从仓库的 `/releases/latest` 认版本：PoE2 轨道接管 latest 之后，旧版 `pob self-update` 会把 `poe2-v0.1.7` 这种 tag 判成「已是最新」，从此静默拿不到任何更新。这一版起 PoE1 的更新通道只认自己的清单，两轨互不干扰，`pob self-update --check` 报的就是真实的 PoE1 最新版本。
+2. `pob timeless` 在派发 worker 期间按 Ctrl-C 不再卡住：中断会立刻中止已经卡在引擎 RPC 上的 worker，而不是等满 30 秒超时（#191）。
+3. 技能文件改为随安装包一起发：`pob setup` 直接把内置的 `skills/pob` 写到工作区（默认）、家目录（`--global`）或两处（`--all`）的 `.claude`/`.agents`/`.dsh` 下，不用再克隆仓库手工复制；你改过的副本会先留成 `*.bak`。
+4. 发行物统一带上许可证正文与 NOTICES，源码文件补齐 SPDX 标识；`install.sh` 的 wheel 回退锚点修正为 `pob4agents`，PoE2 的拒绝提示也指向正确的 PoE2 安装页。
+
+### English
+
+This is a small release focused on bug fixes, plus a straightening out of self-update, skill deployment and the shipped artifacts:
+1. Self-update now reads `bucket/pob.json` instead of the repository's `/releases/latest`: once the PoE2 track took over latest, an older `pob self-update` read a tag like `poe2-v0.1.7` as "up to date" and silently stopped updating forever. From this version on, the PoE1 update channel follows its own manifest, the two tracks no longer interfere, and `pob self-update --check` reports the real latest PoE1 version.
+2. `pob timeless` no longer hangs when Ctrl-C lands while workers are being submitted: the interrupt aborts workers already blocked on an engine RPC instead of waiting out their 30-second timeout (#191).
+3. The skill now ships inside the package: `pob setup` writes the bundled `skills/pob` into the workspace (default), the home directory (`--global`) or both (`--all`) under `.claude`/`.agents`/`.dsh`, so no more cloning the repository to copy it by hand; a copy you edited is kept as `*.bak` first.
+4. Distributions now carry the license text and NOTICES, and source files carry SPDX identifiers; `install.sh`'s wheel fallback is anchored on `pob4agents`, and PoE2 refusals point at the correct PoE2 install page.
+
 ## v0.11.3
 
 ### 中文

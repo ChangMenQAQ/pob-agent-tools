@@ -92,7 +92,7 @@ def test_pob_changelog_cli_lang_resolution_and_relay_framing(
     assert data["lang"] == "zh-TW"
     assert data["installed"] == __version__
     assert data["since"] is None
-    assert data["versions"] == ["0.11.3"]
+    assert data["versions"] == [__version__]
     assert data["truncated"] is True  # default limit is 1, CHANGELOG holds more entries
     assert data["releasesUrl"] == changelog.RELEASES_URL
     assert "本次为小版本" in data["text"]

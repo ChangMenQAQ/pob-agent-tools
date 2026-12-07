@@ -1,4 +1,4 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Path of Building headless CLI and daemon package."""
 
-__version__ = "0.11.3"
+__version__ = "0.11.4"
