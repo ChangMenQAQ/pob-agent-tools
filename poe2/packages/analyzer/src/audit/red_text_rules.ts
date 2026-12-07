@@ -131,15 +131,271 @@ export function isFoxIdolEnablerLine(line: string): boolean {
   return FOX_IDOL_ENABLER_RE.test(line);
 }
 
+interface UntranslatedStatRule {
+  readonly label: string;
+  readonly dimension: RedTextAffectedDimension;
+  readonly keywords: readonly string[];
+  readonly coOccurrence?: {
+    readonly left: readonly string[];
+    readonly right: readonly string[];
+  };
+}
+
+/**
+ * Pure linear substring rules (zero regex / zero backtracking) mapping untranslated
+ * non-English modifier keywords to suspected affected PoB2 panel stat directions.
+ */
+const UNTRANSLATED_STAT_RULES: readonly UntranslatedStatRule[] = [
+  {
+    label: "抗性",
+    dimension: "ehp",
+    keywords: [
+      "抗性",
+      "全抗",
+      "元素抗",
+      "混沌抗",
+      "火焰抗",
+      "冰霜抗",
+      "冰冷抗",
+      "闪电抗",
+      "閃電抗",
+      "resistance",
+    ],
+  },
+  {
+    label: "生命",
+    dimension: "ehp",
+    keywords: ["生命", "血量", "maximum life"],
+  },
+  {
+    label: "能量护盾",
+    dimension: "ehp",
+    keywords: ["能量护盾", "能量護盾", "护盾", "護盾", "energy shield"],
+  },
+  {
+    label: "护甲",
+    dimension: "ehp",
+    keywords: ["护甲", "護甲", "armour"],
+  },
+  {
+    label: "闪避",
+    dimension: "ehp",
+    keywords: ["闪避", "閃避", "evasion"],
+  },
+  {
+    label: "属性",
+    dimension: "mechanics",
+    keywords: [
+      "属性",
+      "屬性",
+      "能力值",
+      "力量",
+      "敏捷",
+      "智慧",
+      "attribute",
+      "strength",
+      "dexterity",
+      "intelligence",
+    ],
+  },
+  {
+    label: "精魂",
+    dimension: "sustain",
+    keywords: ["精魂", "灵魂", "靈魂", "spirit"],
+  },
+  {
+    label: "魔力",
+    dimension: "sustain",
+    keywords: ["魔力", "法力", "mana"],
+  },
+  {
+    label: "伤害",
+    dimension: "dps",
+    keywords: [
+      "伤害",
+      "傷害",
+      "点伤",
+      "點傷",
+      "穿透",
+      "曝晒",
+      "曝曬",
+      "附加物理",
+      "附加火焰",
+      "附加冰霜",
+      "附加冰冷",
+      "附加闪电",
+      "附加閃電",
+      "附加混沌",
+      "附加元素",
+      "额外物理",
+      "额外火焰",
+      "额外冰霜",
+      "额外冰冷",
+      "额外闪电",
+      "额外混沌",
+      "额外元素",
+      "額外物理",
+      "額外火焰",
+      "額外冰霜",
+      "額外冰冷",
+      "額外闪电",
+      "額外閃電",
+      "額外混沌",
+      "額外元素",
+      "damage",
+    ],
+  },
+  {
+    label: "暴击",
+    dimension: "dps",
+    keywords: ["暴击", "暴擊", "爆击", "爆擊", "critical", "crit"],
+  },
+  {
+    label: "速度",
+    dimension: "dps",
+    keywords: [
+      "攻击速度",
+      "攻擊速度",
+      "攻速",
+      "施法速度",
+      "施法",
+      "技能速度",
+      "attack speed",
+      "cast speed",
+      "skill speed",
+    ],
+  },
+  {
+    label: "移动",
+    dimension: "mechanics",
+    keywords: ["移动", "移動", "movement speed"],
+  },
+  {
+    label: "异常状态",
+    dimension: "mechanics",
+    keywords: [
+      "异常状态",
+      "異常狀態",
+      "冰冻",
+      "冰凍",
+      "冰缓",
+      "冰緩",
+      "感电",
+      "感電",
+      "点燃",
+      "點燃",
+      "流血",
+      "中毒",
+      "触电",
+      "觸電",
+      "ailment",
+      "freeze",
+      "shock",
+      "ignite",
+      "bleed",
+      "poison",
+      "electrocute",
+    ],
+  },
+  {
+    label: "格挡/偏斜",
+    dimension: "ehp",
+    keywords: ["格挡", "格擋", "偏斜", "block", "deflect"],
+  },
+  {
+    label: "回复/偷取",
+    dimension: "sustain",
+    keywords: ["护盾充能", "護盾充能", "秒回", "再生", "偷取", "吸取", "recover", "leech", "regen"],
+    coOccurrence: {
+      left: ["回复", "恢复", "回復", "恢復"],
+      right: ["生命", "魔力", "法力", "能量护盾", "能量護盾", "血", "蓝", "藍"],
+    },
+  },
+  {
+    label: "药剂",
+    dimension: "mechanics",
+    keywords: ["药剂", "藥劑", "flask"],
+  },
+  {
+    label: "技能等级",
+    dimension: "mechanics",
+    keywords: [
+      "技能石等级",
+      "技能石等級",
+      "技能等级",
+      "技能等級",
+      "宝石等级",
+      "寶石等級",
+      "gem level",
+      "level of all",
+    ],
+  },
+  {
+    label: "天赋/范围",
+    dimension: "mechanics",
+    keywords: ["天赋", "天賦", "范围内", "範圍內", "配置"],
+  },
+];
+
+function matchesUntranslatedRule(loweredLine: string, rule: UntranslatedStatRule): boolean {
+  for (const kw of rule.keywords) {
+    if (loweredLine.includes(kw)) {
+      return true;
+    }
+  }
+  if (rule.coOccurrence !== undefined) {
+    const hasLeft = rule.coOccurrence.left.some((kw) => loweredLine.includes(kw));
+    if (hasLeft && rule.coOccurrence.right.some((kw) => loweredLine.includes(kw))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function classifyUntranslatedStatDirections(lines: readonly string[]): {
+  readonly labels: readonly string[];
+  readonly dimensions: readonly RedTextAffectedDimension[];
+} {
+  const labels: string[] = [];
+  const dimSet = new Set<RedTextAffectedDimension>();
+  const lowered = lines.map((ln) => ln.toLowerCase());
+  for (const rule of UNTRANSLATED_STAT_RULES) {
+    let matched = false;
+    for (const ln of lowered) {
+      if (matchesUntranslatedRule(ln, rule)) {
+        matched = true;
+        break;
+      }
+    }
+    if (matched) {
+      labels.push(rule.label);
+      dimSet.add(rule.dimension);
+    }
+  }
+  const dimensions: RedTextAffectedDimension[] = [];
+  for (const d of ["dps", "ehp", "sustain", "mechanics"] as const) {
+    if (dimSet.has(d)) {
+      dimensions.push(d);
+    }
+  }
+  if (dimensions.length === 0) {
+    dimensions.push("mechanics");
+  }
+  return { labels, dimensions };
+}
+
 export function classifyAffectedDimensions(
   line: string,
   kind: RedTextModKind,
+  untranslatedLines?: readonly string[],
 ): readonly RedTextAffectedDimension[] {
   if (kind === "invalid_custom_mod") {
     return ["config_error"];
   }
   if (kind === "untranslated_item") {
-    return ["mechanics"];
+    const srcLines =
+      untranslatedLines !== undefined && untranslatedLines.length > 0 ? untranslatedLines : [line];
+    return classifyUntranslatedStatDirections(srcLines).dimensions;
   }
   const dims: RedTextAffectedDimension[] = [];
   if (DPS_RE.test(line)) {
@@ -158,10 +414,10 @@ export function classifyAffectedDimensions(
 }
 
 export function classifyDirectionHint(line: string, kind: RedTextModKind): RedTextDirectionHint {
-  if (kind === "invalid_custom_mod" || kind === "untranslated_item") {
+  if (kind === "invalid_custom_mod") {
     return "uncertain";
   }
-  if (kind === "unsimulated_mechanic") {
+  if (kind === "untranslated_item" || kind === "unsimulated_mechanic") {
     return "likely_understated";
   }
   const hasDown = DOWNSIDE_RE.test(line);
@@ -185,13 +441,18 @@ export function describeImpactSummary(
   dimensions: readonly RedTextAffectedDimension[],
   direction: RedTextDirectionHint,
   untranslatedCount?: number,
+  suspectedAffectedStats?: readonly string[],
 ): string {
   if (kind === "invalid_custom_mod") {
     return "Configuration 自定义词条语法无法被 PoB2 解析，当前完全未生效，请修正语法或删除该行。";
   }
   if (kind === "untranslated_item") {
     const cnt = untranslatedCount ?? 1;
-    return `物品包含 ${cnt} 条非英文未翻译词条，PoB2 英文解析器未计算；请切换英文导出或人工核对原词条。`;
+    const dirSuffix =
+      suspectedAffectedStats !== undefined && suspectedAffectedStats.length > 0
+        ? `（疑似影响：${suspectedAffectedStats.join("、")}）`
+        : "";
+    return `当前面板数值可能因 ${cnt} 条未翻译词条被低估${dirSuffix}；PoB2 英文解析器未计算，请切换英文导出或人工核对原词条。`;
   }
   const dimText = dimensions
     .map((d) => {
@@ -232,13 +493,26 @@ export function makeRedTextEntry(opts: {
   readonly weaponSet?: 1 | 2 | null;
   readonly inWeaponSetActive?: boolean;
   readonly untranslatedLineCount?: number;
+  readonly untranslatedLines?: readonly string[];
   readonly parseFailure?: RedTextParseFailure;
   readonly extraFragment?: string;
   readonly demotedFromCore?: boolean;
   readonly directionHintOverride?: RedTextDirectionHint;
   readonly impactSummaryOverride?: string;
 }): RedTextModEntry {
-  const affectedDimensions = classifyAffectedDimensions(opts.line, opts.kind);
+  const suspectedStats =
+    opts.kind === "untranslated_item"
+      ? classifyUntranslatedStatDirections(
+          opts.untranslatedLines !== undefined && opts.untranslatedLines.length > 0
+            ? opts.untranslatedLines
+            : [opts.line],
+        ).labels
+      : [];
+  const affectedDimensions = classifyAffectedDimensions(
+    opts.line,
+    opts.kind,
+    opts.untranslatedLines,
+  );
   const directionHint = opts.directionHintOverride ?? classifyDirectionHint(opts.line, opts.kind);
   const impactSummary =
     opts.impactSummaryOverride ??
@@ -248,6 +522,7 @@ export function makeRedTextEntry(opts: {
       affectedDimensions,
       directionHint,
       opts.untranslatedLineCount,
+      suspectedStats,
     );
   const sourceNameZh = opts.sourceNameZh?.trim();
   return {
@@ -263,6 +538,7 @@ export function makeRedTextEntry(opts: {
     ...(opts.untranslatedLineCount !== undefined
       ? { untranslatedLineCount: opts.untranslatedLineCount }
       : {}),
+    ...(suspectedStats.length > 0 ? { suspectedAffectedStats: suspectedStats } : {}),
     ...(opts.parseFailure !== undefined ? { parseFailure: opts.parseFailure } : {}),
     ...(opts.extraFragment ? { extraFragment: opts.extraFragment } : {}),
     ...(opts.demotedFromCore === true ? { demotedFromCore: true } : {}),

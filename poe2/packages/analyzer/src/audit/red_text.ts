@@ -63,7 +63,7 @@ interface CjkItemBucket {
   readonly sourceNameZh?: string | undefined;
   readonly weaponSet: 1 | 2 | null;
   readonly inWeaponSetActive: boolean;
-  readonly firstLine: string;
+  readonly lines: string[];
   count: number;
 }
 
@@ -263,6 +263,7 @@ function ingestItems(
       const existing = cjkBuckets.get(bKey);
       if (existing) {
         existing.count += 1;
+        existing.lines.push(line);
       } else {
         cjkBuckets.set(bKey, {
           sourceKind,
@@ -271,7 +272,7 @@ function ingestItems(
           ...(sourceNameZh !== undefined ? { sourceNameZh } : {}),
           weaponSet,
           inWeaponSetActive,
-          firstLine: line,
+          lines: [line],
           count: 1,
         });
       }
@@ -328,20 +329,25 @@ function ingestItems(
     recordEntry(buckets, entry, 3);
   }
   for (const b of cjkBuckets.values()) {
+    const sortedLines = [...b.lines].sort((a, c) => (a < c ? -1 : a > c ? 1 : 0));
     const entry = makeEntry({
       kind: "untranslated_item",
-      tier: b.inWeaponSetActive ? "impactful" : "low_relevance",
+      tier: b.inWeaponSetActive ? "core_suspect" : "low_relevance",
       sourceKind: b.sourceKind,
       ...(b.slot ? { slot: b.slot } : {}),
       sourceName: b.sourceName,
       ...(b.sourceNameZh !== undefined ? { sourceNameZh: b.sourceNameZh } : {}),
       weaponSet: b.weaponSet,
       inWeaponSetActive: b.inWeaponSetActive,
-      line: b.firstLine,
+      line: sortedLines[0] ?? "",
       untranslatedLineCount: b.count,
+      untranslatedLines: sortedLines,
       parseFailure: "extra",
     });
-    recordEntry(buckets, entry, 4);
+    const untranslatedPriority = b.sourceKind === "unique_item" ? 4 : 5;
+    const dedupLines = sortedLines.map(normalizeRedTextLine).join("\n");
+    const cjkDedupKey = `untranslated\0${b.slot.toLowerCase()}\0${b.sourceName.toLowerCase()}\0${dedupLines}`;
+    recordEntry(buckets, entry, untranslatedPriority, cjkDedupKey);
   }
 }
 

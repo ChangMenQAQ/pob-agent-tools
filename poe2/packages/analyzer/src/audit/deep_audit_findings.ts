@@ -17,6 +17,10 @@ import {
 import type { HerbalismSynergyNote } from "./flask_synergy.js";
 import type { CampaignQuestRewardsAudit, LineageSupportAudit } from "./l2_quest_lineage.js";
 import type { IncursionLimbsAudit, ManaSustainabilityAudit } from "./mana_limbs.js";
+import {
+  buildCampaignQuestRewardsFinding,
+  type CampaignQuestFindingContext,
+} from "./quest_rewards.js";
 import { buildRedTextSummaryFinding } from "./red_text_rules.js";
 import {
   classifyWeaponSetSwapFinding,
@@ -26,6 +30,16 @@ import {
 
 const ATTR_REQ_WARNING_RE =
   /do not meet the (?:Strength|Dexterity|Intelligence|attribute) requirement/i;
+
+export function isWeGameImportedNotes(notesText: string | undefined): boolean {
+  if (notesText === undefined || notesText.length === 0) {
+    return false;
+  }
+  return (
+    notesText.includes("WeGame PoE2 CN Import") ||
+    notesText.includes("WeGame does not export skill weapon-set bindings")
+  );
+}
 
 export function annotateWs2MetAttributeWarnings(
   summary: BuildSummaryResult,
@@ -155,6 +169,7 @@ export function appendCoreProbeFindings(
   currentPrimaryDps = 0,
   evadeChance = 0,
   hasFoxIdolFromRedText = false,
+  isWeGameImport = false,
 ): void {
   const conv = readRecord(probe, "conversion");
   for (const dm of readRecordArray(conv, "deadMods")) {
@@ -264,7 +279,7 @@ export function appendCoreProbeFindings(
     findings.push(buildSpiritOverloadedFinding(sp, wsSwap));
   }
 
-  const wsFinding = classifyWeaponSetSwapFinding(wsSwap);
+  const wsFinding = classifyWeaponSetSwapFinding(wsSwap, { isWeGameImport });
   if (wsFinding !== null) {
     findings.push({
       category: wsFinding.category,
@@ -355,6 +370,7 @@ export function appendExtensionFindings(
   limbsAudit: IncursionLimbsAudit,
   findings: DiagnoseFinding[],
   herbalismSynergies: readonly HerbalismSynergyNote[] = [],
+  buildContext: CampaignQuestFindingContext = {},
 ): void {
   for (const iss of resAudit.issues) {
     findings.push({
@@ -418,18 +434,9 @@ export function appendExtensionFindings(
   if (redTextFinding !== null) {
     findings.push(redTextFinding);
   }
-  if (questRewards.missedRewards.length > 0) {
-    findings.push({
-      category: "missing_campaign_quest_rewards",
-      severity: questRewards.missingSpiritTotal > 0 ? "warning" : "advisory",
-      message: `Missed ${questRewards.missedRewards.length} permanent campaign quest reward(s) (${questRewards.missingSpiritTotal} Spirit, ${questRewards.missingSkillPointsTotal} skill pts).`,
-      details: {
-        source: questRewards.source,
-        missedKeys: questRewards.missedRewards.map((r) => r.key),
-        missingSpiritTotal: questRewards.missingSpiritTotal,
-        missingResists: questRewards.missingResists,
-      },
-    });
+  const questFinding = buildCampaignQuestRewardsFinding(questRewards, buildContext);
+  if (questFinding !== null) {
+    findings.push(questFinding);
   }
   for (const conflict of lineage.conflicts) {
     findings.push({
