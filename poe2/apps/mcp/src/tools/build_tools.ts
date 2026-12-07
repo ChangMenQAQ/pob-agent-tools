@@ -51,7 +51,7 @@ const IMPORT_BUILD_SCHEMA = z
       .string()
       .min(1)
       .describe(
-        "PoE2 share code, <PathOfBuilding2> XML, or public URL (pobb.in/poe.ninja/WeGame).",
+        "PoE2 share code, <PathOfBuilding2> XML, or public URL (pobb.in/poe2db.tw/poe.ninja/WeGame, including language-prefixed poe2db.tw/<lang>/pob/<id> links).",
       ),
   })
   .strict();
@@ -120,7 +120,7 @@ function registerImportBuildTool(server: McpServer, ctx: McpToolContext): void {
     {
       title: "Import PoE2 Build",
       description:
-        "Import a PoE2 build from a share code, <PathOfBuilding2> XML, or public URL (pobb.in/poe.ninja/WeGame), run post-load calibration, and return a tenant-isolated build_id.",
+        "Import a PoE2 build from a share code, <PathOfBuilding2> XML, or public URL (pobb.in/poe2db.tw/poe.ninja/WeGame, including language-prefixed poe2db.tw/<lang>/pob/<id> links), run post-load calibration, and return a tenant-isolated build_id.",
       inputSchema: wrapGeminiCompatibleInputSchema(IMPORT_BUILD_SCHEMA),
       annotations: {
         readOnlyHint: false,

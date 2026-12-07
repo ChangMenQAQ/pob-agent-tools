@@ -60,7 +60,7 @@ const POE_NINJA_PROFILE_CHAR_PATTERN =
 const POE_NINJA_POB_PATTERN =
   /^https?:\/\/(?:www\.)?(?:poe\.ninja\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?poe2|poe2\.ninja)\/pob\/(?:raw\/)?([A-Za-z0-9._-]+?)\/?(?:[?#].*)?$/i;
 const POE2DB_POB_PATTERN =
-  /^https?:\/\/(?:www\.)?poe2db\.tw\/pob\/([A-Za-z0-9._-]+?)(?:\/raw)?\/?(?:[?#].*)?$/i;
+  /^https?:\/\/(?:www\.)?poe2db\.tw\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?pob\/([A-Za-z0-9._-]+?)(?:\/raw)?\/?(?:[?#].*)?$/i;
 const MAXROLL_POB_PATTERN =
   /^https?:\/\/(?:www\.)?maxroll\.gg\/poe2\/(?:api\/)?pob\/([A-Za-z0-9._-]+?)\/?(?:[?#].*)?$/i;
 const MOBALYTICS_POE2_PATTERN = /^https?:\/\/(?:www\.)?mobalytics\.gg\/poe-2\/[^\s]+$/i;
@@ -294,7 +294,12 @@ export function parseShareUrl(rawUrl: string): {
     };
   }
   const poe2db = POE2DB_POB_PATTERN.exec(raw);
-  if (poe2db?.[1] !== undefined) {
+  if (
+    poe2db?.[1] !== undefined &&
+    poe2db[1] !== "." &&
+    poe2db[1] !== ".." &&
+    poe2db[1].toLowerCase() !== "raw"
+  ) {
     return {
       kind: "poe2db",
       id: poe2db[1],

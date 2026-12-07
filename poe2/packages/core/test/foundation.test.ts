@@ -167,6 +167,18 @@ return {
         `Expected PoE2 ninja rule match under poe1 gate for ${poe2Ninja}`,
       );
     }
+    for (const poe2dbUrl of [
+      "https://poe2db.tw/pob/AbCd1234Ef",
+      "https://poe2db.tw/cn/pob/AbCd1234Ef",
+      "https://poe2db.tw/zh-cn/pob/AbCd1234Ef/raw",
+    ]) {
+      assert.doesNotThrow(() => validateUrl(poe2dbUrl), poe2dbUrl);
+      assert.throws(
+        () => validateUrl(poe2dbUrl, { expectedGame: "poe1" }),
+        (caught: unknown) => caught instanceof AppError && caught.code === "POE2-CROSS-GAME-BLOCK",
+        `Expected PoE2DB rule match under poe1 gate for ${poe2dbUrl}`,
+      );
+    }
     assert.throws(
       () => checkPoe1BaseHallucination("Vaal Regalia"),
       (caught: unknown) => caught instanceof AppError && caught.code === "POE2-CROSS-GAME-BLOCK",

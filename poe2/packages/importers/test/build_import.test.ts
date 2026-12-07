@@ -457,6 +457,55 @@ Fire Resistance is +30%`;
     }
   });
 
+  it("classifies and normalizes poe2db.tw PoB URLs with optional language prefixes", async () => {
+    const validUrls = [
+      "https://poe2db.tw/pob/AbCd1234Ef",
+      "https://poe2db.tw/pob/AbCd1234Ef/raw",
+      "https://poe2db.tw/cn/pob/AbCd1234Ef",
+      "https://poe2db.tw/tw/pob/AbCd1234Ef",
+      "https://poe2db.tw/us/pob/AbCd1234Ef",
+      "https://poe2db.tw/jp/pob/AbCd1234Ef",
+      "https://poe2db.tw/kr/pob/AbCd1234Ef",
+      "https://poe2db.tw/zh-cn/pob/AbCd1234Ef",
+      "https://poe2db.tw/pt-br/pob/AbCd1234Ef",
+      "https://poe2db.tw/CN/pob/AbCd1234Ef",
+      "https://www.poe2db.tw/cn/pob/AbCd1234Ef/raw/?tab=tree#skills",
+    ];
+    for (const url of validUrls) {
+      const classified = classifyImportInput(url);
+      assert.equal(classified.kind, "poe2db", url);
+      assert.equal(classified.id, "AbCd1234Ef", url);
+      assert.equal(classified.downloadUrl, "https://poe2db.tw/pob/AbCd1234Ef/raw", url);
+    }
+
+    const rejectedUrls = [
+      "https://poe2db.tw/cn/items/foo",
+      "https://poe2db.tw/cn/us/pob/AbCd1234Ef",
+      "https://poe2db.tw/foo/pob/AbCd1234Ef",
+      "https://poe2db.tw/cn/pob/AbCd$1234",
+      "https://poe2db.tw/cn/pob/AbCd1234Ef/extra",
+      "https://poe2db.tw/cn/pob/..",
+      "https://poe2db.tw/cn/pob/.",
+      "https://poe2db.tw/cn/pob/raw",
+      "https://poe2db.tw/cn/pob/",
+    ];
+    for (const url of rejectedUrls) {
+      assert.equal(classifyImportInput(url).kind, "https_url", url);
+    }
+
+    const fetchedUrls: string[] = [];
+    const resolved = await resolvePoe2BuildSource("https://poe2db.tw/cn/pob/AbCd1234Ef", {
+      resolveHost: async () => ["93.184.216.34"],
+      textFetcher: async (url) => {
+        fetchedUrls.push(url);
+        return xmlToShareCode(VALID_POE2_XML);
+      },
+    });
+    assert.deepEqual(fetchedUrls, ["https://poe2db.tw/pob/AbCd1234Ef/raw"]);
+    assert.equal(resolved.sourceKind, "poe2db_url");
+    assert.equal(resolved.downloadUrl, "https://poe2db.tw/pob/AbCd1234Ef/raw");
+  });
+
   it("decodes XML character references and leaves impossible ones as written", () => {
     assert.equal(decodeXmlEntities("&#65;&#x1F600;&amp;lt;&quot;"), 'A\u{1F600}&lt;"');
     for (const bad of ["&#99999999;", "&#x110000;", "&#0;", "&#1;", "&#xD800;", "&#xFFFE;"]) {

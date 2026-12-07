@@ -355,6 +355,13 @@ describe("PoE2 MCP Streamable HTTP end-to-end server", () => {
       assert.equal(annotationsByName.get("poe2_diagnose_build")?.readOnlyHint, true);
       assert.equal(annotationsByName.get("poe2_what_if")?.readOnlyHint, false);
       assert.equal(annotationsByName.get("poe2_import_build")?.openWorldHint, true);
+      const importTool = toolList.find((t) => t.name === "poe2_import_build");
+      assert.ok(importTool !== undefined && typeof importTool.description === "string");
+      assert.ok(importTool.description.includes("poe2db.tw"));
+      assert.ok(isRecord(importTool.inputSchema) && isRecord(importTool.inputSchema.properties));
+      const sourceProp = importTool.inputSchema.properties.source;
+      assert.ok(isRecord(sourceProp) && typeof sourceProp.description === "string");
+      assert.ok(sourceProp.description.includes("poe2db.tw"));
 
       // Legacy 2025-11-25 with single Accept: application/json (no 406).
       const legacyInit = await fetch(`${server.url}/mcp`, {
