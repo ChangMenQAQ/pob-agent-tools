@@ -1,5 +1,23 @@
 # Changelog (`pob4agents2` / `pob2`)
 
+## v0.1.8
+
+### 中文
+
+- 国服 Trade2 词典对齐：补齐国服符文/灵核/雕像译名（280/287）、装备基底（1,762/1,768）与符文灌注目录（875/875，含 `闪电风暴`），Issue #220 实测的国服符文与灵核现已全部可识别。
+- 新增国服词缀增量补丁 SSOT（`wegame_cn_stat_patch.json.gz`，68.8 KiB）：覆盖 2,562 条 0/1 占位符词缀与 830 条离线国服暗金名，`Against the Darkness` 549 条离线/在线全通；统一 `also grant`、`grant:`、`have`、`bonded:` 的加号归一化，简繁精确键消歧并过滤繁中脏碎片，曝晒元素词保真，`Runic Ward` 保持引擎原样拼写。
+- 多行词缀解析加固：支持 3/2 行前向滑窗（`The Adorned`、`无根之源` 拆行零告警、87/88 繁中多行词缀、萨满/非萨满双行 `Bonded:` 与隐式续行合并，防止 PoB2 错吸显式词缀），星团复合前缀递归与魔法基底最长子串后缀回退。
+- 装备内嵌珠宝导出：按 PoB2 12 个装备部位 × 6 槽导出独立 `<Item>` 并绑定对应 `Jewel Socket`（覆盖手套、腰带等内嵌珠宝），端到端真 PoB2 联调确认属性准确计入。
+- CI 覆盖率门禁：新增离线 SSOT 覆盖率门禁与 `live-engine` 真引擎全量覆盖率作业（`pass=1, fail=0, skipped=0` 强断言）。
+
+### English
+
+- Trade2 CN dictionaries aligned with the official realm: WeGame rune/soul-core/idol names (280/287), equipment bases (1,762/1,768) and the rune instill catalog (875/875, including `Lightning Storm`) are filled in, so every rune and soul core reported in Issue #220 now resolves.
+- New lightweight CN stat patch SSOT (`wegame_cn_stat_patch.json.gz`, 68.8 KiB): 2,562 zero/one-placeholder stats and 830 offline CN unique names are covered, `Against the Darkness` passes all 549 offline and online cases, plus-sign normalization for `also grant`, `grant:`, `have` and `bonded:` is unified, simplified and traditional keys disambiguate exactly, traditional-Chinese fragments are filtered out, exposure element words survive, and `Runic Ward` keeps the engine spelling.
+- Multiline stat parsing hardened: 3/2-line forward windows cover `The Adorned` and `无根之源` with no warnings, 87 of 88 traditional-Chinese multiline stats, and shaman/non-shaman two-line `Bonded:` plus implicit continuation merging without letting PoB2 absorb explicit stats; cluster compound prefixes recurse and magic bases fall back to longest-substring suffixes.
+- Equipment jewel sockets export natively: each of PoB2's 12 equipment slots and 6 sockets becomes its own `<Item>` bound to the matching `Jewel Socket` (gloves, belts and the like), verified end-to-end against a live PoB2 for accurate stat accounting.
+- CI coverage gates doubled: an offline SSOT coverage gate plus a `live-engine` full-coverage job with a hard `pass=1, fail=0, skipped=0` assertion.
+
 ## v0.1.7
 
 ### 中文
