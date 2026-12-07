@@ -1,5 +1,21 @@
 # Changelog (`pob4agents2` / `pob2`)
 
+## v0.1.9
+
+### 中文
+
+- 未翻译中文词缀不再被当成小问题：`pob2 diagnose` 把这类词缀升格为 CORE 级告警，并标注它疑似影响的属性方向（生命 / 抗性 / 回复 / 速度等），同时收紧误报、修掉同名双戒被去重吞行的问题。
+- `pob2 item inspect` 对暗金与专属词缀未命中基底工艺池的情况改写提示文案：说明该词缀只是不在基底工艺池里，而不是没参与 PoB2 计算，避免误导。
+- WeGame 与精魂链路继续加固：来源切套时给出精魂提示，终局角色主线补上 100 精魂的透明引导（含 `what-if apply --target` 槽位与 `list_config` 读取失败防护），`pob2 spirit` 的辅助宝石精魂保留拆分与 Lua 探针覆盖一并补齐。
+- 导入写回 XML 时补全实体转义与非 ASCII / 控制字符防护，PoB2 worker 不再因异常字符解析失败；带语言前缀的 poe2db.tw PoB 链接（如 `/cn/`、`/tw/`）现在也能直接导入。
+
+### English
+
+- Untranslated Chinese modifiers are no longer treated as a minor note: `pob2 diagnose` promotes them to a CORE-level warning, names the stat direction they likely affect (life, resistances, recovery, speed and so on), tightens false positives, and stops a duplicate-name ring pair from swallowing a line.
+- `pob2 item inspect` now words unique and exclusive affixes that miss the base craft pool correctly: the modifier simply is not in that pool, it is not excluded from PoB2's calculation.
+- The WeGame and Spirit paths are hardened further: source switching explains the Spirit cost, endgame characters get transparent guidance for the 100 Spirit main line (including the `what-if apply --target` slot and a guard for `list_config` read failures), and `pob2 spirit` keeps support-gem Spirit reservation split out with fuller Lua probe coverage.
+- XML written back by the importer now escapes entities and guards non-ASCII and control characters, so the PoB2 worker no longer fails to parse them; poe2db.tw PoB links with a language prefix (`/cn/`, `/tw/`) import directly.
+
 ## v0.1.8
 
 ### 中文
