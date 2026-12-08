@@ -35,21 +35,23 @@ function loadSsotJackpotDoc() {
 }
 
 describe("@pob4agents/craft ssp_v2 standalone alternative engine", () => {
-  it("round-trips 26-bit state encoding losslessly across all fields (incl. fracturedTargetIdx & desecratedJunkSide)", () => {
+  it("round-trips 29-bit state encoding losslessly across all fields (incl. sideWhittleMask, hasAbyssMark, fracturedTargetIdx & desecratedJunkSide)", () => {
     const sample: SspV2State = {
       rarity: "RARE",
       hitMask: 0b10110101,
       nPref: 3,
       nSuff: 2,
       whittleState: 2,
+      sideWhittleMask: 0b10,
       heavyPad: true,
       hasCrafted: true,
+      hasAbyssMark: true,
       hasDesecrated: true,
       desecratedJunkSide: "suffix",
       fracturedTargetIdx: 5,
     };
     const code = encodeV2State(sample);
-    assert.ok(code >= 0 && code < 1 << 26);
+    assert.ok(code >= 0 && code < 1 << 29);
     assert.deepEqual(decodeV2State(code), sample);
     assert.equal(encodeV2State(createFreshV2State()), 0);
   });

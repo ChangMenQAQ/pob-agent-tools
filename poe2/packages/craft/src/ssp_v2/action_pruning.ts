@@ -21,6 +21,7 @@ export type PushLeverFn = (
     readonly jackpotProb?: number;
     readonly jackpotResaleEx?: number;
     readonly jackpotOutcomes?: ReadonlyArray<readonly [number, number]>;
+    readonly extraCurrencyCostEx?: number;
     readonly note?: string;
   },
 ) => void;
@@ -152,6 +153,9 @@ function actionDominanceBucket(a: HyperedgeAction): string {
   if (a.omens.includes("Omen of Whittling")) parts.push("W");
   if (a.omens.includes("Omen of Abyssal Echoes")) parts.push("E");
   if (a.omens.includes("Omen of Light")) parts.push("LGT");
+  if (a.omens.includes("Omen of Catalysing Exaltation")) parts.push("CAT");
+  if (a.omens.includes("Omen of Greater Exaltation")) parts.push("GRT");
+  if (a.leverName === "Essence of the Abyss") parts.push("ABY");
   if (a.omens.includes("Omen of the Liege")) parts.push("LIE");
   if (a.omens.includes("Omen of the Blackblooded")) parts.push("BLK");
   if (a.omens.includes("Omen of the Sovereign")) parts.push("SOV");

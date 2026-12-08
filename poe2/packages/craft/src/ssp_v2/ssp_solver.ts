@@ -382,7 +382,7 @@ function buildGraphInfeasibleResult(args: {
         })
       : null;
   const reason = args.graph.stats.truncated
-    ? "前向搜索触发 5000 状态截断上限且未抵达目标词缀集合，无法产出可执行方案。"
+    ? "前向搜索触发 8000 状态截断上限且未抵达目标词缀集合，无法产出可执行方案。"
     : fracComp !== null
       ? fracComp.craftExpectedCostEx <= 1e-6
         ? `常规起手路线在当前可用通货约束下不可达；但所报分裂底 "${fracComp.targetLabel}" 本身已满足目标（底材 ${fracComp.totalExpectedEx.toFixed(1)} Ex）。`
@@ -589,29 +589,30 @@ export class CraftSspV2Solver {
         : recommendedProfile === "min_clicks"
           ? minClicksProf
           : safeProf;
-    const { buyPriceEx, fracturedComparison, verdict, buyVsCraft } = buildBuyVsCraftOutcome({
-      engine: this.engine,
-      bEntry,
-      ilvl,
-      goalSet,
-      cache,
-      priceModel,
-      jackpotPool,
-      gate,
-      finisher,
-      baseCostEx,
-      chargeInitialBase,
-      startIsNormal,
-      recommendedProfile,
-      primaryProf,
-      minClicksProf,
-      primaryExpectedCostEx: primaryBuilt.route.expectedCostEx,
-      primaryFreshMoney: primaryBuilt.freshMoney,
-      primaryStartActionIsRestart: primaryBuilt.startActionIsRestart,
-      options,
-      warnings,
-      startV2,
-    });
+    const { buyPriceEx, fracturedComparison, magicSeedComparison, verdict, buyVsCraft } =
+      buildBuyVsCraftOutcome({
+        engine: this.engine,
+        bEntry,
+        ilvl,
+        goalSet,
+        cache,
+        priceModel,
+        jackpotPool,
+        gate,
+        finisher,
+        baseCostEx,
+        chargeInitialBase,
+        startIsNormal,
+        recommendedProfile,
+        primaryProf,
+        minClicksProf,
+        primaryExpectedCostEx: primaryBuilt.route.expectedCostEx,
+        primaryFreshMoney: primaryBuilt.freshMoney,
+        primaryStartActionIsRestart: primaryBuilt.startActionIsRestart,
+        options,
+        warnings,
+        startV2,
+      });
 
     return {
       ok: true,
@@ -636,6 +637,7 @@ export class CraftSspV2Solver {
       buyPriceEx,
       buyVsCraft,
       fracturedComparison,
+      ...(magicSeedComparison !== null ? { magicSeedComparison } : {}),
       modelNotes,
       warnings,
     };

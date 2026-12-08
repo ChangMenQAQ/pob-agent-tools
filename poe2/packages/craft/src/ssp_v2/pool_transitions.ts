@@ -73,11 +73,18 @@ export function buildAddTransitions(
   const setDes = opts?.setDesecrated === true;
   const des = setDes ? true : st.hasDesecrated;
   const keepDesJunkSide = st.hasDesecrated ? (st.desecratedJunkSide ?? null) : null;
+  const curSideW = st.sideWhittleMask ?? 0;
   const dist: Array<readonly [SspV2State, number]> = [];
 
   const pushMiss = (isPref: boolean, rel: "low" | "eq" | "high", p: number): void => {
     if (p <= 1e-12) return;
     const nextW = combineWhittleWithNewJunk(st.whittleState, rel);
+    const keepSideW =
+      rar === "RARE" && st.hitMask !== 0 && (nextW === 2 || nextW === 3)
+        ? rel === "low"
+          ? curSideW | (isPref ? 1 : 2)
+          : curSideW
+        : 0;
     const sideHeavyFrac = isPref ? probs.heavyMissPrefFrac : probs.heavyMissSuffFrac;
     const baseNext: SspV2State = {
       ...st,
@@ -85,6 +92,7 @@ export function buildAddTransitions(
       nPref: st.nPref + (isPref ? 1 : 0),
       nSuff: st.nSuff + (isPref ? 0 : 1),
       whittleState: nextW,
+      sideWhittleMask: keepSideW,
       hasDesecrated: des,
       desecratedJunkSide: setDes ? (isPref ? "prefix" : "suffix") : keepDesJunkSide,
     };
@@ -114,6 +122,7 @@ export function buildAddTransitions(
       (st.hitMask === 0 || newTargetLvl < curHeldMinLvl)
         ? 3
         : st.whittleState;
+    const nextSideW = curSideW & ~(isP ? 1 : 2);
     dist.push([
       {
         ...st,
@@ -122,6 +131,7 @@ export function buildAddTransitions(
         nPref: st.nPref + (isP ? 1 : 0),
         nSuff: st.nSuff + (isP ? 0 : 1),
         whittleState: nextW,
+        sideWhittleMask: nextSideW,
         hasDesecrated: des,
         desecratedJunkSide: setDes ? null : keepDesJunkSide,
       },

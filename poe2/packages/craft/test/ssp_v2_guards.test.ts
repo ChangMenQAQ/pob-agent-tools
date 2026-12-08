@@ -473,7 +473,7 @@ describe("@pob4agents/craft ssp_v2 structural guards, whitelist & edge cases", (
     assert.equal(plan.feasible, true);
     assert.equal(plan.graphStats.truncated, false);
     assert.ok(plan.modelNotes.length >= 1);
-    assert.ok(plan.modelNotes.some((n) => n.includes("26-bit") && n.includes("heavyPad")));
+    assert.ok(plan.modelNotes.some((n) => n.includes("29-bit") && n.includes("heavyPad")));
     for (const r of plan.routes) {
       assert.equal(r.converged, true);
       assert.equal(typeof r.playbookComplete, "boolean");

@@ -64,6 +64,7 @@ export interface CraftV2OrchestratorInput {
   readonly buyPriceEx?: number | null | undefined;
   readonly fracturedBaseBuyoutEx?: number | null | undefined;
   readonly fracturedTarget?: TargetQueryInput | null | undefined;
+  readonly magicSeedBuyoutEx?: number | null | undefined;
   readonly gateConfig?: Partial<HumanGateConfig> | undefined;
   readonly finisher?: FinisherSpec | null | undefined;
   readonly jackpotWhitelist?: JackpotWhitelistDoc | null | undefined;
@@ -166,6 +167,8 @@ function snapshotGoalInput(goalSet: GoalSetInput): GoalSetInput {
           })),
         }
       : {}),
+    ...(goalSet.minOpenPrefixes !== undefined ? { minOpenPrefixes: goalSet.minOpenPrefixes } : {}),
+    ...(goalSet.minOpenSuffixes !== undefined ? { minOpenSuffixes: goalSet.minOpenSuffixes } : {}),
   };
 }
 
@@ -404,6 +407,7 @@ export async function orchestrateCraftV2(
     buyPriceEx,
     fracturedBaseBuyoutEx: input.fracturedBaseBuyoutEx,
     fracturedTarget: input.fracturedTarget,
+    magicSeedBuyoutEx: input.magicSeedBuyoutEx,
     gateConfig: input.gateConfig,
     finisher: input.finisher,
     jackpotWhitelist: input.jackpotWhitelist,

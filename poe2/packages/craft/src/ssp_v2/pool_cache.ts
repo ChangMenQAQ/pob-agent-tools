@@ -68,6 +68,29 @@ export interface RelevantBossOmen {
   readonly hasSuffixTarget: boolean;
 }
 
+export interface RelevantCatalystTag {
+  readonly tag: string;
+  readonly targetIndices: readonly number[];
+  readonly hasPrefixTarget: boolean;
+  readonly hasSuffixTarget: boolean;
+}
+
+const CATALYST_ELIGIBLE_SLUGS: ReadonlySet<string> = new Set(["Rings", "Amulets"]);
+const CATALYST_TAGS: ReadonlySet<string> = new Set([
+  "life",
+  "mana",
+  "defence",
+  "physical",
+  "fire",
+  "cold",
+  "lightning",
+  "chaos",
+  "attack",
+  "caster",
+  "speed",
+  "attribute",
+]);
+
 export function boneFamilyForBaseSlug(slug: string): string | null {
   if (slug === "Amulets" || slug === "Rings" || slug === "Belts") return "Collarbone";
   if (JEWEL_SLUGS.has(slug)) return "Cranium";
@@ -88,6 +111,7 @@ export class V2PoolCache {
   readonly matchingEssences = new Map<number, LeverEntry[]>();
   readonly matchingPerfEssences = new Map<number, LeverEntry[]>();
   readonly relevantBossOmens: readonly RelevantBossOmen[];
+  readonly relevantCatalystTags: readonly RelevantCatalystTag[];
   readonly minTargetReqLevel: number;
   readonly targetMinReqLevelByIdx: readonly number[];
   readonly modWeightsById: ReadonlyMap<string, number>;
@@ -170,6 +194,31 @@ export class V2PoolCache {
       hasSuffixTarget: info.hasS,
     }));
 
+    const catMap = new Map<string, { readonly indices: number[]; hasP: boolean; hasS: boolean }>();
+    if (CATALYST_ELIGIBLE_SLUGS.has(base.poe2dbSlug)) {
+      for (let i = 0; i < goalSet.allTargets.length; i += 1) {
+        const t = goalSet.allTargets[i];
+        if (t === undefined) continue;
+        for (const m of t.matchingEntries) {
+          if (m.sourcePool !== "normal" || m.requiredLevel > ilvl) continue;
+          for (const tag of m.modTags) {
+            if (!CATALYST_TAGS.has(tag)) continue;
+            const cur = catMap.get(tag) ?? { indices: [], hasP: false, hasS: false };
+            if (!cur.indices.includes(i)) cur.indices.push(i);
+            if (m.affixSide === "prefix") cur.hasP = true;
+            else if (m.affixSide === "suffix") cur.hasS = true;
+            catMap.set(tag, cur);
+          }
+        }
+      }
+    }
+    this.relevantCatalystTags = [...catMap.entries()].map(([tag, info]) => ({
+      tag,
+      targetIndices: info.indices,
+      hasPrefixTarget: info.hasP,
+      hasSuffixTarget: info.hasS,
+    }));
+
     const slug = base.poe2dbSlug;
     for (const lv of engine.listLevers(undefined, true)) {
       if (priceModel.baseBook.isExcluded(lv)) continue;
@@ -231,8 +280,10 @@ export class V2PoolCache {
     heavyPad: boolean,
     resultRarity: "MAGIC" | "RARE" = "RARE",
     allowJackpotLiquidation = true,
+    catalystTag: string | null = null,
+    catalystQuality = 0,
   ): V2AddProbs {
-    const key = `${openP ? 1 : 0}:${openS ? 1 : 0}:${floor}:${hitMask}:${heavyPad ? 1 : 0}:${resultRarity}:${allowJackpotLiquidation ? 1 : 0}`;
+    const key = `${openP ? 1 : 0}:${openS ? 1 : 0}:${floor}:${hitMask}:${heavyPad ? 1 : 0}:${resultRarity}:${allowJackpotLiquidation ? 1 : 0}:${catalystTag ?? ""}:${catalystQuality}`;
     const cached = this.normalCache.get(key);
     if (cached !== undefined) return cached;
 
@@ -254,8 +305,12 @@ export class V2PoolCache {
     }
 
     const mods = filterPoolWithFamilyExemption(preMods, this.ilvl, floor);
+    const weightOf = (m: ModEntry): number =>
+      catalystTag !== null && catalystQuality > 0 && m.modTags.includes(catalystTag)
+        ? Math.round(m.weight * (1.0 + catalystQuality * 0.2))
+        : m.weight;
     let rawTotW = 0;
-    for (const m of mods) rawTotW += m.weight;
+    for (const m of mods) rawTotW += weightOf(m);
 
     const targetWeightsByIdx = new Map<number, number>();
     const targetModIds = new Set<string>();
@@ -267,7 +322,7 @@ export class V2PoolCache {
       let wI = 0;
       for (const m of mods) {
         if (t.matchingModIds.has(m.modId)) {
-          wI += m.weight;
+          wI += weightOf(m);
           targetModIds.add(m.modId);
         }
       }
@@ -300,6 +355,7 @@ export class V2PoolCache {
 
     for (const m of mods) {
       if (targetModIds.has(m.modId)) continue;
+      const mw = weightOf(m);
       if (
         allowJackpotLiquidation &&
         hitMask === 0 &&
@@ -312,23 +368,23 @@ export class V2PoolCache {
             ? (this.jackpot.magicResaleByModId.get(m.modId) ?? 0)
             : (this.jackpot.rareResaleByModId.get(m.modId) ?? 0);
         if (resale > 0) {
-          jpW += m.weight;
-          jpResaleWeighted += m.weight * resale;
-          jpWeightByResale.set(resale, (jpWeightByResale.get(resale) ?? 0) + m.weight);
+          jpW += mw;
+          jpResaleWeighted += mw * resale;
+          jpWeightByResale.set(resale, (jpWeightByResale.get(resale) ?? 0) + mw);
           continue;
         }
       }
       const isHeavy = m.weight >= HEAVY_PAD_WEIGHT_THRESHOLD;
       if (m.affixSide === "prefix") {
-        if (isHeavy) heavyMissPrefW += m.weight;
-        if (m.requiredLevel < heldCutoffLvl) missPLowW += m.weight;
-        else if (m.requiredLevel === heldCutoffLvl) missPEqW += m.weight;
-        else missPHighW += m.weight;
+        if (isHeavy) heavyMissPrefW += mw;
+        if (m.requiredLevel < heldCutoffLvl) missPLowW += mw;
+        else if (m.requiredLevel === heldCutoffLvl) missPEqW += mw;
+        else missPHighW += mw;
       } else {
-        if (isHeavy) heavyMissSuffW += m.weight;
-        if (m.requiredLevel < heldCutoffLvl) missSLowW += m.weight;
-        else if (m.requiredLevel === heldCutoffLvl) missSEqW += m.weight;
-        else missSHighW += m.weight;
+        if (isHeavy) heavyMissSuffW += mw;
+        if (m.requiredLevel < heldCutoffLvl) missSLowW += mw;
+        else if (m.requiredLevel === heldCutoffLvl) missSEqW += mw;
+        else missSHighW += mw;
       }
     }
 

@@ -26,6 +26,12 @@ import {
   appendRarePerfectEssences,
   appendRareWhittleAndAnnul,
 } from "./rare_actions.js";
+import {
+  appendAbyssMarkActions,
+  appendCatalysingAndGreaterExalt,
+  appendNormalAlchemyOpener,
+  appendPerSideWhittleActions,
+} from "./rare_advanced_actions.js";
 import { encodeV2State } from "./state_codec.js";
 import type { HumanGateConfig, SspV2State } from "./types.js";
 
@@ -174,13 +180,15 @@ export function synthesizeHyperedgeActions(
       jpCost = jpProb * net;
       jpOffset = jpProb * Math.max(0, safeBase - net);
     }
-    const expectedStepCost = price.unitCostEx + nonJpReplace * safeBase + jpCost;
+    const extraCur = opts?.extraCurrencyCostEx ?? 0;
+    const totalCurrencyCost = price.unitCostEx + extraCur;
+    const expectedStepCost = totalCurrencyCost + nonJpReplace * safeBase + jpCost;
 
     raw.push({
       kind: "lever",
       leverName: lv.name,
       omens,
-      currencyCostEx: price.unitCostEx,
+      currencyCostEx: totalCurrencyCost,
       baseCostEx: expectedStepCost,
       freshReturnProb,
       replacementReturnProb,
@@ -241,6 +249,7 @@ export function synthesizeHyperedgeActions(
         "MAGIC",
       );
     }
+    appendNormalAlchemyOpener(st, freshState, cache, baseCostEx, pushLever);
     return { actions: raw, gatedOutCount: 0, usedFallbackExemption: false };
   }
 
@@ -248,7 +257,10 @@ export function synthesizeHyperedgeActions(
     appendMagicItemActions(st, freshState, cache, pushLever);
   } else if (st.rarity === "RARE") {
     appendRareExaltAndDesecrate(st, freshState, cache, pushLever);
+    appendCatalysingAndGreaterExalt(st, freshState, cache, pushLever);
+    appendAbyssMarkActions(st, freshState, cache, pushLever);
     appendRareWhittleAndAnnul(st, freshState, cache, pushLever);
+    appendPerSideWhittleActions(st, freshState, cache, pushLever);
     appendAnnulActions(st, cache, pushLever);
     appendRarePerfectEssences(st, cache, pushLever);
   }

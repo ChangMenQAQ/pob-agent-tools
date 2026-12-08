@@ -33,9 +33,13 @@ export interface SspV2State {
   readonly nPref: number;
   readonly nSuff: number;
   readonly whittleState: WhittleSafetyCode;
+  /** Per-side safe-whittle bitmask: bit 0 = prefix junk strictly below prefix targets, bit 1 = suffix junk strictly below suffix targets. */
+  readonly sideWhittleMask?: number | undefined;
   /** Whether an existing junk affix belongs to a heavy-weight pool family (weight >= 2000). */
   readonly heavyPad: boolean;
   readonly hasCrafted: boolean;
+  /** Whether the item currently bears `Mark of the Abyssal Lord` (Essence of the Abyss; next Bone replaces it with 0% collateral risk). */
+  readonly hasAbyssMark?: boolean | undefined;
   readonly hasDesecrated: boolean;
   /** When `hasDesecrated` is true and the desecrated affix is non-target junk, records its side for Omen of Light removal. */
   readonly desecratedJunkSide?: AffixSide | null | undefined;
@@ -51,6 +55,10 @@ export interface FlexibleGoalGroupInput {
 export interface GoalSetInput {
   readonly mustHave: readonly TargetQueryInput[];
   readonly flexibleGroups?: readonly FlexibleGoalGroupInput[] | undefined;
+  /** Optional minimum open prefix slots required in the goal state (e.g. 1 for leaving room for a later craft). */
+  readonly minOpenPrefixes?: number | undefined;
+  /** Optional minimum open suffix slots required in the goal state. */
+  readonly minOpenSuffixes?: number | undefined;
 }
 
 export interface ResolvedFlexibleGroup {
@@ -63,6 +71,8 @@ export interface ResolvedGoalSet {
   readonly allTargets: readonly TargetSpec[];
   readonly mustHaveMask: number;
   readonly flexibleGroups: readonly ResolvedFlexibleGroup[];
+  readonly minOpenPrefixes?: number | undefined;
+  readonly minOpenSuffixes?: number | undefined;
 }
 
 export interface HumanGateConfig {
@@ -152,6 +162,12 @@ export interface StepRiskBadge {
   readonly message: string;
 }
 
+export interface SspV2MissBranch {
+  readonly outcomeStage: string;
+  readonly probability: number;
+  readonly recoveryAction: string;
+}
+
 export interface SspV2PlaybookStep {
   readonly stepIndex: number;
   readonly stage: string;
@@ -161,6 +177,7 @@ export interface SspV2PlaybookStep {
   readonly stepCostEx: number;
   readonly hitProbability: number;
   readonly onMiss: string;
+  readonly missBranches?: readonly SspV2MissBranch[] | undefined;
   readonly weightConfidence: WeightConfidence;
   readonly riskBadges: readonly StepRiskBadge[];
 }
@@ -208,6 +225,14 @@ export interface FracturedComparisonInfo {
   readonly totalExpectedEx: number;
 }
 
+export interface MagicSeedComparisonInfo {
+  readonly targetLabel: string;
+  readonly magicSeedBuyoutEx: number;
+  readonly craftExpectedCostEx: number;
+  readonly totalExpectedEx: number;
+  readonly savesVsNormalEx: number | null;
+}
+
 export interface SspV2SolveOptions {
   readonly startingState?: CraftingState | null | undefined;
   readonly priceBook?: PriceBook | null | undefined;
@@ -219,6 +244,7 @@ export interface SspV2SolveOptions {
   readonly buyPriceEx?: number | null | undefined;
   readonly fracturedBaseBuyoutEx?: number | null | undefined;
   readonly fracturedTarget?: TargetQueryInput | null | undefined;
+  readonly magicSeedBuyoutEx?: number | null | undefined;
   readonly gateConfig?: Partial<HumanGateConfig> | undefined;
   readonly finisher?: FinisherSpec | null | undefined;
   readonly jackpotWhitelist?: JackpotWhitelistDoc | null | undefined;
@@ -252,6 +278,7 @@ export interface SspV2PlanReport {
   readonly buyPriceEx: number | null;
   readonly buyVsCraft: BuyVsCraftComparison | null;
   readonly fracturedComparison: FracturedComparisonInfo | null;
+  readonly magicSeedComparison?: MagicSeedComparisonInfo | null | undefined;
   readonly modelNotes: readonly string[];
   readonly warnings: readonly string[];
 }

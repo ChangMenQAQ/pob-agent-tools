@@ -245,9 +245,30 @@ export {
 // ============================================================================
 
 export {
+  type CraftEmulateActionInput,
+  type CraftEmulateHistoryEntry,
+  type CraftEmulateHoverReport,
+  type CraftEmulateSession,
+  type EmulateHoverRemovableMod,
+  emulateApply,
+  emulateDeserialize,
+  emulateHover,
+  emulateSerialize,
+  emulateStart,
+} from "./playbook/emulator.js";
+export {
+  type CraftPlaybookSpec,
+  type CraftPlaybookStepSpec,
+  type CraftPlaybookVerifyReport,
+  type PlaybookLegalityIssue,
+  type PlaybookStepAttribution,
+  verifyCraftPlaybook,
+} from "./playbook/playbook_verifier.js";
+export {
   type ParseJackpotWhitelistOptions,
   parseJackpotWhitelistDoc,
 } from "./ssp_v2/jackpot_whitelist.js";
+export { evaluateMagicSeedComparison, type MagicSeedEvalInput } from "./ssp_v2/magic_seed.js";
 export { CraftSspV2Solver } from "./ssp_v2/ssp_solver.js";
 export { resolveGoalSet } from "./ssp_v2/state_codec.js";
 export {
@@ -258,6 +279,8 @@ export {
   type GoalSetInput,
   type HumanGateConfig,
   type JackpotWhitelistDoc,
+  type MagicSeedComparisonInfo,
+  type SspV2MissBranch,
   type SspV2PlanReport,
   type SspV2ProfileId,
   type SspV2RoutePlan,

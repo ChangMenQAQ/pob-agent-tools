@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /**
- * 26-Bit lossless integer state codec for CraftSolver v2 (`ssp_v2`).
- * Bit layout (unsigned 32-bit safe, 0 string allocation in hot loops):
- *   [25..24] rarity (0=NORMAL, 1=MAGIC, 2=RARE)
- *   [23..16] hitMask (8 bits, up to 8 tracked target/flexible mods)
- *   [15..13] nPref (3 bits, 0..3)
- *   [12..10] nSuff (3 bits, 0..3)
- *   [9..8]   whittleState (2 bits: 0=none, 1=safe_junk, 2=tied, 3=self_brick)
- *   [7]      heavyPad (1 bit: high-weight junk mod blocks pool denominator)
- *   [6]      hasCrafted (1 bit: 0.5.0+ max-1 Crafted slot lock)
+ * 29-Bit lossless integer state codec for CraftSolver v2 (`ssp_v2`).
+ * Bit layout (unsigned 31-bit SMI-safe, 0 string allocation in hot loops):
+ *   [28..27] rarity (0=NORMAL, 1=MAGIC, 2=RARE)
+ *   [26..19] hitMask (8 bits, up to 8 tracked target/flexible mods)
+ *   [18..16] nPref (3 bits, 0..3)
+ *   [15..13] nSuff (3 bits, 0..3)
+ *   [12..11] whittleState (2 bits: 0=none, 1=safe_junk, 2=tied, 3=self_brick)
+ *   [10..9]  sideWhittleMask (2 bits: bit0=prefWhittleSafe, bit1=suffWhittleSafe)
+ *   [8]      heavyPad (1 bit: high-weight junk mod blocks pool denominator)
+ *   [7]      hasCrafted (1 bit: 0.5.0+ max-1 Crafted slot lock)
+ *   [6]      hasAbyssMark (1 bit: Mark of the Abyssal Lord present for 0%-risk Bone replace)
  *   [5..4]   desecratedSlot (2 bits: 0=none, 1=junk_prefix, 2=junk_suffix, 3=target_desecrated)
  *   [3..0]   fracturedTargetIdx + 1 (4 bits: 0=none, 1..8=locked target index 0..7)
  */
@@ -18,6 +20,7 @@ import type { ModPoolEngine } from "../pool/engine.js";
 import {
   countPrefixes,
   countSuffixes,
+  hasAbyssMark,
   hasCraftedMod,
   hasDesecratedMod,
 } from "../rules/state_helpers.js";
@@ -41,8 +44,10 @@ export function createFreshV2State(): SspV2State {
     nPref: 0,
     nSuff: 0,
     whittleState: 0,
+    sideWhittleMask: 0,
     heavyPad: false,
     hasCrafted: false,
+    hasAbyssMark: false,
     hasDesecrated: false,
     desecratedJunkSide: null,
     fracturedTargetIdx: -1,
@@ -62,23 +67,26 @@ export function encodeV2State(st: SspV2State): number {
       : st.desecratedJunkSide === "suffix"
         ? 2
         : 3;
+  const sideW = (st.sideWhittleMask ?? 0) & 3;
   return (
-    ((rar & 3) << 24) |
-    ((st.hitMask & 0xff) << 16) |
-    ((st.nPref & 7) << 13) |
-    ((st.nSuff & 7) << 10) |
-    ((st.whittleState & 3) << 8) |
-    (st.heavyPad ? 1 << 7 : 0) |
-    (st.hasCrafted ? 1 << 6 : 0) |
+    ((rar & 3) << 27) |
+    ((st.hitMask & 0xff) << 19) |
+    ((st.nPref & 7) << 16) |
+    ((st.nSuff & 7) << 13) |
+    ((st.whittleState & 3) << 11) |
+    (sideW << 9) |
+    (st.heavyPad ? 1 << 8 : 0) |
+    (st.hasCrafted ? 1 << 7 : 0) |
+    (st.hasAbyssMark ? 1 << 6 : 0) |
     ((desCode & 3) << 4) |
     (fracCode & 0xf)
   );
 }
 
 export function decodeV2State(code: number): SspV2State {
-  const rarBits = (code >>> 24) & 3;
+  const rarBits = (code >>> 27) & 3;
   const rarity: SspV2Rarity = rarBits === 0 ? "NORMAL" : rarBits === 1 ? "MAGIC" : "RARE";
-  const whittleRaw = (code >>> 8) & 3;
+  const whittleRaw = (code >>> 11) & 3;
   const whittleState: WhittleSafetyCode =
     whittleRaw === 1 ? 1 : whittleRaw === 2 ? 2 : whittleRaw === 3 ? 3 : 0;
   const desCode = (code >>> 4) & 3;
@@ -88,12 +96,14 @@ export function decodeV2State(code: number): SspV2State {
   const fracturedTargetIdx = fracCode >= 1 && fracCode <= SSP_V2_MAX_TARGETS ? fracCode - 1 : -1;
   return {
     rarity,
-    hitMask: (code >>> 16) & 0xff,
-    nPref: (code >>> 13) & 7,
-    nSuff: (code >>> 10) & 7,
+    hitMask: (code >>> 19) & 0xff,
+    nPref: (code >>> 16) & 7,
+    nSuff: (code >>> 13) & 7,
     whittleState,
-    heavyPad: ((code >>> 7) & 1) !== 0,
-    hasCrafted: ((code >>> 6) & 1) !== 0,
+    sideWhittleMask: (code >>> 9) & 3,
+    heavyPad: ((code >>> 8) & 1) !== 0,
+    hasCrafted: ((code >>> 7) & 1) !== 0,
+    hasAbyssMark: ((code >>> 6) & 1) !== 0,
     hasDesecrated: desCode !== 0,
     desecratedJunkSide,
     fracturedTargetIdx,
@@ -125,6 +135,21 @@ export function isGoalSatisfiedV2(hitMask: number, goalSet: ResolvedGoalSet): bo
       return false;
     }
   }
+  return true;
+}
+
+/** Full state goal check including optional `minOpenPrefixes` / `minOpenSuffixes` constraints. */
+export function isStateGoalSatisfiedV2(
+  st: SspV2State,
+  goalSet: ResolvedGoalSet,
+  maxPrefixes = 3,
+  maxSuffixes = 3,
+): boolean {
+  if (!isGoalSatisfiedV2(st.hitMask, goalSet)) return false;
+  const reqOpenP = goalSet.minOpenPrefixes ?? 0;
+  const reqOpenS = goalSet.minOpenSuffixes ?? 0;
+  if (reqOpenP > 0 && maxPrefixes - st.nPref < reqOpenP) return false;
+  if (reqOpenS > 0 && maxSuffixes - st.nSuff < reqOpenS) return false;
   return true;
 }
 
@@ -217,19 +242,33 @@ export function craftingStateToV2State(
 
   let minTargetLvl = Infinity;
   let minJunkLvl = Infinity;
+  let minTargetPref = Infinity;
+  let minJunkPref = Infinity;
+  let minTargetSuff = Infinity;
+  let minJunkSuff = Infinity;
   let junkCount = 0;
+  let junkPrefCount = 0;
+  let junkSuffCount = 0;
   let heavyPad = false;
 
   for (const m of state.mods) {
     if (m.fractured) continue;
     if (targetModIds.has(m.modId)) {
-      if (m.requiredLevel < minTargetLvl) {
-        minTargetLvl = m.requiredLevel;
+      if (m.requiredLevel < minTargetLvl) minTargetLvl = m.requiredLevel;
+      if (m.affixSide === "prefix" && m.requiredLevel < minTargetPref) {
+        minTargetPref = m.requiredLevel;
+      } else if (m.affixSide === "suffix" && m.requiredLevel < minTargetSuff) {
+        minTargetSuff = m.requiredLevel;
       }
     } else {
       junkCount += 1;
-      if (m.requiredLevel < minJunkLvl) {
-        minJunkLvl = m.requiredLevel;
+      if (m.requiredLevel < minJunkLvl) minJunkLvl = m.requiredLevel;
+      if (m.affixSide === "prefix") {
+        junkPrefCount += 1;
+        if (m.requiredLevel < minJunkPref) minJunkPref = m.requiredLevel;
+      } else if (m.affixSide === "suffix") {
+        junkSuffCount += 1;
+        if (m.requiredLevel < minJunkSuff) minJunkSuff = m.requiredLevel;
       }
       const w = modWeightsById?.get(m.modId) ?? 0;
       if (w >= HEAVY_PAD_WEIGHT_THRESHOLD) {
@@ -248,6 +287,9 @@ export function craftingStateToV2State(
       whittleState = 3;
     }
   }
+  const sideWhittleMask =
+    (junkPrefCount > 0 && minJunkPref < minTargetPref ? 1 : 0) |
+    (junkSuffCount > 0 && minJunkSuff < minTargetSuff ? 2 : 0);
 
   let desecratedJunkSide: AffixSide | null = null;
   for (const m of state.mods) {
@@ -263,8 +305,10 @@ export function craftingStateToV2State(
     nPref: Math.min(countPrefixes(state), state.base.maxPrefixes),
     nSuff: Math.min(countSuffixes(state), state.base.maxSuffixes),
     whittleState,
+    sideWhittleMask,
     heavyPad,
     hasCrafted: hasCraftedMod(state),
+    hasAbyssMark: hasAbyssMark(state),
     hasDesecrated: hasDesecratedMod(state),
     desecratedJunkSide,
     fracturedTargetIdx,
@@ -463,17 +507,19 @@ export function resolveGoalSet(
     flexibleSummaries.push(`任选 ${grp.minCount}/${indices.length}: [${labels.join(" | ")}]`);
   }
 
+  const minOpenPrefixes = Math.max(0, Math.trunc(input.minOpenPrefixes ?? 0));
+  const minOpenSuffixes = Math.max(0, Math.trunc(input.minOpenSuffixes ?? 0));
   const totalMinMods =
     mustPrefCount + mustSuffCount + flexibleGroups.reduce((acc, g) => acc + g.minCount, 0);
   if (
-    minReqPref > maxPrefixes ||
-    minReqSuff > maxSuffixes ||
-    totalMinMods > maxPrefixes + maxSuffixes
+    minReqPref + minOpenPrefixes > maxPrefixes ||
+    minReqSuff + minOpenSuffixes > maxSuffixes ||
+    totalMinMods + minOpenPrefixes + minOpenSuffixes > maxPrefixes + maxSuffixes
   ) {
     throw new AppError(
       "POE2-INVALID-ARGS",
       "InvalidArgs",
-      `Combined mandatory and flexible targets require at least ${minReqPref}P/${minReqSuff}S (${totalMinMods} total mods), exceeding '${baseSlug}' cap (${maxPrefixes}P/${maxSuffixes}S, max ${maxPrefixes + maxSuffixes}).`,
+      `Combined mandatory, flexible, and open-slot targets require at least ${minReqPref + minOpenPrefixes}P/${minReqSuff + minOpenSuffixes}S, exceeding '${baseSlug}' cap (${maxPrefixes}P/${maxSuffixes}S).`,
       { exitCode: EXIT_CODES.INVALID_ARGS },
     );
   }
@@ -487,7 +533,13 @@ export function resolveGoalSet(
     );
   }
   return {
-    resolved: { allTargets, mustHaveMask, flexibleGroups },
+    resolved: {
+      allTargets,
+      mustHaveMask,
+      flexibleGroups,
+      ...(minOpenPrefixes > 0 ? { minOpenPrefixes } : {}),
+      ...(minOpenSuffixes > 0 ? { minOpenSuffixes } : {}),
+    },
     mustHaveLabels,
     flexibleSummaries,
   };
