@@ -25,10 +25,14 @@ pob2 craft plan --base "<Base>" --ilvl 82 --want "<mod>" [--want ...] [--base-co
 # Optimal next action on an existing rare/magic item (`--protect-existing` guards current keeper mods)
 pob2 craft next (--text "<txt>" | --file f) --want "<mod>" [--want ...] [--protect-existing] [--buy-price P]
 
-# Standalone Hypergraph SSP v2 solver (recommended default: supports --want, --flex, --auto-target --slot <S>, Omen of Light reversible desecration, Sinistral/Dextral Erasure, Boss Omens, and Buy-vs-Craft)
-pob2 craft plan-v2 --base "<Base>" --ilvl 82 [--auto-target --slot "<Slot>" [--target main]] [--want "<mod>"]... [--flex "[K:]<a|b>"]... [--base-cost N] [--compare-market [--base-rarity normal|magic|any]] [--buy-price P] [--fractured-buyout P [--fractured-target "<mod>"]] [--jackpot] [--jackpot-resale <id>=<ex>] [--compare-v1]
+# Standalone Hypergraph SSP v2 solver (recommended default: 29-bit model with Catalysing/Greater Exalt, Abyss Mark, per-side Whittling+Erasure, Omen of Light, Boss Omens, --open-prefix/--open-suffix, --magic-seed-buyout, smart flex --auto-target, and decision-tree missBranches)
+pob2 craft plan-v2 --base "<Base>" --ilvl 82 [--auto-target --slot "<Slot>" [--target main]] [--want "<mod>"]... [--flex "[K:]<a|b>"]... [--open-prefix N] [--open-suffix N] [--base-cost N] [--compare-market [--base-rarity normal|magic|any]] [--buy-price P] [--fractured-buyout P [--fractured-target "<mod>"]] [--magic-seed-buyout P] [--jackpot] [--jackpot-resale <id>=<ex>] [--compare-v1]
 pob2 craft plan-v2 --base "<Base>" --ilvl 82 --want "T2 maximum Life" --flex "2:T1 Fire Resistance|T1 Cold Resistance|T1 Lightning Resistance"
-pob2 craft next-v2 (--text "<txt>" | --file f | --clipboard) [--want "<mod>"]... [--flex "[K:]<a|b>"]... [--base-cost N] [--compare-market [--base-rarity normal|magic|any]] [--buy-price P] [--fractured-buyout P [--fractured-target "<mod>"]] [--jackpot] [--compare-v1]
+pob2 craft next-v2 (--text "<txt>" | --file f | --clipboard) [--want "<mod>"]... [--flex "[K:]<a|b>"]... [--open-prefix N] [--open-suffix N] [--base-cost N] [--compare-market [--base-rarity normal|magic|any]] [--buy-price P] [--fractured-buyout P [--fractured-target "<mod>"]] [--magic-seed-buyout P] [--jackpot] [--compare-v1]
+
+# Custom playbook Monte Carlo verifier & stateful offline workbench emulator
+pob2 craft verify-playbook (--file playbook.json | --text '<json>') [--sims 1000] [--seed 42] [--compare-v2]
+pob2 craft emulate <start|hover|apply|inspect> [--session path] [--base "<Base>" --ilvl 82] [--lever L] [--omen O]... [--quality 20 --catalyst tag]
 ```
 
 ## 3. PoE2 `0.5.5+` Crafting Legality & Clipboard Guardrails

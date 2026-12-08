@@ -41,7 +41,7 @@ pob2 verify <item|tree|gem|config> --expect up|down|flat | pob2 ablate | pob2 kn
 pob2 item <inspect|db> --slot S | pob2 instill <rank|lookup|bridge> | pob2 rune <rank|inspect> --slot S
 pob2 fix-gaps [--apply] | pob2 spirit [--apply] | pob2 trade <link|recommend> --slot S [--ehp-weight W]
 pob2 tablet <plan|inspect|regex> | pob2 relic plan | pob2 regex waystone --avoid "<词>" | --list # 无需 --target
-pob2 craft <inspect|odds|plan|plan-v2|next|next-v2|omens|base-price> --want "<mod>"
+pob2 craft <inspect|odds|plan|plan-v2|next|next-v2|omens|base-price|verify-playbook|emulate> --want "<mod>"
 pob2 bootstrap | pob2 status [--no-start] | pob2 update [--check] | pob2 lang | pob2 stop
 ```
 

@@ -126,4 +126,125 @@ describe("@pob4agents/pob2-cli craft hardening (--quality/--catalyst, omen guard
       fs.rmSync(runtimeDir, { recursive: true, force: true });
     }
   });
+
+  it("supports plan-v2 --open-prefix/--magic-seed-buyout, craft verify-playbook, and craft emulate", async () => {
+    const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "pob2-craft-p012-cli-"));
+    try {
+      const env = {
+        POB2_RUNTIME_DIR: runtimeDir,
+        POB2_OFFLINE: "1",
+        POB2_NO_CHANGELOG_NOTICE: "1",
+      };
+
+      const planRes = await captureCli(
+        [
+          "craft",
+          "plan-v2",
+          "--base",
+          "Amethyst Ring",
+          "--ilvl",
+          "79",
+          "--want",
+          "T2 maximum Mana",
+          "--want",
+          "T2 Cast Speed",
+          "--open-prefix",
+          "1",
+          "--magic-seed-buyout",
+          "10",
+          "--sims",
+          "60",
+          "--json",
+        ],
+        { env },
+      );
+      assert.equal(planRes.code, 0, planRes.stderr || planRes.stdout);
+      const planJson: unknown = JSON.parse(planRes.stdout);
+      assert.equal(isRecord(planJson) && planJson.feasible === true, true);
+      assert.equal(isRecord(planJson) && isRecord(planJson.magicSeedComparison), true);
+
+      const playbookJson = JSON.stringify({
+        base: "Amethyst Ring",
+        ilvl: 79,
+        baseCostEx: 2,
+        goalTargets: ["T2 maximum Mana"],
+        steps: [
+          {
+            id: "t1",
+            lever: "Perfect Orb of Transmutation",
+            targetMods: ["T2 maximum Mana"],
+            onHit: "end",
+            onMiss: "restart",
+          },
+        ],
+      });
+      const verifyRes = await captureCli(
+        ["craft", "verify-playbook", "--text", playbookJson, "--sims", "60", "--json"],
+        { env },
+      );
+      assert.equal(verifyRes.code, 0, verifyRes.stderr || verifyRes.stdout);
+      const verifyParsed: unknown = JSON.parse(verifyRes.stdout);
+      assert.equal(isRecord(verifyParsed) && verifyParsed.valid === true, true);
+
+      const sessionPath = path.join(runtimeDir, "bench.json");
+      const emStart = await captureCli(
+        [
+          "craft",
+          "emulate",
+          "start",
+          "--base",
+          "Amethyst Ring",
+          "--ilvl",
+          "79",
+          "--session",
+          sessionPath,
+          "--json",
+        ],
+        { env },
+      );
+      assert.equal(emStart.code, 0, emStart.stderr || emStart.stdout);
+
+      const emApply = await captureCli(
+        [
+          "craft",
+          "emulate",
+          "apply",
+          "--lever",
+          "Orb of Alchemy",
+          "--session",
+          sessionPath,
+          "--json",
+        ],
+        { env },
+      );
+      assert.equal(emApply.code, 0, emApply.stderr || emApply.stdout);
+
+      const emHover = await captureCli(
+        [
+          "craft",
+          "emulate",
+          "hover",
+          "--lever",
+          "Chaos Orb",
+          "--omen",
+          "Omen of Whittling",
+          "--session",
+          sessionPath,
+          "--json",
+        ],
+        { env },
+      );
+      assert.equal(emHover.code, 0, emHover.stderr || emHover.stdout);
+      const hoverParsed: unknown = JSON.parse(emHover.stdout);
+      assert.equal(isRecord(hoverParsed) && hoverParsed.isLegal === true, true);
+
+      const emInspect = await captureCli(
+        ["craft", "emulate", "inspect", "--session", sessionPath, "--json"],
+        { env },
+      );
+      assert.equal(emInspect.code, 0, emInspect.stderr || emInspect.stdout);
+    } finally {
+      fs.rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -30,6 +30,9 @@ export function parsePlanV2SubFlags(args: readonly string[]) {
         "--buy-price",
         "--fractured-buyout",
         "--fractured-target",
+        "--magic-seed-buyout",
+        "--open-prefix",
+        "--open-suffix",
         "--step-gate",
         "--fallback-k",
         "--max-restarts",
@@ -47,6 +50,47 @@ export function parsePlanV2SubFlags(args: readonly string[]) {
       multiples: ["--want", "--flex", "--exclude", "--jackpot-resale"],
     },
     "craft plan-v2",
+  );
+}
+
+export function parseNextV2SubFlags(args: readonly string[]) {
+  return parseSubFlags(
+    args,
+    {
+      positionals: 1,
+      booleans: ["--clipboard", "--compare-market", "--compare-v1", "--jackpot"],
+      strings: [
+        "--text",
+        "--file",
+        "--base",
+        "--ilvl",
+        "--flex-min",
+        "--base-cost",
+        "--base-rarity",
+        "--base-stock",
+        "--buy-price",
+        "--fractured-buyout",
+        "--fractured-target",
+        "--magic-seed-buyout",
+        "--open-prefix",
+        "--open-suffix",
+        "--step-gate",
+        "--fallback-k",
+        "--max-restarts",
+        "--max-clicks",
+        "--jackpot-file",
+        "--divine-prob",
+        "--corrupt-prob",
+        "--corrupt-cost",
+        "--finisher-label",
+        "--sims",
+        "--seed",
+        "--realm",
+        "--league",
+      ],
+      multiples: ["--want", "--flex", "--exclude", "--jackpot-resale"],
+    },
+    "craft next-v2",
   );
 }
 

@@ -3,7 +3,7 @@ import { cxToCraftPriceBook, orchestrateCraftV2 } from "@pob4agents/analyzer";
 import { AppError, checkInputItemRaw, EXIT_CODES } from "@pob4agents/core";
 import { type GoalSetInput, inspectItemText } from "@pob4agents/craft";
 import { loadCraftEngine } from "../../../assets/data_loader.js";
-import { parseIntFlag, parseSubFlags } from "../../args.js";
+import { parseIntFlag } from "../../args.js";
 import { resolveCliInput } from "../../clipboard.js";
 import { resolveDisplayLang } from "../../display_lang.js";
 import { emitCommandOutput } from "../../output.js";
@@ -15,7 +15,7 @@ import {
   resolveCliCxPriceBook,
   resolveDefaultLeagueForRealm,
 } from "../trade/helpers.js";
-import { autoTargetForPlan } from "./auto_target.js";
+import { autoTargetForPlanV2 } from "./auto_target.js";
 import { formatInspectMarkdown, serializeInspectionReport } from "./format.js";
 import { rejectLegacyCraftTarget } from "./m2_m3.js";
 import {
@@ -24,6 +24,7 @@ import {
   parseFinisherSpec,
   parseFlexibleGroups,
   parseJackpotResaleOverrides,
+  parseNextV2SubFlags,
   parsePlanV2SubFlags,
   parseStrictFloatFlag,
   parseV2GateConfig,
@@ -85,6 +86,19 @@ export async function runCraftPlanV2Command(
     { min: 0 },
   );
   const fracturedTarget = parsed.strings.get("--fractured-target")?.trim() || null;
+  const magicSeedBuyoutEx = parseStrictFloatFlag(
+    parsed.strings.get("--magic-seed-buyout"),
+    "--magic-seed-buyout",
+    { min: 0 },
+  );
+  const minOpenPrefixes = parseIntFlag(parsed.strings.get("--open-prefix"), "--open-prefix", {
+    min: 0,
+    max: 3,
+  });
+  const minOpenSuffixes = parseIntFlag(parsed.strings.get("--open-suffix"), "--open-suffix", {
+    min: 0,
+    max: 3,
+  });
   const nSims =
     parseIntFlag(parsed.strings.get("--sims"), "--sims", { min: 20, max: 50_000, fallback: 600 }) ??
     600;
@@ -100,7 +114,7 @@ export async function runCraftPlanV2Command(
   });
   const realm = parseTrade2RealmFlag(parsed.strings.get("--realm"));
   const league = resolveDefaultLeagueForRealm(ctx, realm, parsed.strings.get("--league"));
-  const autoRes = await autoTargetForPlan(ctx, engine, {
+  const autoRes = await autoTargetForPlanV2(ctx, engine, {
     enabled: autoTarget,
     slot: parsed.strings.get("--slot"),
     baseName,
@@ -112,6 +126,7 @@ export async function runCraftPlanV2Command(
   for (const w of autoRes.wants) {
     if (!wants.includes(w)) wants.push(w);
   }
+  const mergedFlexGroups = [...flexGroups, ...autoRes.flexGroups];
   const cxBook = await resolveCliCxPriceBook(ctx, league);
   const pb = cxToCraftPriceBook(cxBook, excluded);
   const pricer = compareMarket
@@ -126,7 +141,12 @@ export async function runCraftPlanV2Command(
     engine,
   );
 
-  const goalSet: GoalSetInput = { mustHave: wants, flexibleGroups: flexGroups };
+  const goalSet: GoalSetInput = {
+    mustHave: wants,
+    flexibleGroups: mergedFlexGroups,
+    ...(minOpenPrefixes !== undefined ? { minOpenPrefixes } : {}),
+    ...(minOpenSuffixes !== undefined ? { minOpenSuffixes } : {}),
+  };
   const staleWarning = engine.resolveBaseDetailed(baseName).staleBaseWarning;
   const res = await orchestrateCraftV2({
     engine,
@@ -142,6 +162,7 @@ export async function runCraftPlanV2Command(
     buyPriceEx: buyPriceEx ?? null,
     fracturedBaseBuyoutEx: fracturedBuyoutEx ?? null,
     fracturedTarget,
+    magicSeedBuyoutEx: magicSeedBuyoutEx ?? null,
     gateConfig: parseV2GateConfig(parsed.strings),
     finisher: parseFinisherSpec(parsed.strings),
     jackpotWhitelist: jp.doc,
@@ -208,41 +229,7 @@ export async function runCraftNextV2Command(
   args: readonly string[],
 ): Promise<number> {
   rejectLegacyCraftTarget(args);
-  const parsed = parseSubFlags(
-    args,
-    {
-      positionals: 1,
-      booleans: ["--clipboard", "--compare-market", "--compare-v1", "--jackpot"],
-      strings: [
-        "--text",
-        "--file",
-        "--base",
-        "--ilvl",
-        "--flex-min",
-        "--base-cost",
-        "--base-rarity",
-        "--base-stock",
-        "--buy-price",
-        "--fractured-buyout",
-        "--fractured-target",
-        "--step-gate",
-        "--fallback-k",
-        "--max-restarts",
-        "--max-clicks",
-        "--jackpot-file",
-        "--divine-prob",
-        "--corrupt-prob",
-        "--corrupt-cost",
-        "--finisher-label",
-        "--sims",
-        "--seed",
-        "--realm",
-        "--league",
-      ],
-      multiples: ["--want", "--flex", "--exclude", "--jackpot-resale"],
-    },
-    "craft next-v2",
-  );
+  const parsed = parseNextV2SubFlags(args);
 
   const wants = parsed.multiples.get("--want") ?? [];
   const flexRaw = parsed.multiples.get("--flex") ?? [];
@@ -316,11 +303,24 @@ export async function runCraftNextV2Command(
     engine,
   );
 
+  const nextMinOpenPrefixes = parseIntFlag(parsed.strings.get("--open-prefix"), "--open-prefix", {
+    min: 0,
+    max: 3,
+  });
+  const nextMinOpenSuffixes = parseIntFlag(parsed.strings.get("--open-suffix"), "--open-suffix", {
+    min: 0,
+    max: 3,
+  });
   const res = await orchestrateCraftV2({
     engine,
     baseName: rep.state.base.name,
     ilvl: rep.state.ilvl,
-    goalSet: { mustHave: wants, flexibleGroups: flexGroups },
+    goalSet: {
+      mustHave: wants,
+      flexibleGroups: flexGroups,
+      ...(nextMinOpenPrefixes !== undefined ? { minOpenPrefixes: nextMinOpenPrefixes } : {}),
+      ...(nextMinOpenSuffixes !== undefined ? { minOpenSuffixes: nextMinOpenSuffixes } : {}),
+    },
     startingState: rep.state,
     realm,
     pricer,
@@ -336,6 +336,10 @@ export async function runCraftNextV2Command(
         min: 0,
       }) ?? null,
     fracturedTarget: parsed.strings.get("--fractured-target")?.trim() || null,
+    magicSeedBuyoutEx:
+      parseStrictFloatFlag(parsed.strings.get("--magic-seed-buyout"), "--magic-seed-buyout", {
+        min: 0,
+      }) ?? null,
     gateConfig: parseV2GateConfig(parsed.strings),
     finisher: parseFinisherSpec(parsed.strings),
     jackpotWhitelist: jp.doc,
