@@ -44,7 +44,17 @@ async function handleCraftOdds(ctx: CliCommandContext, args: readonly string[]):
     args,
     {
       booleans: ["--outcomes", "--clipboard"],
-      strings: ["--base", "--ilvl", "--lever", "--text", "--file", "--realm", "--league"],
+      strings: [
+        "--base",
+        "--ilvl",
+        "--lever",
+        "--quality",
+        "--catalyst",
+        "--text",
+        "--file",
+        "--realm",
+        "--league",
+      ],
       multiples: ["--want", "--omen", "--exclude"],
     },
     "craft odds",
@@ -77,6 +87,13 @@ async function handleCraftOdds(ctx: CliCommandContext, args: readonly string[]):
       max: 100,
       fallback: 82,
     }) ?? 82;
+  const qualityArg = parseIntFlag(parsed.strings.get("--quality"), "--quality", {
+    min: 0,
+    max: 40,
+  });
+  const catalystArgRaw = parsed.strings.get("--catalyst")?.trim().toLowerCase();
+  const catalystArg =
+    catalystArgRaw !== undefined && catalystArgRaw.length > 0 ? catalystArgRaw : undefined;
   const lever = parsed.strings.get("--lever");
   const omens = parsed.multiples.get("--omen") ?? [];
   const excluded = parsed.multiples.get("--exclude") ?? [];
@@ -108,7 +125,11 @@ async function handleCraftOdds(ctx: CliCommandContext, args: readonly string[]):
       : createCraftingState(engine.resolveBase(baseName), ilvl, {
           rarity:
             lever !== undefined ? defaultRarityForLever(engine.resolveLever(lever)) : "NORMAL",
+          ...(qualityArg !== undefined ? { quality: qualityArg } : {}),
+          ...(catalystArg !== undefined ? { catalystTag: catalystArg } : {}),
         });
+  if (qualityArg !== undefined) state.quality = qualityArg;
+  if (catalystArg !== undefined) state.catalystTag = catalystArg;
   // After the input is read, so a missing --file is reported before an unknown --base.
   const stale = staleBaseFields(engine, baseName);
 
