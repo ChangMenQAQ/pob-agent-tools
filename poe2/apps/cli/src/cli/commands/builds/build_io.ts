@@ -20,7 +20,7 @@ import {
 import { resolveEngineRoot, resolveProxy } from "@pob4agents/updater";
 import { callDaemon } from "../../../daemon/index.js";
 import { parseSubFlags, resolveTargetSlot } from "../../args.js";
-import { resolveCliInput } from "../../clipboard.js";
+import { resolveCliInput, sanitizeClipboardBuildImportError } from "../../clipboard.js";
 import { pickLocalizedField, resolveDisplayLang } from "../../display_lang.js";
 import { emitCommandOutput } from "../../output.js";
 import type { CliCommandContext, CliCommandRegistry } from "../../types.js";
@@ -192,29 +192,7 @@ async function handleLoadCommand(ctx: CliCommandContext): Promise<number> {
         });
       } catch (err) {
         if (resolvedInput.fromClipboard && err instanceof AppError) {
-          if (err.code === "POE2-OFFLINE-BLOCKED") {
-            throw new AppError(
-              "POE2-OFFLINE-BLOCKED",
-              "OfflineBlocked",
-              "Network request blocked because offline mode is enabled (clipboard URL).",
-              { exitCode: EXIT_CODES.INVALID_ARGS },
-            );
-          }
-          if (
-            err.code === "POE2-IMPORT-ERROR" &&
-            err.details?.reason === "poe_ninja_overview_page_unsupported"
-          ) {
-            throw new AppError(
-              "POE2-IMPORT-ERROR",
-              "ImportError",
-              "Clipboard URL points to an unsupported poe.ninja page (R-08: no HTML scraping). Copy a single character URL or click 'Copy PoB Code' and run `pob2 load --clipboard`.",
-              {
-                exitCode: EXIT_CODES.INVALID_ARGS,
-                ...(err.hint !== undefined ? { hint: err.hint } : {}),
-                details: { reason: "poe_ninja_overview_page_unsupported" },
-              },
-            );
-          }
+          throw sanitizeClipboardBuildImportError(err);
         }
         throw err;
       }
@@ -339,7 +317,7 @@ export function registerBuildIoCommands(registry: CliCommandRegistry): void {
   registry.register({
     name: "load",
     summary:
-      "Load a PoE2 build (code, XML, @file, stdin, --clipboard, pobb.in/poe2db/poe.ninja/WeGame, or local Builds/*.xml).",
+      "Load a PoE2 build (code, XML, @file, stdin, --clipboard, pobb.in/poe2db/poe.ninja/solvedexile/WeGame, or local Builds/*.xml).",
     usage: "[<source>] [--clipboard] [--file <path>] [--target main|compare] [--builds-dir <dir>]",
     handler: handleLoadCommand,
   });
