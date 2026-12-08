@@ -33,7 +33,11 @@ export interface SspV2State {
   readonly nPref: number;
   readonly nSuff: number;
   readonly whittleState: WhittleSafetyCode;
-  /** Per-side safe-whittle bitmask: bit 0 = prefix junk strictly below prefix targets, bit 1 = suffix junk strictly below suffix targets. */
+  /**
+   * Per-side safe-whittle bitmask: bit 0 = prefix junk strictly below prefix targets, bit 1 = suffix
+   * junk strictly below suffix targets. Encoded and propagated, but currently only diagnostic: the
+   * `Whittling + Sinistral/Dextral Erasure` hyperedge it was built for is unverified and dropped.
+   */
   readonly sideWhittleMask?: number | undefined;
   /** Whether an existing junk affix belongs to a heavy-weight pool family (weight >= 2000). */
   readonly heavyPad: boolean;
@@ -251,6 +255,11 @@ export interface SspV2SolveOptions {
   /** User-supplied resale assumptions keyed by whitelist entry id; rejected if whitelist is absent. */
   readonly jackpotResaleOverridesEx?: Readonly<Record<string, number>> | null | undefined;
   readonly enableJackpot?: boolean | undefined;
+  /**
+   * Ex cost charged per Catalysing Exaltation for refilling 20% Catalyst Quality (default
+   * `DEFAULT_CATALYST_REFILL_COST_EX`; Catalysts have no PriceBook quote).
+   */
+  readonly catalystRefillCostEx?: number | undefined;
   readonly nSims?: number | undefined;
   readonly seed?: number | undefined;
 }

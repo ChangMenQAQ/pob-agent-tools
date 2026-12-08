@@ -164,6 +164,7 @@ export { inspectBasePool, inspectItemText } from "./item/inspector.js";
 
 export { ModPoolEngine } from "./pool/engine.js";
 export type { ParsedOmens } from "./pool/math.js";
+export { bossOmenAllowedOnBaseSlug } from "./pool/omen_validation.js";
 export {
   buildOmenCatalog,
   OMEN_UNMODELLED_REASONS,
@@ -222,6 +223,13 @@ export {
   parseGggCxSnapshot,
   parsePoeNinjaExchangePayload,
 } from "./price_book.js";
+export {
+  CATALYSING_EXALT_WEIGHT_PER_QUALITY,
+  CATALYST_REFILL_QUALITY,
+  catalysingModWeight,
+  catalysingWeightScalar,
+  DEFAULT_CATALYST_REFILL_COST_EX,
+} from "./rules/catalyst_rules.js";
 export type {
   BoneLevelFloors,
   CraftVersionRules,

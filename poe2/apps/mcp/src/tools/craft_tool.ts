@@ -111,6 +111,9 @@ async function executeCraftV2Mode(
       ...(args.magic_seed_buyout !== undefined
         ? { magicSeedBuyoutEx: args.magic_seed_buyout }
         : {}),
+      ...(args.catalyst_refill_cost !== undefined
+        ? { catalystRefillCostEx: args.catalyst_refill_cost }
+        : {}),
       nSims: args.sims ?? 200,
       seed: args.seed ?? 42,
     });
@@ -140,6 +143,9 @@ async function executeCraftV2Mode(
       ? { fracturedBaseBuyoutEx: args.fractured_buyout }
       : {}),
     ...(args.fractured_target !== undefined ? { fracturedTarget: args.fractured_target } : {}),
+    ...(args.catalyst_refill_cost !== undefined
+      ? { catalystRefillCostEx: args.catalyst_refill_cost }
+      : {}),
     nSims: args.sims ?? 200,
     seed: args.seed ?? 42,
   });

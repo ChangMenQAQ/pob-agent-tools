@@ -153,7 +153,7 @@ export function emulateHover(
   let parsedOmens: ReturnType<typeof validateAndParseOmens> | null = null;
   if (isLegal) {
     try {
-      parsedOmens = validateAndParseOmens(lever, omenEntries);
+      parsedOmens = validateAndParseOmens(lever, omenEntries, session.baseSlug);
     } catch (err) {
       isLegal = false;
       warnings.push(err instanceof Error ? err.message : String(err));

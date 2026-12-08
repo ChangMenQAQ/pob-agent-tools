@@ -58,6 +58,47 @@ const OMEN_COMPATIBILITY: Readonly<Record<string, OmenRule>> = {
   omen_of_corruption: { family: "vaal", expectedLabel: "Vaal Orb" },
 };
 
+/**
+ * Base slugs whose Desecration attempts accept a boss omen.
+ *
+ * Omen of the Liege / Blackblooded / Sovereign read "your next **Weapon or Jewellery**
+ * Desecration attempt will guarantee a random Amanamu/Kurgal/Ulaman modifier", so armour
+ * (Rib: Body Armours / Helmets / Gloves / Boots / Shields / Bucklers / Foci) and jewel /
+ * waystone bones are out of scope even though their desecrated pools do carry `boss_tag`
+ * modifiers (the guarantee is a property of the omen, not of the pool).
+ *
+ * Sceptres are deliberately absent: `modsview_weights.json.gz` carries zero `boss_tag`
+ * modifiers for them, so a boss omen there can only waste the omen. Quivers are absent too:
+ * they desecrate with Jawbones and do carry boss mods, but a quiver is not a weapon under the
+ * omen wording. Re-check both against the in-game omen text before widening this set.
+ */
+const BOSS_OMEN_BASE_SLUGS: ReadonlySet<string> = new Set([
+  "Claws",
+  "Daggers",
+  "Wands",
+  "One_Hand_Swords",
+  "One_Hand_Axes",
+  "One_Hand_Maces",
+  "Spears",
+  "Flails",
+  "Bows",
+  "Staves",
+  "Two_Hand_Swords",
+  "Two_Hand_Axes",
+  "Two_Hand_Maces",
+  "Quarterstaves",
+  "Crossbows",
+  "Talismans",
+  "Amulets",
+  "Rings",
+  "Belts",
+]);
+
+/** True when `baseSlug` legalises the Amanamu/Kurgal/Ulaman boss omens. */
+export function bossOmenAllowedOnBaseSlug(baseSlug: string): boolean {
+  return BOSS_OMEN_BASE_SLUGS.has(baseSlug);
+}
+
 function matchesLeverFamily(lever: LeverEntry, family: CompatibleLeverFamily): boolean {
   switch (family) {
     case "exalt":
@@ -87,11 +128,13 @@ function matchesLeverFamily(lever: LeverEntry, family: CompatibleLeverFamily): b
 
 /**
  * Validates that every omen entry is actually an omen, has no duplicates, has no
- * mutually exclusive side/boss/target conflicts, and is compatible with `lever`.
+ * mutually exclusive side/boss/target conflicts, is compatible with `lever`, and that boss
+ * omens are only used on a base whose desecration accepts them (`baseSlug`).
  */
 export function validateAndParseOmens(
   lever: LeverEntry,
   omenEntries: readonly LeverEntry[],
+  baseSlug: string,
 ): ParsedOmens {
   const seenIds = new Set<string>();
   let sideOmenName: string | null = null;
@@ -140,6 +183,14 @@ export function validateAndParseOmens(
     }
 
     if (om.omenBossConstraint !== null) {
+      if (!bossOmenAllowedOnBaseSlug(baseSlug)) {
+        throw new AppError(
+          "POE2-INVALID-ARGS",
+          "InvalidArgs",
+          `'${om.name}' only applies to Weapon or Jewellery Desecration; it cannot be used while desecrating '${baseSlug}'.`,
+          { exitCode: EXIT_CODES.INVALID_ARGS },
+        );
+      }
       if (bossOmenName !== null) {
         throw new AppError(
           "POE2-INVALID-ARGS",

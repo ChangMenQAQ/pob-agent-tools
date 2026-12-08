@@ -350,11 +350,11 @@ describe("@pob4agents/craft ssp_v2 standalone alternative engine", () => {
       true,
     );
 
-    // CastSpeedJewellery on Amulets/Rings is now calibrated to w=1000 via weights_overrides.json
+    // CastSpeedJewellery is calibrated per ladder via weights_overrides.json (ring 1000 / amulet 800)
     const ammyCast = engine
       .getModTiers("Amulets", "normal")
       .find((m) => m.modId === "CastSpeedJewellery6");
-    assert.ok(ammyCast !== undefined && ammyCast.weight === 1000);
+    assert.ok(ammyCast !== undefined && ammyCast.weight === 800);
 
     // Extreme low-weight warning + no improper-cycle trap on remaining w=1 placeholder (Quivers AdditionalArrow)
     const quiverLowW = solver.planCraftV2(

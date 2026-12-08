@@ -1006,12 +1006,14 @@
       "necromancy",
       "omen of light",
       "rare",
-      "reversibility"
+      "reversibility",
+      "boss omen base restriction",
+      "needs verification"
     ],
-    "poe1_or_stale_trap": "Assuming the Well of Souls only offers Abyssal/Desecrated modifiers, or assuming a Boss Omen restricts all 3 choices (giving 100% odds when a boss has <=3 mods).",
-    "poe2_live_rule": "0.5.5: a bone desecrates a Rare item (Jawbones weapons/quivers, Ribs armour, Collarbones jewellery, Preserved Cranium jewels, Preserved Vertebrae waystones) and unveils 3 choices. WITHOUT a boss omen the pool is the item's NORMAL affix pool PLUS the desecrated pool, so ordinary T1 affixes (resistance, cast speed, rarity) can be unveiled; Omen of Abyssal Echoes rerolls the 3 choices once and stacks with Sinistral/Dextral Necromancy. Omen of the Liege / Blackblooded / Sovereign guarantee 1 of the 3 choices comes from Amanamu / Kurgal / Ulaman's desecrated pool while the remaining 2 choices draw without replacement from the combined pool. Omen of Light + Orb of Annulment removes the desecrated mod with 100% certainty, making the bone loop reversible.",
+    "poe1_or_stale_trap": "Assuming the Well of Souls only offers Abyssal/Desecrated modifiers, assuming a Boss Omen restricts all 3 choices (giving 100% odds when a boss has <=3 mods), or expecting Omen of the Liege/Blackblooded/Sovereign to work on armour or jewel bones.",
+    "poe2_live_rule": "0.5.5: a bone desecrates a Rare item (Jawbones weapons/quivers, Ribs armour, Collarbones jewellery, Preserved Cranium jewels, Preserved Vertebrae waystones) and unveils 3 choices. WITHOUT a boss omen the pool is modelled as the item's NORMAL affix pool PLUS the desecrated pool, so ordinary T1 affixes (resistance, cast speed, rarity) can be unveiled; NEEDS VERIFICATION (待复核): a community log of 563 Preserved Collarbone unveils reports that at least one of the three choices is always desecration-only, which would make the flat combined pool too pessimistic for normal modifiers - the model is unchanged here on purpose. Omen of Abyssal Echoes rerolls the 3 choices once and stacks with Sinistral/Dextral Necromancy. Omen of the Liege / Blackblooded / Sovereign guarantee 1 of the 3 choices comes from Amanamu / Kurgal / Ulaman's desecrated pool while the remaining 2 choices draw without replacement from the combined pool; those three omens only apply to WEAPON or JEWELLERY desecration - armour (Rib) and jewel/waystone bones ignore them even though their desecrated pools do contain boss_tag mods, so a boss omen there is a legal-looking but wasted action and is rejected. Omen of Light + Orb of Annulment removes the desecrated mod with 100% certainty, making the bone loop reversible.",
     "formula_expr": "Unomened: 3 draws without replacement from Normal+Desecrated; Boss Omen: 1 draw from BossPool + 2 draws without replacement from (Normal+Desecrated)\\{slot1}",
-    "source_ref": "PoB2 v0.23.1 craft model (`desecrated_combined`, `exactBossOmenUnveilProb`); Craft of Exile PoE2 0.5.5.5; poe2db.tw ModsView",
+    "source_ref": "poe2db.tw Omen of the Liege / Blackblooded / Sovereign (\"your next Weapon or Jewellery Desecration attempt will guarantee a random Amanamu/Kurgal/Ulaman modifier\"); poe2db.tw ModsView desecrated pools (Rib bones do carry boss_tag mods); ModsView_weights body armour pool; PoB2 v0.23.1 craft model (`desecrated_combined`, `exactBossOmenUnveilProb`); community 563-sample Preserved Collarbone unveil log (待复核)",
     "patch_verified": "0.5.5"
   },
   {
@@ -1026,12 +1028,14 @@
       "amulet",
       "essence of the breach",
       "omen of catalysing exaltation",
-      "maximum quality"
+      "maximum quality",
+      "empirical estimate",
+      "unconfirmed"
     ],
-    "poe1_or_stale_trap": "Treating jewellery quality as a hard 20% cap, or expecting Omen of Catalysing Exaltation to keep the quality it consumes.",
-    "poe2_live_rule": "0.5.5: catalysts add quality to Rings/Amulets; each 1% quality raises matching-tag modifier VALUES by 1% (a 40% mana-quality ring shows +247 maximum Mana from a 176 roll). The +20% Maximum Quality mod (Essence of the Breach) raises the 20% base cap to 40%, and filled quality survives removing that essence. Omen of Catalysing Exaltation consumes ALL quality on use and converts it into a weight boost of x(1 + 0.20 * quality) for matching-tag mods on that Exalt (5x at 20%, 9x at 40%; calibrated against Craft of Exile PoE2 0.5.5.5), so refill before each boosted attempt and apply the final quality tag last.",
-    "formula_expr": "ModValue ~= Base * (1 + Quality/100); ExaltWeight = round(W * (1 + 0.20 * Quality))",
-    "source_ref": "Craft of Exile PoE2 0.5.5.5 emulator; poe2db.tw ModsView[EssenceBreach, Catalyst]; PoB2 craft model (`catalystScalar`)",
+    "poe1_or_stale_trap": "Treating jewellery quality as a hard 20% cap, expecting Omen of Catalysing Exaltation to keep the quality it consumes, or quoting its weight multiplier as a datamined/verified number (GGG has never published it).",
+    "poe2_live_rule": "0.5.5: catalysts add quality to Rings/Amulets; each 1% quality raises matching-tag modifier VALUES by 1% (a 40% mana-quality ring shows +247 maximum Mana from a 176 roll). The +20% Maximum Quality mod (Essence of the Breach) raises the 20% base cap to 40%, and filled quality survives removing that essence. Omen of Catalysing Exaltation consumes ALL quality on use and turns it into a weight boost for matching-tag mods on that Exalt. The multiplier itself is UNPUBLISHED by GGG (only the effect text exists), so `1 + 0.20 * Q` (5x at 20%, 9x at 40%) is a community/Craft of Exile calibration with `empirical_estimate` confidence: CoE's own constant is `catFullEffect = 0.2` applied at full 20% quality, which reads as a +20% swing (1.2x at 20%/1.4x at 40%) rather than 5x/9x. Treat solver catalyst routes as optimistic until in-game sampling settles it.",
+    "formula_expr": "ModValue ~= Base * (1 + Quality/100); ExaltWeight ~= round(W * (1 + 0.20 * Quality))  # unconfirmed community calibration (empirical_estimate), see CATALYSING_EXALT_WEIGHT_PER_QUALITY",
+    "source_ref": "poe2db.tw ModsView[EssenceBreach, Catalyst] for values/quality caps; weight multiplier unpublished (craft of exile PoE2 client constant `catFullEffect = 0.2`, packages/package.js); PoB2 craft model (`catalysingModWeight`); Patch 0.5.5",
     "patch_verified": "0.5.5"
   }
 ]

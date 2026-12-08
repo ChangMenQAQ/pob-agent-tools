@@ -7,13 +7,9 @@
  */
 
 import type { ModPoolEngine } from "../pool/engine.js";
-import { PriceBook } from "../price_book.js";
+import type { PriceBook } from "../price_book.js";
 import { percentileSorted, roundDecimals } from "../prng.js";
-import {
-  cloneCraftingState,
-  createCraftingState,
-  lowestConfidence,
-} from "../rules/state_helpers.js";
+import { lowestConfidence } from "../rules/state_helpers.js";
 import type { BaseItemEntry, WeightConfidence } from "../types.js";
 import {
   buildBidirectionalHypergraph,
@@ -32,7 +28,8 @@ import {
   type PolicyEvalOutput,
   solveWithStockEquilibrium,
 } from "./lagrangian_dual.js";
-import { OrderBookPriceModel } from "./orderbook_prices.js";
+import type { OrderBookPriceModel } from "./orderbook_prices.js";
+import { buildPlanContext } from "./plan_context.js";
 import {
   compileFinisher,
   extractPlaybookSteps,
@@ -47,24 +44,17 @@ import {
   solveProfileWithOptionalGate,
 } from "./policy_eval.js";
 import { V2PoolCache } from "./pool_cache.js";
-import {
-  craftingStateToV2State,
-  createFreshV2State,
-  resolveGoalSet,
-  validateNSims,
-  validateStartingStateMatch,
-} from "./state_codec.js";
-import {
-  DEFAULT_V2_GATE_CONFIG,
-  type GoalSetInput,
-  type HumanGateConfig,
-  type ResolvedGoalSet,
-  type RiskBadgeCode,
-  type SspV2PlanReport,
-  type SspV2ProfileId,
-  type SspV2RoutePlan,
-  type SspV2SolveOptions,
-  type StepRiskBadge,
+import { craftingStateToV2State, createFreshV2State, validateNSims } from "./state_codec.js";
+import type {
+  GoalSetInput,
+  HumanGateConfig,
+  ResolvedGoalSet,
+  RiskBadgeCode,
+  SspV2PlanReport,
+  SspV2ProfileId,
+  SspV2RoutePlan,
+  SspV2SolveOptions,
+  StepRiskBadge,
 } from "./types.js";
 
 interface BuiltProfileResult {
@@ -250,20 +240,6 @@ function buildRouteForProfile(
   };
 }
 
-function resolveGateConfig(cfg?: Partial<HumanGateConfig>): HumanGateConfig {
-  return {
-    stepProbGate: cfg?.stepProbGate ?? DEFAULT_V2_GATE_CONFIG.stepProbGate,
-    minFallbackActionsPerState:
-      cfg?.minFallbackActionsPerState ?? DEFAULT_V2_GATE_CONFIG.minFallbackActionsPerState,
-    maxExpectedRestarts: cfg?.maxExpectedRestarts ?? DEFAULT_V2_GATE_CONFIG.maxExpectedRestarts,
-    maxExpectedClicks: cfg?.maxExpectedClicks ?? DEFAULT_V2_GATE_CONFIG.maxExpectedClicks,
-    secondaryMaxExpectedRestarts:
-      cfg?.secondaryMaxExpectedRestarts ?? DEFAULT_V2_GATE_CONFIG.secondaryMaxExpectedRestarts,
-    secondaryMaxExpectedClicks:
-      cfg?.secondaryMaxExpectedClicks ?? DEFAULT_V2_GATE_CONFIG.secondaryMaxExpectedClicks,
-  };
-}
-
 function solveAllProfiles(
   graph: PrunedHypergraph,
   bEntry: BaseItemEntry,
@@ -356,6 +332,7 @@ function buildGraphInfeasibleResult(args: {
           args.goalSet,
           args.priceModel,
           quotePool,
+          { catalystRefillCostEx: args.options?.catalystRefillCostEx },
         );
   const fracComp =
     fracBuyoutEx !== null && fracBuyoutEx > 0
@@ -448,48 +425,21 @@ export class CraftSspV2Solver {
     goalInput: GoalSetInput,
     options?: SspV2SolveOptions,
   ): SspV2PlanReport {
-    const bEntry = typeof base === "string" ? this.engine.resolveBase(base) : base;
-    const gate = resolveGateConfig(options?.gateConfig);
-
-    const pb =
-      options?.priceBook ??
-      PriceBook.build(
-        options?.currencyPricesEx,
-        options?.excluded !== undefined && options.excluded !== null
-          ? { excluded: options.excluded }
-          : undefined,
-      );
-    const priceModel = new OrderBookPriceModel(pb, options?.stockDepth, options?.baseStockCount);
-    const callerSuppliedStart =
-      options?.startingState !== undefined && options.startingState !== null;
-    if (callerSuppliedStart) {
-      validateStartingStateMatch(options.startingState, bEntry, ilvl);
-    }
     const {
-      resolved: goalSet,
+      bEntry,
+      gate,
+      priceBook: pb,
+      priceModel,
+      callerSuppliedStart,
+      goalSet,
       mustHaveLabels,
       flexibleSummaries,
-    } = resolveGoalSet(this.engine, bEntry.poe2dbSlug, ilvl, goalInput, {
-      maxPrefixes: bEntry.maxPrefixes,
-      maxSuffixes: bEntry.maxSuffixes,
-    });
-    const startCrafting = callerSuppliedStart
-      ? cloneCraftingState(options.startingState)
-      : createCraftingState(bEntry, ilvl, { rarity: "NORMAL" });
-
-    const normalPool = this.engine.getModTiers(bEntry.poe2dbSlug, "normal");
-    const jackpotPool = compileJackpotPoolForBase(
-      options?.jackpotWhitelist,
-      options?.enableJackpot === true,
-      bEntry.poe2dbSlug,
+      startCrafting,
       normalPool,
-      goalSet.allTargets,
-      options?.jackpotResaleOverridesEx,
-      this.engine.patch,
-    );
-
-    const cache = new V2PoolCache(this.engine, bEntry, ilvl, goalSet, priceModel, jackpotPool);
-    const baseCostEx = options?.baseCostEx ?? 2.0;
+      jackpotPool,
+      cache,
+      baseCostEx,
+    } = buildPlanContext(this.engine, base, ilvl, goalInput, options);
 
     const startV2 = craftingStateToV2State(startCrafting, goalSet, cache.modWeightsById);
     const graph = buildBidirectionalHypergraph(

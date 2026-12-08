@@ -6,20 +6,27 @@
  */
 
 import type { ModPoolEngine } from "../pool/engine.js";
+import { bossOmenAllowedOnBaseSlug } from "../pool/omen_validation.js";
 import {
   exactBossOmenUnveilProb,
   exactThreeChoiceUnveilProb,
   filterPoolWithFamilyExemption,
 } from "../pool/outcomes.js";
+import { catalysingModWeight, DEFAULT_CATALYST_REFILL_COST_EX } from "../rules/catalyst_rules.js";
 import { lowestConfidence } from "../rules/state_helpers.js";
 import type { BaseItemEntry, LeverEntry, ModEntry, WeightConfidence } from "../types.js";
 import type { CompiledJackpotPool } from "./jackpot_whitelist.js";
 import type { OrderBookPriceModel } from "./orderbook_prices.js";
-import { buildAddTransitions, mergeTransitions, type V2AddProbs } from "./pool_transitions.js";
+import {
+  buildAddTransitions,
+  isUnitDistribution,
+  mergeTransitions,
+  type V2AddProbs,
+} from "./pool_transitions.js";
 import { HEAVY_PAD_WEIGHT_THRESHOLD } from "./state_codec.js";
 import type { ResolvedGoalSet } from "./types.js";
 
-export { buildAddTransitions, mergeTransitions, type V2AddProbs };
+export { buildAddTransitions, isUnitDistribution, mergeTransitions, type V2AddProbs };
 
 const JAWBONE_SLUGS: ReadonlySet<string> = new Set([
   "Claws",
@@ -112,6 +119,8 @@ export class V2PoolCache {
   readonly matchingPerfEssences = new Map<number, LeverEntry[]>();
   readonly relevantBossOmens: readonly RelevantBossOmen[];
   readonly relevantCatalystTags: readonly RelevantCatalystTag[];
+  /** Ex cost of one 20-catalyst refill charged on every Catalysing Exaltation hyperedge. */
+  readonly catalystRefillCostEx: number;
   readonly minTargetReqLevel: number;
   readonly targetMinReqLevelByIdx: readonly number[];
   readonly modWeightsById: ReadonlyMap<string, number>;
@@ -131,6 +140,7 @@ export class V2PoolCache {
     goalSet: ResolvedGoalSet,
     priceModel: OrderBookPriceModel,
     jackpot: CompiledJackpotPool,
+    opts?: { readonly catalystRefillCostEx?: number | undefined },
   ) {
     this.engine = engine;
     this.base = base;
@@ -138,6 +148,11 @@ export class V2PoolCache {
     this.goalSet = goalSet;
     this.priceModel = priceModel;
     this.jackpot = jackpot;
+    const refill = opts?.catalystRefillCostEx;
+    this.catalystRefillCostEx =
+      refill !== undefined && Number.isFinite(refill) && refill >= 0
+        ? refill
+        : DEFAULT_CATALYST_REFILL_COST_EX;
     this.normalPool = engine.getModTiers(base.poe2dbSlug, "normal");
     this.desecratedPool = engine.getModTiers(base.poe2dbSlug, "desecrated");
     this.effectiveTags = new Set<string>([...base.tags, "default"]);
@@ -171,19 +186,23 @@ export class V2PoolCache {
     this.minTargetReqLevel = minTargetLvl;
 
     const bossMap = new Map<string, { readonly indices: number[]; hasP: boolean; hasS: boolean }>();
-    for (let i = 0; i < goalSet.allTargets.length; i += 1) {
-      const t = goalSet.allTargets[i];
-      if (t === undefined) continue;
-      for (const m of t.matchingEntries) {
-        if (m.sourcePool !== "desecrated" || m.bossTag === null || m.requiredLevel > ilvl) {
-          continue;
+    // Boss omens only exist for Weapon/Jewellery Desecration: on armour/jewel bases the game
+    // ignores them, so `relevantBossOmens` must stay empty instead of emitting an illegal branch.
+    if (bossOmenAllowedOnBaseSlug(base.poe2dbSlug)) {
+      for (let i = 0; i < goalSet.allTargets.length; i += 1) {
+        const t = goalSet.allTargets[i];
+        if (t === undefined) continue;
+        for (const m of t.matchingEntries) {
+          if (m.sourcePool !== "desecrated" || m.bossTag === null || m.requiredLevel > ilvl) {
+            continue;
+          }
+          if (BOSS_TAG_TO_OMEN[m.bossTag] === undefined) continue;
+          const cur = bossMap.get(m.bossTag) ?? { indices: [], hasP: false, hasS: false };
+          if (!cur.indices.includes(i)) cur.indices.push(i);
+          if (m.affixSide === "prefix") cur.hasP = true;
+          else if (m.affixSide === "suffix") cur.hasS = true;
+          bossMap.set(m.bossTag, cur);
         }
-        if (BOSS_TAG_TO_OMEN[m.bossTag] === undefined) continue;
-        const cur = bossMap.get(m.bossTag) ?? { indices: [], hasP: false, hasS: false };
-        if (!cur.indices.includes(i)) cur.indices.push(i);
-        if (m.affixSide === "prefix") cur.hasP = true;
-        else if (m.affixSide === "suffix") cur.hasS = true;
-        bossMap.set(m.bossTag, cur);
       }
     }
     this.relevantBossOmens = [...bossMap.entries()].map(([bossTag, info]) => ({
@@ -307,7 +326,7 @@ export class V2PoolCache {
     const mods = filterPoolWithFamilyExemption(preMods, this.ilvl, floor);
     const weightOf = (m: ModEntry): number =>
       catalystTag !== null && catalystQuality > 0 && m.modTags.includes(catalystTag)
-        ? Math.round(m.weight * (1.0 + catalystQuality * 0.2))
+        ? catalysingModWeight(m.weight, catalystQuality)
         : m.weight;
     let rawTotW = 0;
     for (const m of mods) rawTotW += weightOf(m);
@@ -422,6 +441,7 @@ export class V2PoolCache {
       jackpotAvgResaleEx: jpW > 0 ? jpResaleWeighted / jpW : 0,
       jackpotOutcomes,
       confidence: conf,
+      guaranteedModId: null,
     };
     this.normalCache.set(key, res);
     return res;
@@ -487,6 +507,7 @@ export class V2PoolCache {
         jackpotAvgResaleEx: 0,
         jackpotOutcomes: [],
         confidence: "empirical_estimate",
+        guaranteedModId: null,
       };
       this.desecrateCache.set(key, emptyRes);
       return emptyRes;
@@ -545,13 +566,15 @@ export class V2PoolCache {
       }
     }
     const ntScale = nonTargetTotW > 0 ? rem / nonTargetTotW : 0;
-    const conf: WeightConfidence =
-      bossTag !== null &&
-      bossElig.length === 1 &&
-      bossElig[0] !== undefined &&
-      cumIds.has(bossElig[0][0].modId)
-        ? "exact_deterministic"
+    // Confidence reflects the weight provenance of the offered pool (desecrated weights are
+    // community estimates), not whether the boss slot happens to be a guaranteed hit; that
+    // determinism is surfaced through `guaranteedModId` and the caller's note.
+    const conf =
+      elig.length > 0
+        ? lowestConfidence(elig.map(([m]) => m.weightConfidence))
         : "empirical_estimate";
+    const guaranteedModId =
+      bossTag !== null && bossElig.length === 1 ? (bossElig[0]?.[0].modId ?? null) : null;
     const res: V2AddProbs = {
       hitProbs,
       missPrefLowLvl: ntPLow * ntScale,
@@ -567,6 +590,7 @@ export class V2PoolCache {
       jackpotAvgResaleEx: 0,
       jackpotOutcomes: [],
       confidence: conf,
+      guaranteedModId,
     };
     this.desecrateCache.set(key, res);
     return res;

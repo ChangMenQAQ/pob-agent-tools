@@ -91,6 +91,13 @@ const CRAFT_AND_ITEM_FLAT_SCHEMA = z
       .min(0)
       .optional()
       .describe("Optional clean base cost in Ex (craft_plan_v2)."),
+    catalyst_refill_cost: z
+      .number()
+      .min(0)
+      .optional()
+      .describe(
+        "Optional Ex cost per 20% Catalyst refill charged on Catalysing Exaltation steps (craft_plan_v2 / craft_next_v2; default 8 Ex).",
+      ),
     fractured_buyout: z
       .number()
       .min(0)
@@ -206,6 +213,7 @@ export type CraftAndItemArgs =
       readonly fractured_buyout?: number | undefined;
       readonly fractured_target?: string | undefined;
       readonly magic_seed_buyout?: number | undefined;
+      readonly catalyst_refill_cost?: number | undefined;
       readonly open_prefix?: number | undefined;
       readonly open_suffix?: number | undefined;
       readonly sims?: number | undefined;
@@ -221,6 +229,7 @@ export type CraftAndItemArgs =
       readonly buy_price?: number | undefined;
       readonly fractured_buyout?: number | undefined;
       readonly fractured_target?: string | undefined;
+      readonly catalyst_refill_cost?: number | undefined;
       readonly open_prefix?: number | undefined;
       readonly open_suffix?: number | undefined;
       readonly sims?: number | undefined;
@@ -268,6 +277,7 @@ const ALLOWED_CRAFT_KEYS_BY_MODE: Readonly<Record<CraftMode, ReadonlySet<string>
     "fractured_buyout",
     "fractured_target",
     "magic_seed_buyout",
+    "catalyst_refill_cost",
     "open_prefix",
     "open_suffix",
     "sims",
@@ -283,6 +293,7 @@ const ALLOWED_CRAFT_KEYS_BY_MODE: Readonly<Record<CraftMode, ReadonlySet<string>
     "buy_price",
     "fractured_buyout",
     "fractured_target",
+    "catalyst_refill_cost",
     "open_prefix",
     "open_suffix",
     "sims",
@@ -345,6 +356,7 @@ export function validateCraftAndItemArgs(raw: CraftAndItemRawArgs): CraftAndItem
         fractured_buyout: raw.fractured_buyout,
         fractured_target: raw.fractured_target,
         magic_seed_buyout: raw.magic_seed_buyout,
+        catalyst_refill_cost: raw.catalyst_refill_cost,
         open_prefix: raw.open_prefix,
         open_suffix: raw.open_suffix,
         sims: raw.sims,
@@ -361,6 +373,7 @@ export function validateCraftAndItemArgs(raw: CraftAndItemRawArgs): CraftAndItem
         buy_price: raw.buy_price,
         fractured_buyout: raw.fractured_buyout,
         fractured_target: raw.fractured_target,
+        catalyst_refill_cost: raw.catalyst_refill_cost,
         open_prefix: raw.open_prefix,
         open_suffix: raw.open_suffix,
         sims: raw.sims,

@@ -434,7 +434,7 @@ export function evaluateActionImpl(
       `${lever.name} has max item level ${lever.maxItemLevel}, got ilvl=${state.ilvl}`,
     );
   }
-  const p = validateAndParseOmens(lever, omenEntries);
+  const p = validateAndParseOmens(lever, omenEntries, state.base.poe2dbSlug);
   const floor = lever.minModLevelFloor ?? 1;
 
   if (

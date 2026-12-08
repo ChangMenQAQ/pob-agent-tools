@@ -384,7 +384,9 @@ export function buildBuyVsCraftOutcome(args: BuildBuyVsCraftArgs): {
   const fracBuyoutEx = options?.fracturedBaseBuyoutEx ?? null;
   let verdictProf = primaryProf;
   if (jackpotPool.valuationSource === "user_assumption") {
-    const noJpCache = new V2PoolCache(engine, bEntry, ilvl, goalSet, priceModel, noJpPool);
+    const noJpCache = new V2PoolCache(engine, bEntry, ilvl, goalSet, priceModel, noJpPool, {
+      catalystRefillCostEx: options?.catalystRefillCostEx,
+    });
     const noJpGraph = buildBidirectionalHypergraph(
       startV2,
       createFreshV2State(),
@@ -454,7 +456,9 @@ export function buildBuyVsCraftOutcome(args: BuildBuyVsCraftArgs): {
   const noJpCache =
     noJpPool === jackpotPool
       ? cache
-      : new V2PoolCache(engine, bEntry, ilvl, goalSet, priceModel, noJpPool);
+      : new V2PoolCache(engine, bEntry, ilvl, goalSet, priceModel, noJpPool, {
+          catalystRefillCostEx: options?.catalystRefillCostEx,
+        });
   const solveSub = (g: PrunedHypergraph, bEx: number) =>
     solveSubGraphCost(g, bEx, verdictProf, minClicksProf, gate, finisher);
   const fracturedComparison: FracturedComparisonInfo | null =

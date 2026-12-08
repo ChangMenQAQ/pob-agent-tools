@@ -22,6 +22,19 @@ export interface V2AddProbs {
   readonly jackpotAvgResaleEx: number;
   readonly jackpotOutcomes: ReadonlyArray<readonly [number, number]>;
   readonly confidence: import("../types.js").WeightConfidence;
+  /**
+   * Mod id a boss omen is guaranteed to offer (its slot draws from a single-mod boss pool), or
+   * null. Kept out of `confidence` so "weight source is exact" and "this outcome is certain"
+   * stay separate signals.
+   */
+  readonly guaranteedModId?: string | null;
+}
+
+/** True when a transition list sums to 1 (within 1e-6); never silently renormalize a gap away. */
+export function isUnitDistribution(items: ReadonlyArray<readonly [SspV2State, number]>): boolean {
+  let tot = 0;
+  for (const [, p] of items) tot += p;
+  return Math.abs(tot - 1.0) <= 1e-6;
 }
 
 export function mergeTransitions(

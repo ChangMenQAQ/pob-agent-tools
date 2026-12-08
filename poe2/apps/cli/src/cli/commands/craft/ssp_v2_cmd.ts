@@ -73,6 +73,11 @@ export async function runCraftPlanV2Command(
   const baseCostEx = parseStrictFloatFlag(parsed.strings.get("--base-cost"), "--base-cost", {
     min: 0,
   });
+  const catalystRefillCostEx = parseStrictFloatFlag(
+    parsed.strings.get("--catalyst-refill-cost"),
+    "--catalyst-refill-cost",
+    { min: 0 },
+  );
   const baseRarity = parseBaseRarityFlag(parsed.strings.get("--base-rarity"));
   const baseStockCount = parseIntFlag(parsed.strings.get("--base-stock"), "--base-stock", {
     min: 0,
@@ -168,6 +173,7 @@ export async function runCraftPlanV2Command(
     jackpotWhitelist: jp.doc,
     jackpotResaleOverridesEx: jpResale,
     enableJackpot: jp.enabled,
+    catalystRefillCostEx,
     compareWithV1: compareV1,
     nSims,
     seed,
@@ -345,6 +351,11 @@ export async function runCraftNextV2Command(
     jackpotWhitelist: jp.doc,
     jackpotResaleOverridesEx: jpResale,
     enableJackpot: jp.enabled,
+    catalystRefillCostEx: parseStrictFloatFlag(
+      parsed.strings.get("--catalyst-refill-cost"),
+      "--catalyst-refill-cost",
+      { min: 0 },
+    ),
     compareWithV1: parsed.booleans.get("--compare-v1") === true,
     nSims:
       parseIntFlag(parsed.strings.get("--sims"), "--sims", {

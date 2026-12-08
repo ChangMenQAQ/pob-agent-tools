@@ -200,7 +200,7 @@ function compilePlaybookSteps(
     }
     if (omenValid) {
       try {
-        validateAndParseOmens(lever, omenEntries);
+        validateAndParseOmens(lever, omenEntries, bEntry.poe2dbSlug);
       } catch (err) {
         issues.push({
           stepId: step.id,

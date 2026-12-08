@@ -87,6 +87,11 @@ export interface NextStepOutcomesReport {
   readonly familyCount: number;
   readonly probabilitySum: number;
   readonly weightConfidence: WeightConfidence;
+  /**
+   * Mod id the boss omen slot is guaranteed to offer (uniform draw over a single-mod boss pool),
+   * i.e. a "必中" fact kept separate from `weightConfidence`, which only tracks weight provenance.
+   */
+  readonly deterministicBossSlotModId: string | null;
   readonly outcomes: readonly OutcomeFamilyEntry[];
 }
 
@@ -314,12 +319,13 @@ export function computeNextStepOutcomes(
       `${lever.name} has max item level ${lever.maxItemLevel}, got ilvl=${state.ilvl}`,
     );
   }
-  const parsed = validateAndParseOmens(lever, omenEntries);
+  const parsed = validateAndParseOmens(lever, omenEntries, state.base.poe2dbSlug);
   const floor = lever.minModLevelFloor ?? 1;
 
   let outcomes: OutcomeFamilyEntry[] = [];
   let totW = 0;
   let conf: WeightConfidence = "unmeasured";
+  let deterministicBossSlotModId: string | null = null;
 
   if (CRAFTED_LEVER_CATEGORIES.has(lever.category)) {
     const forced = eng.lookupForcedModEntry(state.base, lever);
@@ -369,10 +375,17 @@ export function computeNextStepOutcomes(
     );
     outcomes = grouped.outcomes;
     totW = grouped.totalWeight;
+    // Confidence tracks the weight provenance of every mod that can be offered, never whether
+    // the boss slot happens to be a guaranteed hit (that determinism is reported separately).
+    const unveilWeights = bossElig === undefined ? combinedElig : [...combinedElig, ...bossElig];
     conf =
-      bossElig !== undefined && bossElig.length === 1
-        ? "exact_deterministic"
-        : "empirical_estimate";
+      unveilWeights.length > 0
+        ? lowestConfidence(unveilWeights.map(([m]) => m.weightConfidence))
+        : "unmeasured";
+    deterministicBossSlotModId =
+      parsed.bossConstraint !== null && bossElig !== undefined && bossElig.length === 1
+        ? (bossElig[0]?.[0].modId ?? null)
+        : null;
   } else if (lever.name.includes("Chaos Orb")) {
     if (state.rarity !== "RARE") {
       throw new Error(`${lever.name} requires a RARE item (got ${state.rarity}).`);
@@ -411,6 +424,9 @@ export function computeNextStepOutcomes(
     outcomes = grouped.outcomes;
     totW = grouped.totalWeight;
     conf = elig.length > 0 ? lowestConfidence(elig.map(([m]) => m.weightConfidence)) : "unmeasured";
+    // Consumed catalyst quality rides on an unpublished weight scalar, so those odds can never
+    // claim a verified weight source.
+    if (parsed.hasCatalyst) conf = lowestConfidence([conf, "empirical_estimate"]);
   }
 
   let probSum = 0;
@@ -429,6 +445,7 @@ export function computeNextStepOutcomes(
     familyCount: outcomes.length,
     probabilitySum: Math.round(probSum * 1e6) / 1e6,
     weightConfidence: conf,
+    deterministicBossSlotModId,
     outcomes,
   };
 }

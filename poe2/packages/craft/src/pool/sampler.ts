@@ -108,7 +108,7 @@ export function sampleTransitionImpl(
   const omenEntries = (omens ?? []).map((o) => eng.resolveLever(o));
   const nxt = cloneCraftingState(state);
   if (nxt.corrupted || nxt.sanctified) return nxt;
-  const p = validateAndParseOmens(lever, omenEntries);
+  const p = validateAndParseOmens(lever, omenEntries, state.base.poe2dbSlug);
   const floor = lever.minModLevelFloor ?? 1;
 
   if (lever.name.includes("Transmutation") && nxt.rarity === "NORMAL") {

@@ -7,6 +7,7 @@
 import { CraftDataStore } from "../catalog/data_store.js";
 import type { CraftingDataCatalog } from "../catalog/schemas.js";
 import type { Xorshift64Star } from "../prng.js";
+import { catalysingModWeight } from "../rules/catalyst_rules.js";
 import {
   blockedFamiliesOf,
   effectiveTagsOf,
@@ -151,8 +152,8 @@ export class ModPoolEngine implements PoolActionHost {
           state.quality > 0 &&
           mod.modTags.includes(state.catalystTag)
         ) {
-          // Calibrated against Craft of Exile PoE2 0.5.5.5: +20% weight per 1% matching Catalyst Quality (5x at 20%, 9x at 40%).
-          w = Math.round(w * (1.0 + state.quality * 0.2));
+          // Community/CoE-calibrated scalar (see `rules/catalyst_rules.ts`); unpublished by GGG.
+          w = catalysingModWeight(w, state.quality);
         }
         out.push([mod, w]);
       }

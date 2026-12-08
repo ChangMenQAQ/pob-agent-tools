@@ -1,28 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /**
  * High-end PoE2 crafting hyperedges for CraftSolver v2 (`ssp_v2`):
- * - Omen of Catalysing Exaltation (20% jewellery catalyst quality -> 5x tag weight)
+ * - Omen of Catalysing Exaltation (consumed jewellery catalyst quality -> tag weight boost)
  * - Omen of Greater Exaltation (exact 2-draw Exalted Orb composition)
  * - Essence of the Abyss (6th-mod Mark isolation -> 0%-risk Bone replacement)
- * - Per-side Whittling + Sinistral/Dextral Erasure (cross-side target protection)
  * - Orb of Alchemy 4-mod Rare opener
  * Pure isomorphic module (0 node:* imports, 0 coupling to `mdp/*`).
+ *
+ * NOT modelled: `Omen of Whittling` + `Omen of Sinistral/Dextral Erasure` on one Chaos Orb.
+ * No source confirms the two omens can be armed together, or that the removal then narrows to
+ * the lowest-level affix *of that side*; Craft of Exile's PoE2 calculator never even offers
+ * Whittling/Erasure for chaos (`omensActiveInCalculator` in its `packages/package.js`), so the
+ * "same-side lowest level, 100% safe" hyperedge was unverifiable and is dropped instead of
+ * silently inflating solver routes.
  */
 
-import { CHAOS_ORB_FLOORS, CRAFT_VERSION_RULES, EXALT_ORB_FLOORS } from "../rules/version_rules.js";
+import { CATALYST_REFILL_QUALITY } from "../rules/catalyst_rules.js";
+import { lowestConfidence } from "../rules/state_helpers.js";
+import { CRAFT_VERSION_RULES, EXALT_ORB_FLOORS } from "../rules/version_rules.js";
 import type { AffixSide, WeightConfidence } from "../types.js";
 import type { PushLeverFn } from "./action_pruning.js";
 import {
   boneFamilyForBaseSlug,
   buildAddTransitions,
+  isUnitDistribution,
   mergeTransitions,
   type V2PoolCache,
 } from "./pool_cache.js";
 import { countJunkSides, encodeV2State } from "./state_codec.js";
 import type { SspV2State } from "./types.js";
-
-/** Baseline catalyst refill cost (20 catalysts for 20% quality on Ring/Amulet, in Ex). */
-const CATALYST_20_REFILL_COST_EX = 8.0;
 
 /** Compose N sequential normal-pool add draws (used for Greater Exaltation=2 and Orb of Alchemy=4). */
 function composeMultiNormalDraws(
@@ -121,7 +127,8 @@ export function appendCatalysingAndGreaterExalt(
   const openS = openSCount > 0;
   if (!openP && !openS) return;
 
-  // 1. Omen of Catalysing Exaltation (20% matching catalyst quality -> 5x tag weight on Rings/Amulets)
+  // 1. Omen of Catalysing Exaltation (consumed matching catalyst quality -> tag weight boost)
+  const refillCostEx = cache.catalystRefillCostEx;
   if (cache.relevantCatalystTags.length > 0) {
     for (const cat of cache.relevantCatalystTags) {
       if (!cat.targetIndices.some((i) => (st.hitMask & (1 << i)) === 0)) continue;
@@ -150,13 +157,21 @@ export function appendCatalysingAndGreaterExalt(
             "RARE",
             false,
             cat.tag,
-            20,
+            CATALYST_REFILL_QUALITY,
           );
           const trans = buildAddTransitions(st, freshState, goalSet, probs);
-          pushLever(lname, omens, trans, probs.confidence, {
-            extraCurrencyCostEx: CATALYST_20_REFILL_COST_EX,
-            note: `20% ${cat.tag} 催化剂品质 + 催化崇高预兆（5x 标签权重，消耗品质含约 ${CATALYST_20_REFILL_COST_EX} Ex 催化剂补涂成本）`,
-          });
+          pushLever(
+            lname,
+            omens,
+            trans,
+            // The weight scalar is an unpublished community calibration, so a catalyst-boosted
+            // action can never be more confident than `empirical_estimate`.
+            lowestConfidence([probs.confidence, "empirical_estimate"]),
+            {
+              extraCurrencyCostEx: refillCostEx,
+              note: `消耗 ${CATALYST_REFILL_QUALITY}% ${cat.tag} 催化剂品质 + 催化崇高预兆（权重标量为社区/CoE 校准值，另计 ${refillCostEx.toFixed(2)} Ex 催化剂补涂成本）`,
+            },
+          );
         }
       }
     }
@@ -222,6 +237,9 @@ export function appendAbyssMarkActions(
         if (t.affixSide !== side) continue;
         dist.push([{ ...st, hitMask: st.hitMask & ~(1 << i), hasAbyssMark: true }, 1.0 / remTot]);
       }
+      // A non-target, non-junk affix on that side (crafted/desecrated filler) has no branch here;
+      // never let a distribution summing to < 1 leak an under-counted cost into the solver.
+      if (!isUnitDistribution(dist)) continue;
       pushLever("Essence of the Abyss", omens, mergeTransitions(dist), "exact_deterministic", {
         note: `深渊精华 + ${omens[0]}：将${side === "prefix" ? "前缀" : "后缀"}废词转为深渊领主之印，供后续骨头零风险定点替换`,
       });
@@ -272,51 +290,6 @@ export function appendAbyssMarkActions(
       const trans = buildAddTransitions(sub, freshState, goalSet, probs, { setDesecrated: true });
       pushLever(boneSpec.name, omens, trans, probs.confidence, {
         note: "骨头 100% 定点吞掉深渊领主之印（零误伤其余 5 词）",
-      });
-    }
-  }
-}
-
-export function appendPerSideWhittleActions(
-  st: SspV2State,
-  freshState: SspV2State,
-  cache: V2PoolCache,
-  pushLever: PushLeverFn,
-): void {
-  const sideW = st.sideWhittleMask ?? 0;
-  if (sideW === 0) return;
-  const { base, goalSet } = cache;
-  const { junkP, junkS } = countJunkSides(st, goalSet);
-  const junkTot = junkP + junkS;
-  const configs: ReadonlyArray<readonly [boolean, string, number]> = [
-    ...((sideW & 1) !== 0 && junkP > 0
-      ? ([[true, "Omen of Sinistral Erasure", junkP]] as const)
-      : []),
-    ...((sideW & 2) !== 0 && junkS > 0
-      ? ([[false, "Omen of Dextral Erasure", junkS]] as const)
-      : []),
-  ];
-  for (const [remP, erasureOmen] of configs) {
-    const nextJunk = junkTot - 1;
-    const sub: SspV2State = {
-      ...st,
-      nPref: st.nPref - (remP ? 1 : 0),
-      nSuff: st.nSuff - (remP ? 0 : 1),
-      whittleState: nextJunk > 0 ? 3 : 0,
-      sideWhittleMask: sideW & ~(remP ? 1 : 2),
-      heavyPad: nextJunk > 0 ? st.heavyPad : false,
-    };
-    for (const [lname, floor] of CHAOS_ORB_FLOORS) {
-      const probs = cache.normalAddProbs(
-        sub.nPref < base.maxPrefixes,
-        sub.nSuff < base.maxSuffixes,
-        floor,
-        sub.hitMask,
-        sub.heavyPad,
-      );
-      const trans = buildAddTransitions(sub, freshState, goalSet, probs);
-      pushLever(lname, ["Omen of Whittling", erasureOmen], trans, probs.confidence, {
-        note: `分侧削切（Whittling + ${erasureOmen}）：100% 精准剔除${remP ? "前缀" : "后缀"}低需求等级废词，跨侧保护对侧低级毕业词`,
       });
     }
   }

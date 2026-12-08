@@ -214,13 +214,22 @@ describe("PoE2 craft hardening: omen validation, exact pool math, overrides & ss
     assert.equal(sampled2.mods.length, 6);
   });
 
-  it("calibrates CastSpeedJewellery=1000, downgrades remaining w=1 placeholders to unmeasured, supports Cranium/Vertebrae & Catalysing 1+0.20*Q", () => {
+  it("calibrates CastSpeedJewellery ladder weights per CoE data, downgrades remaining w=1 placeholders to unmeasured, supports Cranium/Vertebrae & Catalysing 1+0.20*Q", () => {
+    // Craft of Exile PoE2 data: one weight per tier of the ladder -> 1000 on rings, 800 on amulets.
     const ringCast = engine
       .getModTiers("Rings", "normal")
       .filter((m) => m.familyId === "IncreasedCastSpeed");
     assert.equal(ringCast.length, 5);
     assert.ok(
-      ringCast.every((m) => m.weight === 1000 && m.weightConfidence === "empirical_estimate"),
+      ringCast.every((m) => m.weight === 1000 && m.weightConfidence === "verified_community"),
+    );
+    const amuletCast = engine
+      .getModTiers("Amulets", "normal")
+      .filter((m) => m.familyId === "IncreasedCastSpeed");
+    assert.equal(amuletCast.length, 6);
+    assert.ok(
+      amuletCast.every((m) => m.weight === 800 && m.weightConfidence === "verified_community"),
+      "Amulet cast-speed ladder must not be flattened onto the ring 1000 weight",
     );
 
     const quiverArrows = engine

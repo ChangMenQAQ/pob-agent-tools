@@ -100,11 +100,12 @@ describe("PoE2 Craft v2 P0+P1+P2 hardening", () => {
       rareActs.some((a) => a.omens.includes("Omen of Greater Exaltation")),
       "Greater Exaltation should be emitted when >= 2 open slots exist",
     );
-    assert.ok(
+    assert.equal(
       rareActs.some(
         (a) => a.omens.includes("Omen of Whittling") && a.omens.includes("Omen of Dextral Erasure"),
       ),
-      "Per-side Whittling + Dextral Erasure should be emitted when suffix sideWhittleMask bit is set",
+      false,
+      "Whittling + Dextral Erasure is unverified and must never be emitted as a solver hyperedge",
     );
 
     // 3. Essence of the Abyss -> Bone 0% collateral transition on 5-mod rare

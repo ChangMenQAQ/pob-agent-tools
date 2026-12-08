@@ -30,7 +30,6 @@ import {
   appendAbyssMarkActions,
   appendCatalysingAndGreaterExalt,
   appendNormalAlchemyOpener,
-  appendPerSideWhittleActions,
 } from "./rare_advanced_actions.js";
 import { encodeV2State } from "./state_codec.js";
 import type { HumanGateConfig, SspV2State } from "./types.js";
@@ -260,7 +259,6 @@ export function synthesizeHyperedgeActions(
     appendCatalysingAndGreaterExalt(st, freshState, cache, pushLever);
     appendAbyssMarkActions(st, freshState, cache, pushLever);
     appendRareWhittleAndAnnul(st, freshState, cache, pushLever);
-    appendPerSideWhittleActions(st, freshState, cache, pushLever);
     appendAnnulActions(st, cache, pushLever);
     appendRarePerfectEssences(st, cache, pushLever);
   }

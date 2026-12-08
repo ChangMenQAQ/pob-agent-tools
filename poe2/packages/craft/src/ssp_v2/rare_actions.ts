@@ -235,20 +235,9 @@ export function appendRareWhittleAndAnnul(
           : "废词与目标词最低等级平局，削切存在 50% 误伤风险",
       ],
     ];
-    if (junkP > 0 && junkS > 0) {
-      whittleConfigs.push([
-        ["Omen of Whittling", "Omen of Sinistral Erasure"],
-        1.0,
-        0.0,
-        "削切 + 左抹消预兆：锁定剔除最低需求等级前缀废词",
-      ]);
-      whittleConfigs.push([
-        ["Omen of Whittling", "Omen of Dextral Erasure"],
-        0.0,
-        1.0,
-        "削切 + 右抹消预兆：锁定剔除最低需求等级后缀废词",
-      ]);
-    }
+    // `Omen of Whittling` + `Omen of Sinistral/Dextral Erasure` on one Chaos Orb is no longer
+    // modelled: no source confirms both omens can be armed together, and the unverified
+    // "100% same-side lowest level" removal made every whittle route look free.
     for (const [omens, pJp, pJs, note] of whittleConfigs) {
       for (const [lname, floor] of CHAOS_ORB_FLOORS) {
         const dist: Array<readonly [SspV2State, number]> = [];
