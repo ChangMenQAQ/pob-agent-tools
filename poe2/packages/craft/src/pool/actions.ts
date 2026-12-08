@@ -135,7 +135,11 @@ function evalAddOrb(
     eligiblePoolWeight: totW,
     targetWeight: hitW,
     matchingTiers: hits,
-    weightConfidence: poolConfidence(elig),
+    // Consumed catalyst quality rides on an unpublished weight curve, so a catalyst-boosted
+    // action can never claim a verified weight source (see `rules/catalyst_rules.ts`).
+    weightConfidence: hasCat
+      ? lowestConfidence([poolConfidence(elig), "empirical_estimate"])
+      : poolConfidence(elig),
     notes: `floor=${floor}${sideCon !== null ? `, side=${sideCon}` : ""}${extraNote}`,
     whittling: null,
   };

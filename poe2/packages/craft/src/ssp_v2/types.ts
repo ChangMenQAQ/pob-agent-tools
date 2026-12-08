@@ -35,8 +35,8 @@ export interface SspV2State {
   readonly whittleState: WhittleSafetyCode;
   /**
    * Per-side safe-whittle bitmask: bit 0 = prefix junk strictly below prefix targets, bit 1 = suffix
-   * junk strictly below suffix targets. Encoded and propagated, but currently only diagnostic: the
-   * `Whittling + Sinistral/Dextral Erasure` hyperedge it was built for is unverified and dropped.
+   * junk strictly below suffix targets (a tie does not set the bit). Drives the
+   * `Omen of Whittling` + `Sinistral/Dextral Erasure` hyperedges in `appendPerSideWhittleActions`.
    */
   readonly sideWhittleMask?: number | undefined;
   /** Whether an existing junk affix belongs to a heavy-weight pool family (weight >= 2000). */

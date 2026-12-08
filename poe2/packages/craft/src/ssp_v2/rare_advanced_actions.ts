@@ -4,20 +4,21 @@
  * - Omen of Catalysing Exaltation (consumed jewellery catalyst quality -> tag weight boost)
  * - Omen of Greater Exaltation (exact 2-draw Exalted Orb composition)
  * - Essence of the Abyss (6th-mod Mark isolation -> 0%-risk Bone replacement)
+ * - Per-side Whittling + Sinistral/Dextral Erasure (same-side lowest required level)
  * - Orb of Alchemy 4-mod Rare opener
  * Pure isomorphic module (0 node:* imports, 0 coupling to `mdp/*`).
  *
- * NOT modelled: `Omen of Whittling` + `Omen of Sinistral/Dextral Erasure` on one Chaos Orb.
- * No source confirms the two omens can be armed together, or that the removal then narrows to
- * the lowest-level affix *of that side*; Craft of Exile's PoE2 calculator never even offers
- * Whittling/Erasure for chaos (`omensActiveInCalculator` in its `packages/package.js`), so the
- * "same-side lowest level, 100% safe" hyperedge was unverifiable and is dropped instead of
- * silently inflating solver routes.
+ * `Omen of Whittling` + `Omen of Sinistral/Dextral Erasure` on one Chaos Orb is verified: Craft of
+ * Exile's live PoE 2 0.5.5.5 emulator (`beta.craftofexile.com/packages/files/package_poe2.js`)
+ * exposes `OmenOnChaosLowestLevelMod` together with `OmenOnChaosPrefix`/`OmenOnChaosSuffix`, its
+ * `omenIncompatibilities` table (~byte 470001) only excludes Prefix-vs-Suffix, and `poe2_chaos()`
+ * (~byte 496150) consumes both, filters out fractured and off-side affixes, then removes the
+ * lowest `minlvl` one (ties uniformly at random) before rolling a new affix. Live reports agree.
  */
 
 import { CATALYST_REFILL_QUALITY } from "../rules/catalyst_rules.js";
 import { lowestConfidence } from "../rules/state_helpers.js";
-import { CRAFT_VERSION_RULES, EXALT_ORB_FLOORS } from "../rules/version_rules.js";
+import { CHAOS_ORB_FLOORS, CRAFT_VERSION_RULES, EXALT_ORB_FLOORS } from "../rules/version_rules.js";
 import type { AffixSide, WeightConfidence } from "../types.js";
 import type { PushLeverFn } from "./action_pruning.js";
 import {
@@ -290,6 +291,58 @@ export function appendAbyssMarkActions(
       const trans = buildAddTransitions(sub, freshState, goalSet, probs, { setDesecrated: true });
       pushLever(boneSpec.name, omens, trans, probs.confidence, {
         note: "骨头 100% 定点吞掉深渊领主之印（零误伤其余 5 词）",
+      });
+    }
+  }
+}
+
+/**
+ * Chaos Orb + `Omen of Whittling` + `Omen of Sinistral/Dextral Erasure`: the pair is legal and the
+ * removal is the lowest required-level affix *of that side* (fractured and off-side affixes are
+ * filtered first, ties are uniform). Only generated when `sideWhittleMask` proved that side has
+ * junk strictly below that side's targets; a tie (`whittleState === 2`) is handled by
+ * `appendRareWhittleAndAnnul`, which models the uniform tie risk.
+ */
+export function appendPerSideWhittleActions(
+  st: SspV2State,
+  freshState: SspV2State,
+  cache: V2PoolCache,
+  pushLever: PushLeverFn,
+): void {
+  const sideW = st.sideWhittleMask ?? 0;
+  if (sideW === 0) return;
+  const { base, goalSet } = cache;
+  const { junkP, junkS } = countJunkSides(st, goalSet);
+  const junkTot = junkP + junkS;
+  const configs: ReadonlyArray<readonly [boolean, string, number]> = [
+    ...((sideW & 1) !== 0 && junkP > 0
+      ? ([[true, "Omen of Sinistral Erasure", junkP]] as const)
+      : []),
+    ...((sideW & 2) !== 0 && junkS > 0
+      ? ([[false, "Omen of Dextral Erasure", junkS]] as const)
+      : []),
+  ];
+  for (const [remP, erasureOmen] of configs) {
+    const nextJunk = junkTot - 1;
+    const sub: SspV2State = {
+      ...st,
+      nPref: st.nPref - (remP ? 1 : 0),
+      nSuff: st.nSuff - (remP ? 0 : 1),
+      whittleState: nextJunk > 0 ? 3 : 0,
+      sideWhittleMask: sideW & ~(remP ? 1 : 2),
+      heavyPad: nextJunk > 0 ? st.heavyPad : false,
+    };
+    for (const [lname, floor] of CHAOS_ORB_FLOORS) {
+      const probs = cache.normalAddProbs(
+        sub.nPref < base.maxPrefixes,
+        sub.nSuff < base.maxSuffixes,
+        floor,
+        sub.hitMask,
+        sub.heavyPad,
+      );
+      const trans = buildAddTransitions(sub, freshState, goalSet, probs);
+      pushLever(lname, ["Omen of Whittling", erasureOmen], trans, probs.confidence, {
+        note: `分侧削切（Whittling + ${erasureOmen}）：按同侧最低需求等级定点剔除${remP ? "前缀" : "后缀"}废词，跨侧保护对侧低级毕业词（平级等概率，由 whittleState=2 路径建模）`,
       });
     }
   }

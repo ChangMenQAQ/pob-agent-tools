@@ -12,6 +12,8 @@ import { AppError } from "@pob4agents/core";
 import {
   bossOmenAllowedOnBaseSlug,
   CATALYSING_EXALT_WEIGHT_PER_QUALITY,
+  CATALYSING_EXALT_WEIGHT_PER_QUALITY_ABOVE_CAP,
+  CATALYSING_QUALITY_BASE_CAP,
   CraftSspV2Solver,
   catalysingModWeight,
   catalysingWeightScalar,
@@ -131,11 +133,22 @@ describe("craft v2 audit fixes: catalyst scalars & refill cost", () => {
   const engine = loadRealEngine();
   const pb = PriceBook.build();
 
-  it("keeps one catalyst weight scalar for engine and ssp_v2", () => {
+  it("keeps one piecewise catalyst weight scalar for engine and ssp_v2", () => {
+    // Source: Craft of Exile live PoE 2 0.5.5.5 `packages/files/package_poe2.js` --
+    // `exaltedParams` (~byte 507825) branches on `gameConstants.maximumDefaultQuality` (20):
+    // `1 + 0.2*q` at or below the cap, `1 + 0.2*20 + 0.12*(q-20)` above it; `getModulationForTags`
+    // (~byte 96494) applies it to matching-tag weights. CoE's live run gives x1.0 / x5.0 / x7.4.
     assert.equal(CATALYSING_EXALT_WEIGHT_PER_QUALITY, 0.2);
+    assert.equal(CATALYSING_EXALT_WEIGHT_PER_QUALITY_ABOVE_CAP, 0.12);
+    assert.equal(CATALYSING_QUALITY_BASE_CAP, 20);
     assert.equal(catalysingWeightScalar(0), 1.0);
     assert.equal(catalysingWeightScalar(20), 5.0);
+    assert.equal(catalysingWeightScalar(21), 5.12);
+    assert.equal(catalysingWeightScalar(30), 6.2);
+    assert.equal(catalysingWeightScalar(40), 7.4);
+    assert.equal(catalysingWeightScalar(50), 8.6);
     assert.equal(catalysingModWeight(1000, 20), 5000);
+    assert.equal(catalysingModWeight(1000, 40), 7400);
     assert.equal(catalysingModWeight(1000, 0), 1000);
 
     // `craft odds` (engine) and the v2 cache must agree on the boosted weight.

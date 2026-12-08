@@ -5,6 +5,8 @@ import { describe, it } from "node:test";
 import {
   type CraftPlaybookSpec,
   CraftSspV2Solver,
+  craftingModFromEntry,
+  createCraftingState,
   DEFAULT_V2_GATE_CONFIG,
   emulateApply,
   emulateDeserialize,
@@ -19,7 +21,11 @@ import { synthesizeHyperedgeActions } from "../src/ssp_v2/hypergraph_actions.js"
 import { compileJackpotPoolForBase } from "../src/ssp_v2/jackpot_whitelist.js";
 import { OrderBookPriceModel } from "../src/ssp_v2/orderbook_prices.js";
 import { V2PoolCache } from "../src/ssp_v2/pool_cache.js";
-import { createFreshV2State, isStateGoalSatisfiedV2 } from "../src/ssp_v2/state_codec.js";
+import {
+  craftingStateToV2State,
+  createFreshV2State,
+  isStateGoalSatisfiedV2,
+} from "../src/ssp_v2/state_codec.js";
 import type { SspV2State } from "../src/ssp_v2/types.js";
 import { loadRealEngine } from "./ssot_fixture_loader.js";
 
@@ -100,12 +106,11 @@ describe("PoE2 Craft v2 P0+P1+P2 hardening", () => {
       rareActs.some((a) => a.omens.includes("Omen of Greater Exaltation")),
       "Greater Exaltation should be emitted when >= 2 open slots exist",
     );
-    assert.equal(
+    assert.ok(
       rareActs.some(
         (a) => a.omens.includes("Omen of Whittling") && a.omens.includes("Omen of Dextral Erasure"),
       ),
-      false,
-      "Whittling + Dextral Erasure is unverified and must never be emitted as a solver hyperedge",
+      "Whittling + Dextral Erasure must be emitted when the suffix sideWhittleMask bit is set",
     );
 
     // 3. Essence of the Abyss -> Bone 0% collateral transition on 5-mod rare
@@ -150,6 +155,103 @@ describe("PoE2 Craft v2 P0+P1+P2 hardening", () => {
       ),
       "Bone on Abyss-marked 6-mod item should deterministically replace the mark with a desecrated mod",
     );
+  });
+
+  it("P0: per-side Whittling + Erasure edges exist (strictly-lower only) and are 6 per state", () => {
+    const ring = engine.resolveBase("Amethyst Ring");
+    const goal = resolveGoalSet(engine, ring.poe2dbSlug, 82, {
+      mustHave: ["T1 maximum Mana", "T1 Cast Speed"],
+    }).resolved;
+    const priceModel = new OrderBookPriceModel(pb, null);
+    const jpPool = compileJackpotPoolForBase(null, false, ring.poe2dbSlug, [], goal.allTargets);
+    const cache = new V2PoolCache(engine, ring, 82, goal, priceModel, jpPool);
+    const fresh = createFreshV2State();
+    const whittleErasure = (acts: readonly { omens: readonly string[] }[]) =>
+      acts.filter(
+        (a) => a.omens.includes("Omen of Whittling") && a.omens.some((o) => o.includes("Erasure")),
+      );
+
+    // 3P/3S with whittleState=1 and both side bits set: 3 chaos tiers x 2 sides = 6 per-side edges,
+    // plus `appendRareWhittleAndAnnul`'s own jackpot-aware pair (6 more) because the global whittle
+    // is still safe. CoE live 0.5.5.5 `poe2_chaos()` consumes both omens on one Chaos Orb.
+    const wideSt: SspV2State = {
+      rarity: "RARE",
+      hitMask: 0b0111,
+      nPref: 3,
+      nSuff: 3,
+      whittleState: 1,
+      sideWhittleMask: 0b11,
+      heavyPad: false,
+      hasCrafted: false,
+      hasAbyssMark: false,
+      hasDesecrated: false,
+      desecratedJunkSide: null,
+      fracturedTargetIdx: -1,
+    };
+    const sideWhittles = whittleErasure(
+      synthesizeHyperedgeActions(wideSt, fresh, cache, 5, DEFAULT_V2_GATE_CONFIG).actions,
+    );
+    assert.equal(sideWhittles.length, 12, "6 per-side + 6 global Whittling+Erasure edges");
+    assert.ok(sideWhittles.some((a) => a.omens.includes("Omen of Sinistral Erasure")));
+    assert.ok(sideWhittles.some((a) => a.omens.includes("Omen of Dextral Erasure")));
+
+    const perSideOnly = whittleErasure(
+      synthesizeHyperedgeActions(
+        { ...wideSt, whittleState: 3 },
+        fresh,
+        cache,
+        5,
+        DEFAULT_V2_GATE_CONFIG,
+      ).actions,
+    );
+    assert.equal(perSideOnly.length, 6, "exactly 6 per-side edges when global whittle is unsafe");
+
+    // Tie negative sample: the bit is only set for junk STRICTLY below that side's targets.
+    // `IncreasedMana5` (lvl 33) targeted while a lvl-33 prefix is junk is a tie -> no safe bit, and
+    // the only Whittling+Erasure edges may be the risk-flagged (tie) ones.
+    const manaT5 = engine.getModTiers("Rings", "normal").find((m) => m.modId === "IncreasedMana5");
+    const lifeT2 = engine.getModTiers("Rings", "normal").find((m) => m.modId === "IncreasedLife2");
+    const firePctT3 = engine
+      .getModTiers("Rings", "normal")
+      .find((m) => m.modId === "FireDamagePercent3");
+    assert.ok(manaT5 !== undefined && lifeT2 !== undefined && firePctT3 !== undefined);
+    assert.equal(firePctT3.requiredLevel, manaT5.requiredLevel, "tie fixture must share a level");
+    assert.ok(lifeT2.requiredLevel < manaT5.requiredLevel, "strict fixture must sit below");
+
+    // Target by mod id so the resolved ladder level is exactly IncreasedMana5's (lvl 33).
+    const tieGoal = resolveGoalSet(engine, "Rings", 82, { mustHave: ["IncreasedMana5"] }).resolved;
+    const tieState = craftingStateToV2State(
+      createCraftingState(ring, 82, {
+        rarity: "RARE",
+        mods: [craftingModFromEntry(manaT5), craftingModFromEntry(firePctT3)],
+      }),
+      tieGoal,
+      cache.modWeightsById,
+    );
+    assert.equal(tieState.whittleState, 2);
+    assert.equal(
+      tieState.sideWhittleMask ?? 0,
+      0,
+      "an equal-level prefix junk/target pair must not set the safe per-side whittle bit",
+    );
+    assert.ok(
+      whittleErasure(
+        synthesizeHyperedgeActions(tieState, fresh, cache, 5, DEFAULT_V2_GATE_CONFIG).actions,
+      ).every((a) => "whittleTieRisk" in a && a.whittleTieRisk === true),
+      "on a tie only the risk-flagged whittle edges may exist, never a 100% safe per-side edge",
+    );
+
+    // Strictly-lower positive control: junk (lvl 6) below the lvl-33 target sets the bit.
+    const strictState = craftingStateToV2State(
+      createCraftingState(ring, 82, {
+        rarity: "RARE",
+        mods: [craftingModFromEntry(manaT5), craftingModFromEntry(lifeT2)],
+      }),
+      tieGoal,
+      cache.modWeightsById,
+    );
+    assert.equal(strictState.whittleState, 1);
+    assert.equal((strictState.sideWhittleMask ?? 0) & 1, 1);
   });
 
   it("P1: enforces minOpenPrefixes/minOpenSuffixes in goal satisfaction and solver output", () => {

@@ -68,9 +68,12 @@ const OMEN_COMPATIBILITY: Readonly<Record<string, OmenRule>> = {
  * modifiers (the guarantee is a property of the omen, not of the pool).
  *
  * Sceptres are deliberately absent: `modsview_weights.json.gz` carries zero `boss_tag`
- * modifiers for them, so a boss omen there can only waste the omen. Quivers are absent too:
- * they desecrate with Jawbones and do carry boss mods, but a quiver is not a weapon under the
- * omen wording. Re-check both against the in-game omen text before widening this set.
+ * modifiers for them, so a boss omen there can only waste the omen.
+ *
+ * Quivers stay absent on purpose even though they desecrate with Jawbones and their desecrated
+ * pool does carry `boss_tag` mods: the boss omen text says "Rare Weapon or Jewellery", while the
+ * Jawbone text spells out "Rare Weapon or Quiver" separately, and both the 0.3.0c patch notes and
+ * live play confirm a quiver cannot take a Lich/boss omen. Re-check both before widening this set.
  */
 const BOSS_OMEN_BASE_SLUGS: ReadonlySet<string> = new Set([
   "Claws",

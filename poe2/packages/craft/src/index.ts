@@ -225,6 +225,8 @@ export {
 } from "./price_book.js";
 export {
   CATALYSING_EXALT_WEIGHT_PER_QUALITY,
+  CATALYSING_EXALT_WEIGHT_PER_QUALITY_ABOVE_CAP,
+  CATALYSING_QUALITY_BASE_CAP,
   CATALYST_REFILL_QUALITY,
   catalysingModWeight,
   catalysingWeightScalar,
