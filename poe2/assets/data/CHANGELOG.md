@@ -1,5 +1,25 @@
 # Changelog (`pob4agents2` / `pob2`)
 
+## v0.1.11
+
+### 中文
+
+- 远程 MCP 服务端注入防幻觉规则，并新增 `poe2_get_guide` 专题指导（audit / craft / trade / mechanics）；`diagnose` 投影压到 24 KiB 以内，长响应不再被客户端整体截断。
+- `inspect` 返回更完整的原文：天赋、技能与套装视图按投影预算分级裁剪，关键原文不再被整段砍掉。
+- 红字疑似条目聚合为一条并联动 ConfigOptions 开关：`coreSuspects` 原文与其对应开关一并给出，仍需人工确认后才落盘，不自填 `red_text_ack`。
+- 多套装试算：`poe2_what_if(action='switch_set')` 可按 `itemSets` / `skillSets` / `specs` / `configSets` 切换并对比切换前后差异，切换失败按快照回滚并校验恢复后的摘要。
+- 导入器 WeGame granted-skill 等级前缀正则改为线性匹配（修掉 CodeQL 多项式回溯告警 97），实际捕获内容不变。
+- 依赖升级：TypeScript 组 3 项、GitHub Actions 组 2 项。
+
+### English
+
+- The remote MCP server now injects anti-hallucination rules and a `poe2_get_guide` topic guide (audit / craft / trade / mechanics); `diagnose` projections stay under 24 KiB, so clients no longer truncate long responses wholesale.
+- `inspect` returns fuller raw text: tree, skill and set views are trimmed against a projection budget instead of losing whole passages.
+- Red-text suspects are aggregated into a single entry linked to its ConfigOptions switches, with the `coreSuspects` raw text listed beside them; nothing is written back until it is explicitly confirmed, and `red_text_ack` is never auto-filled.
+- Multi-set trials: `poe2_what_if(action='switch_set')` switches `itemSets` / `skillSets` / `specs` / `configSets` and diffs before and after, rolling back to a snapshot and re-verifying the restored digest when a switch fails.
+- The importer's WeGame granted-skill level prefix regex is now linear (resolves CodeQL alert 97, js/polynomial-redos) with unchanged capture behaviour.
+- Dependency bumps: the TypeScript group (3) and the GitHub Actions group (2).
+
 ## v0.1.10
 
 ### 中文

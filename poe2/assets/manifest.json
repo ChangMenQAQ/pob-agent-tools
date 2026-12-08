@@ -4,9 +4,9 @@
   "license": "GPL-3.0-only",
   "assetRoot": "assets",
   "counts": {
-    "lua": 21,
-    "data": 11,
-    "total": 32
+    "lua": 22,
+    "data": 12,
+    "total": 34
   },
   "requiredRuntimeEntries": {
     "lua": [
@@ -14,6 +14,7 @@
     ],
     "data": [
       "data/mechanics_facts.json",
+      "data/mechanics_cookbook.json.gz",
       "data/modsview_weights.json.gz",
       "data/poe2_en_bases.json.gz",
       "data/poe2_craft_l10n.json.gz",
@@ -82,8 +83,8 @@
     },
     {
       "file": "lua/poe2_shields.lua",
-      "bytes": 19188,
-      "sha256": "272770db38f8182962384e7136ff79292732c5f17ce2cbc20020ce44738598ff"
+      "bytes": 19522,
+      "sha256": "8391a93c032caa5a372bf344367346ae6e7a45858ef928ccaf5702e7c206620e"
     },
     {
       "file": "lua/poe2_tree_fallback_shield.lua",
@@ -91,9 +92,14 @@
       "sha256": "f1160082efbe61053cd16b974f419d3968c70dbc8a51d4cc7f52b1cd9eec0038"
     },
     {
+      "file": "lua/poe2_ward_probe.lua",
+      "bytes": 7052,
+      "sha256": "720c7d2247765296c2ee5680e15a59ffd7dcf719d0f060c07a3fac43be8b5cf2"
+    },
+    {
       "file": "lua/red_text_probe.lua",
-      "bytes": 18216,
-      "sha256": "2e6ec626b933be1670cbb1c491bc82a0c91007e25f782ae4e54ceac8f047ea92"
+      "bytes": 19806,
+      "sha256": "1d8f23040e5f451d13aa70167a9242256b38f495c8c5475f6de4188d5471b537"
     },
     {
       "file": "lua/trade_kernel.lua",
@@ -132,8 +138,8 @@
     },
     {
       "file": "data/CHANGELOG.md",
-      "bytes": 24805,
-      "sha256": "bea40c8a36ea069c4cfe796a2bb787b6a83ebcc45c95075eb61e3f2ed25acd7e"
+      "bytes": 26865,
+      "sha256": "7696a2471db3cd988591f0264e7c1700d6952e3b15d4f1c367ffbbee3cf2e329"
     },
     {
       "file": "data/craft_jackpot_whitelist.json",
@@ -146,9 +152,14 @@
       "sha256": "aa2c3995b818811d5db3830de9d4fea3b505422423af378ba3c75835a5ed2823"
     },
     {
+      "file": "data/mechanics_cookbook.json.gz",
+      "bytes": 1999,
+      "sha256": "38d9f5a71d89f179e615f7607fb367e3b2635f14559c259532d3172e9503e4e1"
+    },
+    {
       "file": "data/mechanics_facts.json",
-      "bytes": 63883,
-      "sha256": "db28ee58345ce028d13c5055d1b3a5533026ec9d1944d3a04a559a686be0e082"
+      "bytes": 65032,
+      "sha256": "0be1b7c3feaad0c96effecfdb314f4d70f9ea6439ebc6386d8dfd290627a085b"
     },
     {
       "file": "data/modsview_weights.json.gz",
