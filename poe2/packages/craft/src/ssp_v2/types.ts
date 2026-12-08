@@ -7,6 +7,7 @@
 import type { TargetQueryInput } from "../pool/target_resolver.js";
 import type { PriceBook } from "../price_book.js";
 import type {
+  AffixSide,
   BuyVsCraftComparison,
   CraftingState,
   TargetSpec,
@@ -36,6 +37,8 @@ export interface SspV2State {
   readonly heavyPad: boolean;
   readonly hasCrafted: boolean;
   readonly hasDesecrated: boolean;
+  /** When `hasDesecrated` is true and the desecrated affix is non-target junk, records its side for Omen of Light removal. */
+  readonly desecratedJunkSide?: AffixSide | null | undefined;
   /** Target index [0..7] locked by Fracturing Orb, or -1 if unfractured. */
   readonly fracturedTargetIdx: number;
 }

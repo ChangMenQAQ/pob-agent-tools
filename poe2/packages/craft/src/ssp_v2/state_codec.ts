@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /**
- * 25-Bit lossless integer state codec for CraftSolver v2 (`ssp_v2`).
+ * 26-Bit lossless integer state codec for CraftSolver v2 (`ssp_v2`).
  * Bit layout (unsigned 32-bit safe, 0 string allocation in hot loops):
- *   [24..23] rarity (0=NORMAL, 1=MAGIC, 2=RARE)
- *   [22..15] hitMask (8 bits, up to 8 tracked target/flexible mods)
- *   [14..12] nPref (3 bits, 0..3)
- *   [11..9]  nSuff (3 bits, 0..3)
- *   [8..7]   whittleState (2 bits: 0=none, 1=safe_junk, 2=tied, 3=self_brick)
- *   [6]      heavyPad (1 bit: high-weight junk mod blocks pool denominator)
- *   [5]      hasCrafted (1 bit: 0.5.0+ max-1 Crafted slot lock)
- *   [4]      hasDesecrated (1 bit: max-1 Desecrated unveil lock)
+ *   [25..24] rarity (0=NORMAL, 1=MAGIC, 2=RARE)
+ *   [23..16] hitMask (8 bits, up to 8 tracked target/flexible mods)
+ *   [15..13] nPref (3 bits, 0..3)
+ *   [12..10] nSuff (3 bits, 0..3)
+ *   [9..8]   whittleState (2 bits: 0=none, 1=safe_junk, 2=tied, 3=self_brick)
+ *   [7]      heavyPad (1 bit: high-weight junk mod blocks pool denominator)
+ *   [6]      hasCrafted (1 bit: 0.5.0+ max-1 Crafted slot lock)
+ *   [5..4]   desecratedSlot (2 bits: 0=none, 1=junk_prefix, 2=junk_suffix, 3=target_desecrated)
  *   [3..0]   fracturedTargetIdx + 1 (4 bits: 0=none, 1..8=locked target index 0..7)
  */
 
@@ -21,7 +21,7 @@ import {
   hasCraftedMod,
   hasDesecratedMod,
 } from "../rules/state_helpers.js";
-import type { CraftingState, TargetSpec } from "../types.js";
+import type { AffixSide, CraftingState, TargetSpec } from "../types.js";
 import type {
   GoalSetInput,
   ResolvedFlexibleGroup,
@@ -44,6 +44,7 @@ export function createFreshV2State(): SspV2State {
     heavyPad: false,
     hasCrafted: false,
     hasDesecrated: false,
+    desecratedJunkSide: null,
     fracturedTargetIdx: -1,
   };
 }
@@ -54,36 +55,47 @@ export function encodeV2State(st: SspV2State): number {
     st.fracturedTargetIdx >= 0 && st.fracturedTargetIdx < SSP_V2_MAX_TARGETS
       ? st.fracturedTargetIdx + 1
       : 0;
+  const desCode = !st.hasDesecrated
+    ? 0
+    : st.desecratedJunkSide === "prefix"
+      ? 1
+      : st.desecratedJunkSide === "suffix"
+        ? 2
+        : 3;
   return (
-    ((rar & 3) << 23) |
-    ((st.hitMask & 0xff) << 15) |
-    ((st.nPref & 7) << 12) |
-    ((st.nSuff & 7) << 9) |
-    ((st.whittleState & 3) << 7) |
-    (st.heavyPad ? 1 << 6 : 0) |
-    (st.hasCrafted ? 1 << 5 : 0) |
-    (st.hasDesecrated ? 1 << 4 : 0) |
+    ((rar & 3) << 24) |
+    ((st.hitMask & 0xff) << 16) |
+    ((st.nPref & 7) << 13) |
+    ((st.nSuff & 7) << 10) |
+    ((st.whittleState & 3) << 8) |
+    (st.heavyPad ? 1 << 7 : 0) |
+    (st.hasCrafted ? 1 << 6 : 0) |
+    ((desCode & 3) << 4) |
     (fracCode & 0xf)
   );
 }
 
 export function decodeV2State(code: number): SspV2State {
-  const rarBits = (code >>> 23) & 3;
+  const rarBits = (code >>> 24) & 3;
   const rarity: SspV2Rarity = rarBits === 0 ? "NORMAL" : rarBits === 1 ? "MAGIC" : "RARE";
-  const whittleRaw = (code >>> 7) & 3;
+  const whittleRaw = (code >>> 8) & 3;
   const whittleState: WhittleSafetyCode =
     whittleRaw === 1 ? 1 : whittleRaw === 2 ? 2 : whittleRaw === 3 ? 3 : 0;
+  const desCode = (code >>> 4) & 3;
+  const desecratedJunkSide: AffixSide | null =
+    desCode === 1 ? "prefix" : desCode === 2 ? "suffix" : null;
   const fracCode = code & 0xf;
   const fracturedTargetIdx = fracCode >= 1 && fracCode <= SSP_V2_MAX_TARGETS ? fracCode - 1 : -1;
   return {
     rarity,
-    hitMask: (code >>> 15) & 0xff,
-    nPref: (code >>> 12) & 7,
-    nSuff: (code >>> 9) & 7,
+    hitMask: (code >>> 16) & 0xff,
+    nPref: (code >>> 13) & 7,
+    nSuff: (code >>> 10) & 7,
     whittleState,
-    heavyPad: ((code >>> 6) & 1) !== 0,
-    hasCrafted: ((code >>> 5) & 1) !== 0,
-    hasDesecrated: ((code >>> 4) & 1) !== 0,
+    heavyPad: ((code >>> 7) & 1) !== 0,
+    hasCrafted: ((code >>> 6) & 1) !== 0,
+    hasDesecrated: desCode !== 0,
+    desecratedJunkSide,
     fracturedTargetIdx,
   };
 }
@@ -237,6 +249,14 @@ export function craftingStateToV2State(
     }
   }
 
+  let desecratedJunkSide: AffixSide | null = null;
+  for (const m of state.mods) {
+    if (m.isDesecrated && !m.fractured && !targetModIds.has(m.modId)) {
+      desecratedJunkSide = m.affixSide;
+      break;
+    }
+  }
+
   return {
     rarity: v2Rarity,
     hitMask,
@@ -246,6 +266,7 @@ export function craftingStateToV2State(
     heavyPad,
     hasCrafted: hasCraftedMod(state),
     hasDesecrated: hasDesecratedMod(state),
+    desecratedJunkSide,
     fracturedTargetIdx,
   };
 }

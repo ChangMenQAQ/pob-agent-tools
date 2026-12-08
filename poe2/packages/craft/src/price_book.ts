@@ -69,6 +69,8 @@ export const DEFAULT_CRAFTING_PRICES_EX: Readonly<Record<string, number>> = {
   "Gnawed Collarbone": 0.8,
   "Preserved Collarbone": 5.0,
   "Ancient Collarbone": 36.0,
+  "Preserved Cranium": 8.0,
+  "Preserved Vertebrae": 2.0,
   "Essence of the Abyss": 45.0,
   "Essence of Horror": 80.0,
   "Essence of Hysteria": 80.0,

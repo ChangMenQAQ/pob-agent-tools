@@ -988,5 +988,50 @@
     "formula_expr": "PoB2_SingleCrystalDPS (includes reload & Ahn/Kaom penalties); NonSelfShatter(<500ms) = 0.20x (-80% Less)",
     "source_ref": "PoB2 Data/Skills/act_str.lua:9892 (`ice_crystals_damage_+%_final_for_first_500_ms_when_not_killed_by_self = -80`)",
     "patch_verified": "0.5.5"
+  },
+  {
+    "slug": "crafting_desecration_mixed_unveil_pool",
+    "title": "Abyssal Desecration Unveils NORMAL + Desecrated Mods (Boss Omens Guarantee 1 of 3 Slots)",
+    "category": "crafting",
+    "tags": [
+      "desecration",
+      "abyss",
+      "bone",
+      "collarbone",
+      "cranium",
+      "vertebrae",
+      "well of souls",
+      "unveil",
+      "omen",
+      "necromancy",
+      "omen of light",
+      "rare",
+      "reversibility"
+    ],
+    "poe1_or_stale_trap": "Assuming the Well of Souls only offers Abyssal/Desecrated modifiers, or assuming a Boss Omen restricts all 3 choices (giving 100% odds when a boss has <=3 mods).",
+    "poe2_live_rule": "0.5.5: a bone desecrates a Rare item (Jawbones weapons/quivers, Ribs armour, Collarbones jewellery, Preserved Cranium jewels, Preserved Vertebrae waystones) and unveils 3 choices. WITHOUT a boss omen the pool is the item's NORMAL affix pool PLUS the desecrated pool, so ordinary T1 affixes (resistance, cast speed, rarity) can be unveiled; Omen of Abyssal Echoes rerolls the 3 choices once and stacks with Sinistral/Dextral Necromancy. Omen of the Liege / Blackblooded / Sovereign guarantee 1 of the 3 choices comes from Amanamu / Kurgal / Ulaman's desecrated pool while the remaining 2 choices draw without replacement from the combined pool. Omen of Light + Orb of Annulment removes the desecrated mod with 100% certainty, making the bone loop reversible.",
+    "formula_expr": "Unomened: 3 draws without replacement from Normal+Desecrated; Boss Omen: 1 draw from BossPool + 2 draws without replacement from (Normal+Desecrated)\\{slot1}",
+    "source_ref": "PoB2 v0.23.1 craft model (`desecrated_combined`, `exactBossOmenUnveilProb`); Craft of Exile PoE2 0.5.5.5; poe2db.tw ModsView",
+    "patch_verified": "0.5.5"
+  },
+  {
+    "slug": "crafting_jewellery_catalyst_quality_window",
+    "title": "Jewellery Catalyst Quality: 1% = +1% Mod Values, 40% via Essence of the Breach, Consumed by Catalysing Omen",
+    "category": "crafting",
+    "tags": [
+      "catalyst",
+      "quality",
+      "jewellery",
+      "ring",
+      "amulet",
+      "essence of the breach",
+      "omen of catalysing exaltation",
+      "maximum quality"
+    ],
+    "poe1_or_stale_trap": "Treating jewellery quality as a hard 20% cap, or expecting Omen of Catalysing Exaltation to keep the quality it consumes.",
+    "poe2_live_rule": "0.5.5: catalysts add quality to Rings/Amulets; each 1% quality raises matching-tag modifier VALUES by 1% (a 40% mana-quality ring shows +247 maximum Mana from a 176 roll). The +20% Maximum Quality mod (Essence of the Breach) raises the 20% base cap to 40%, and filled quality survives removing that essence. Omen of Catalysing Exaltation consumes ALL quality on use and converts it into a weight boost of x(1 + 0.20 * quality) for matching-tag mods on that Exalt (5x at 20%, 9x at 40%; calibrated against Craft of Exile PoE2 0.5.5.5), so refill before each boosted attempt and apply the final quality tag last.",
+    "formula_expr": "ModValue ~= Base * (1 + Quality/100); ExaltWeight = round(W * (1 + 0.20 * Quality))",
+    "source_ref": "Craft of Exile PoE2 0.5.5.5 emulator; poe2db.tw ModsView[EssenceBreach, Catalyst]; PoB2 craft model (`catalystScalar`)",
+    "patch_verified": "0.5.5"
   }
 ]

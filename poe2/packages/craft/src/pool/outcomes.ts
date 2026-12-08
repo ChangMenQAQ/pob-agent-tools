@@ -28,18 +28,22 @@ import type {
 import {
   CRAFTED_LEVER_CATEGORIES,
   cleanModPhrase,
+  exactBossOmenUnveilProb,
   exactThreeChoiceUnveilProb,
-  parseOmens,
 } from "./math.js";
+import { validateAndParseOmens } from "./omen_validation.js";
 
 export {
   CRAFTED_LEVER_CATEGORIES,
   cleanModPhrase,
+  exactBossOmenUnveilProb,
   exactThreeChoiceUnveilProb,
+  exactTwoDrawAddProb,
   filterPoolWithFamilyExemption,
   parseOmens,
   rankTargetSuggestions,
 } from "./math.js";
+export { validateAndParseOmens } from "./omen_validation.js";
 
 export interface OutcomeTierDetail {
   readonly modId: string;
@@ -141,6 +145,7 @@ function groupWeightedOutcomes(
   floor: number,
   unveilPool?: ReadonlyArray<readonly [ModEntry, number]>,
   hasEchoes = false,
+  bossPool?: ReadonlyArray<readonly [ModEntry, number]>,
 ): { readonly outcomes: OutcomeFamilyEntry[]; readonly totalWeight: number } {
   let totW = 0;
   for (const [, w] of weighted) {
@@ -208,7 +213,10 @@ function groupWeightedOutcomes(
     let unveilHitProbability: number | undefined;
     if (unveilPool !== undefined) {
       const famIds = new Set(members.map(([m]) => m.modId));
-      let p3 = exactThreeChoiceUnveilProb(unveilPool, famIds);
+      let p3 =
+        bossPool !== undefined
+          ? exactBossOmenUnveilProb(bossPool, unveilPool, famIds)
+          : exactThreeChoiceUnveilProb(unveilPool, famIds);
       if (hasEchoes) p3 = 1.0 - (1.0 - p3) ** 2;
       unveilHitProbability = Math.round(p3 * 1e8) / 1e8;
     }
@@ -306,7 +314,7 @@ export function computeNextStepOutcomes(
       `${lever.name} has max item level ${lever.maxItemLevel}, got ilvl=${state.ilvl}`,
     );
   }
-  const parsed = parseOmens(omenEntries);
+  const parsed = validateAndParseOmens(lever, omenEntries);
   const floor = lever.minModLevelFloor ?? 1;
 
   let outcomes: OutcomeFamilyEntry[] = [];
@@ -336,18 +344,35 @@ export function computeNextStepOutcomes(
         `Item already has ${CRAFT_VERSION_RULES.singleItemModCaps.maxDesecrated} Desecrated modifier.`,
       );
     }
-    const poolMode = parsed.bossConstraint !== null ? "desecrated" : "desecrated_combined";
-    const elig = eng.eligiblePool(state, {
-      sourcePool: poolMode,
+    const combinedElig = eng.eligiblePool(state, {
+      sourcePool: "desecrated_combined",
       targetRarity: "RARE",
       sideConstraint: parsed.sideConstraint,
       minModLevel: floor,
-      bossTag: parsed.bossConstraint,
     });
-    const grouped = groupWeightedOutcomes(elig, floor, elig, parsed.hasEchoes);
+    const bossElig =
+      parsed.bossConstraint !== null
+        ? eng.eligiblePool(state, {
+            sourcePool: "desecrated",
+            targetRarity: "RARE",
+            sideConstraint: parsed.sideConstraint,
+            minModLevel: floor,
+            bossTag: parsed.bossConstraint,
+          })
+        : undefined;
+    const grouped = groupWeightedOutcomes(
+      combinedElig,
+      floor,
+      combinedElig,
+      parsed.hasEchoes,
+      bossElig,
+    );
     outcomes = grouped.outcomes;
     totW = grouped.totalWeight;
-    conf = parsed.bossConstraint !== null ? "exact_deterministic" : "empirical_estimate";
+    conf =
+      bossElig !== undefined && bossElig.length === 1
+        ? "exact_deterministic"
+        : "empirical_estimate";
   } else if (lever.name.includes("Chaos Orb")) {
     if (state.rarity !== "RARE") {
       throw new Error(`${lever.name} requires a RARE item (got ${state.rarity}).`);

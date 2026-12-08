@@ -180,8 +180,11 @@ export {
   computeMatchedTiersForState,
   computeNextStepOutcomes,
   defaultRarityForLever,
+  exactBossOmenUnveilProb,
   exactThreeChoiceUnveilProb,
+  exactTwoDrawAddProb,
   filterPoolWithFamilyExemption,
+  validateAndParseOmens,
 } from "./pool/outcomes.js";
 export type { TargetQueryInput } from "./pool/target_resolver.js";
 

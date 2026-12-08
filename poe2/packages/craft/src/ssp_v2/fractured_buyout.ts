@@ -493,7 +493,7 @@ export function buildBuyVsCraftOutcome(args: {
 
 export function buildModelNotes(jackpotPool: CompiledJackpotPool): string[] {
   const notes = [
-    "模型期望值说明: 采用 25-bit 有损压缩状态抽象（whittleState + 20% heavyPad 非目标池经验折减，精确追踪任意破裂目标位），不等同于逐词缀全量精确枚举。",
+    "模型期望值说明: 采用 26-bit 有损压缩状态抽象（whittleState + 20% heavyPad 非目标池经验折减，精确追踪任意破裂目标位与可剥离废亵渎位），不等同于逐词缀全量精确枚举。",
   ];
   if (jackpotPool.valuationSource === "classification_only") {
     notes.push(

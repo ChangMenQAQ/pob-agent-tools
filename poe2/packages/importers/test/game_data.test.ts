@@ -75,13 +75,13 @@ Variant: Current
 `;
 
 describe("@pob4agents/importers game_data, ground (<15ms), #40 data, #20 companion, #34-B6", () => {
-  it("loads SSOT mechanics_facts.json (54 cards) and executes warm groundQuery in <15ms with #38 1.0 risk hook", () => {
+  it("loads SSOT mechanics_facts.json (56 cards) and executes warm groundQuery in <15ms with #38 1.0 risk hook", () => {
     const store = new GameDataStore();
     const index = store.getFactCardIndex();
-    assert.equal(index.cards.length, 54);
+    assert.equal(index.cards.length, 56);
 
     const summary = getGround10RiskSummary();
-    assert.equal(summary.total, 54);
+    assert.equal(summary.total, 56);
     assert.equal(summary.high, 16);
 
     // Warm up once with the same options so V8 JIT compiles the hot path, then sample 7 warm calls

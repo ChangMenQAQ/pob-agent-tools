@@ -262,6 +262,12 @@ function buildOmenAndBoneLevers(): LeverEntry[] {
     makeLever("ancient_collarbone", "Ancient Collarbone", "bone", true, "rare->desecrated", {
       minModLevelFloor: CRAFT_VERSION_RULES.currencyMinModLevelFloors.bone.ancient,
     }),
+    makeLever("preserved_cranium", "Preserved Cranium", "bone", true, "rare->desecrated", {
+      minModLevelFloor: CRAFT_VERSION_RULES.currencyMinModLevelFloors.bone.preserved,
+    }),
+    makeLever("preserved_vertebrae", "Preserved Vertebrae", "bone", true, "rare->desecrated", {
+      minModLevelFloor: CRAFT_VERSION_RULES.currencyMinModLevelFloors.bone.preserved,
+    }),
     ...Object.values(CRAFT_VERSION_RULES.disabledLegacyCurrencies)
       .filter((entry) => entry.removedInPatch.startsWith("removed_"))
       .map((entry) =>

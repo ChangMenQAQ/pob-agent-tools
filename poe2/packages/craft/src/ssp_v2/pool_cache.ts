@@ -6,13 +6,20 @@
  */
 
 import type { ModPoolEngine } from "../pool/engine.js";
-import { exactThreeChoiceUnveilProb, filterPoolWithFamilyExemption } from "../pool/outcomes.js";
+import {
+  exactBossOmenUnveilProb,
+  exactThreeChoiceUnveilProb,
+  filterPoolWithFamilyExemption,
+} from "../pool/outcomes.js";
 import { lowestConfidence } from "../rules/state_helpers.js";
 import type { BaseItemEntry, LeverEntry, ModEntry, WeightConfidence } from "../types.js";
 import type { CompiledJackpotPool } from "./jackpot_whitelist.js";
 import type { OrderBookPriceModel } from "./orderbook_prices.js";
-import { encodeV2State, HEAVY_PAD_WEIGHT_THRESHOLD } from "./state_codec.js";
-import type { ResolvedGoalSet, SspV2Rarity, SspV2State, WhittleSafetyCode } from "./types.js";
+import { buildAddTransitions, mergeTransitions, type V2AddProbs } from "./pool_transitions.js";
+import { HEAVY_PAD_WEIGHT_THRESHOLD } from "./state_codec.js";
+import type { ResolvedGoalSet } from "./types.js";
+
+export { buildAddTransitions, mergeTransitions, type V2AddProbs };
 
 const JAWBONE_SLUGS: ReadonlySet<string> = new Set([
   "Claws",
@@ -45,29 +52,30 @@ const RIB_PREFIXES: readonly string[] = [
   "Foci",
 ];
 
+const JEWEL_SLUGS: ReadonlySet<string> = new Set(["Ruby", "Emerald", "Sapphire", "Diamond"]);
+
+const BOSS_TAG_TO_OMEN: Readonly<Record<string, string>> = {
+  amanamu: "Omen of the Liege",
+  kurgal: "Omen of the Blackblooded",
+  ulaman: "Omen of the Sovereign",
+};
+
+export interface RelevantBossOmen {
+  readonly bossTag: string;
+  readonly omenName: string;
+  readonly targetIndices: readonly number[];
+  readonly hasPrefixTarget: boolean;
+  readonly hasSuffixTarget: boolean;
+}
+
 export function boneFamilyForBaseSlug(slug: string): string | null {
   if (slug === "Amulets" || slug === "Rings" || slug === "Belts") return "Collarbone";
+  if (JEWEL_SLUGS.has(slug)) return "Cranium";
+  if (slug.startsWith("Waystones")) return "Vertebrae";
   for (const pref of RIB_PREFIXES) {
     if (slug.startsWith(pref)) return "Rib";
   }
   return JAWBONE_SLUGS.has(slug) ? "Jawbone" : null;
-}
-
-export interface V2AddProbs {
-  readonly hitProbs: ReadonlyMap<number, number>;
-  readonly missPrefLowLvl: number;
-  readonly missPrefEqLvl: number;
-  readonly missPrefHighLvl: number;
-  readonly missSuffLowLvl: number;
-  readonly missSuffEqLvl: number;
-  readonly missSuffHighLvl: number;
-  readonly heavyMissFrac: number;
-  readonly heavyMissPrefFrac: number;
-  readonly heavyMissSuffFrac: number;
-  readonly jackpotProb: number;
-  readonly jackpotAvgResaleEx: number;
-  readonly jackpotOutcomes: ReadonlyArray<readonly [number, number]>;
-  readonly confidence: WeightConfidence;
 }
 
 export class V2PoolCache {
@@ -79,6 +87,7 @@ export class V2PoolCache {
   readonly jackpot: CompiledJackpotPool;
   readonly matchingEssences = new Map<number, LeverEntry[]>();
   readonly matchingPerfEssences = new Map<number, LeverEntry[]>();
+  readonly relevantBossOmens: readonly RelevantBossOmen[];
   readonly minTargetReqLevel: number;
   readonly targetMinReqLevelByIdx: readonly number[];
   readonly modWeightsById: ReadonlyMap<string, number>;
@@ -136,6 +145,30 @@ export class V2PoolCache {
     }
     this.targetMinReqLevelByIdx = perTargetMin;
     this.minTargetReqLevel = minTargetLvl;
+
+    const bossMap = new Map<string, { readonly indices: number[]; hasP: boolean; hasS: boolean }>();
+    for (let i = 0; i < goalSet.allTargets.length; i += 1) {
+      const t = goalSet.allTargets[i];
+      if (t === undefined) continue;
+      for (const m of t.matchingEntries) {
+        if (m.sourcePool !== "desecrated" || m.bossTag === null || m.requiredLevel > ilvl) {
+          continue;
+        }
+        if (BOSS_TAG_TO_OMEN[m.bossTag] === undefined) continue;
+        const cur = bossMap.get(m.bossTag) ?? { indices: [], hasP: false, hasS: false };
+        if (!cur.indices.includes(i)) cur.indices.push(i);
+        if (m.affixSide === "prefix") cur.hasP = true;
+        else if (m.affixSide === "suffix") cur.hasS = true;
+        bossMap.set(m.bossTag, cur);
+      }
+    }
+    this.relevantBossOmens = [...bossMap.entries()].map(([bossTag, info]) => ({
+      bossTag,
+      omenName: BOSS_TAG_TO_OMEN[bossTag] ?? "",
+      targetIndices: info.indices,
+      hasPrefixTarget: info.hasP,
+      hasSuffixTarget: info.hasS,
+    }));
 
     const slug = base.poe2dbSlug;
     for (const lv of engine.listLevers(undefined, true)) {
@@ -344,8 +377,9 @@ export class V2PoolCache {
     floor: number,
     hitMask: number,
     echoes: boolean,
+    bossTag: string | null = null,
   ): V2AddProbs {
-    const key = `${openP ? 1 : 0}:${openS ? 1 : 0}:${floor}:${hitMask}:${echoes ? 1 : 0}`;
+    const key = `${openP ? 1 : 0}:${openS ? 1 : 0}:${floor}:${hitMask}:${echoes ? 1 : 0}:${bossTag ?? ""}`;
     const cached = this.desecrateCache.get(key);
     if (cached !== undefined) return cached;
 
@@ -358,6 +392,7 @@ export class V2PoolCache {
     }
 
     const elig: Array<readonly [ModEntry, number]> = [];
+    const bossElig: Array<readonly [ModEntry, number]> = [];
     for (const pool of [this.normalPool, this.desecratedPool]) {
       const pre: ModEntry[] = [];
       for (const m of pool) {
@@ -369,6 +404,9 @@ export class V2PoolCache {
       }
       for (const m of filterPoolWithFamilyExemption(pre, this.ilvl, floor)) {
         elig.push([m, m.weight]);
+        if (bossTag !== null && m.sourcePool === "desecrated" && m.bossTag === bossTag) {
+          bossElig.push([m, 1000]);
+        }
       }
     }
 
@@ -377,7 +415,7 @@ export class V2PoolCache {
       totW += w;
     }
 
-    if (totW <= 0) {
+    if (totW <= 0 || (bossTag !== null && bossElig.length === 0)) {
       const emptyRes: V2AddProbs = {
         hitProbs: new Map<number, number>(),
         missPrefLowLvl: 0,
@@ -410,7 +448,10 @@ export class V2PoolCache {
       const t = this.goalSet.allTargets[i];
       if (t === undefined) continue;
       for (const id of t.matchingModIds) cumIds.add(id);
-      const cumProb = exactThreeChoiceUnveilProb(elig, cumIds);
+      const cumProb =
+        bossTag !== null
+          ? exactBossOmenUnveilProb(bossElig, elig, cumIds)
+          : exactThreeChoiceUnveilProb(elig, cumIds);
       const delta = Math.max(0, cumProb - prevCumProb);
       if (delta > 1e-12) {
         rawPicks.push([i, delta]);
@@ -448,6 +489,13 @@ export class V2PoolCache {
       }
     }
     const ntScale = nonTargetTotW > 0 ? rem / nonTargetTotW : 0;
+    const conf: WeightConfidence =
+      bossTag !== null &&
+      bossElig.length === 1 &&
+      bossElig[0] !== undefined &&
+      cumIds.has(bossElig[0][0].modId)
+        ? "exact_deterministic"
+        : "empirical_estimate";
     const res: V2AddProbs = {
       hitProbs,
       missPrefLowLvl: ntPLow * ntScale,
@@ -462,122 +510,9 @@ export class V2PoolCache {
       jackpotProb: 0,
       jackpotAvgResaleEx: 0,
       jackpotOutcomes: [],
-      confidence: "empirical_estimate",
+      confidence: conf,
     };
     this.desecrateCache.set(key, res);
     return res;
   }
-}
-
-export function mergeTransitions(
-  items: ReadonlyArray<readonly [SspV2State, number]>,
-): Array<readonly [SspV2State, number]> {
-  const acc = new Map<number, { st: SspV2State; p: number }>();
-  let tot = 0;
-  for (const [st, p] of items) {
-    if (p <= 1e-12) continue;
-    const code = encodeV2State(st);
-    const prev = acc.get(code);
-    if (prev !== undefined) prev.p += p;
-    else acc.set(code, { st, p });
-    tot += p;
-  }
-  if (tot <= 0) return [];
-  const inv = Math.abs(tot - 1.0) <= 1e-9 ? 1.0 : 1.0 / tot;
-  return [...acc.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => [v.st, v.p * inv]);
-}
-
-function combineWhittleWithNewJunk(
-  cur: WhittleSafetyCode,
-  rel: "low" | "eq" | "high",
-): WhittleSafetyCode {
-  if (rel === "low") return 1;
-  if (cur === 1) return 1;
-  if (rel === "eq") return 2;
-  if (cur === 2) return 2;
-  return 3;
-}
-
-function minTargetReqLevel(goalSet: ResolvedGoalSet, idx: number): number {
-  const entries = goalSet.allTargets[idx]?.matchingEntries ?? [];
-  let minLvl = 100;
-  for (const m of entries) {
-    if (m.requiredLevel > 0 && m.requiredLevel < minLvl) minLvl = m.requiredLevel;
-  }
-  return minLvl;
-}
-
-export function buildAddTransitions(
-  st: SspV2State,
-  freshState: SspV2State,
-  goalSet: ResolvedGoalSet,
-  probs: V2AddProbs,
-  opts?: { readonly nextRarity?: SspV2Rarity; readonly setDesecrated?: boolean },
-): Array<readonly [SspV2State, number]> {
-  const rar = opts?.nextRarity ?? st.rarity;
-  const des = opts?.setDesecrated === true ? true : st.hasDesecrated;
-  const dist: Array<readonly [SspV2State, number]> = [];
-
-  const pushMiss = (isPref: boolean, rel: "low" | "eq" | "high", p: number): void => {
-    if (p <= 1e-12) return;
-    const nextW = combineWhittleWithNewJunk(st.whittleState, rel);
-    const sideHeavyFrac = isPref ? probs.heavyMissPrefFrac : probs.heavyMissSuffFrac;
-    const baseNext = {
-      ...st,
-      rarity: rar,
-      nPref: st.nPref + (isPref ? 1 : 0),
-      nSuff: st.nSuff + (isPref ? 0 : 1),
-      whittleState: nextW,
-      hasDesecrated: des,
-    };
-    if (st.heavyPad || sideHeavyFrac <= 1e-9 || sideHeavyFrac >= 1 - 1e-9) {
-      dist.push([{ ...baseNext, heavyPad: st.heavyPad || sideHeavyFrac >= 1 - 1e-9 }, p]);
-    } else {
-      dist.push([{ ...baseNext, heavyPad: true }, p * sideHeavyFrac]);
-      dist.push([{ ...baseNext, heavyPad: false }, p * (1 - sideHeavyFrac)]);
-    }
-  };
-
-  let curHeldMinLvl = 100;
-  for (let h = 0; h < goalSet.allTargets.length; h += 1) {
-    if ((st.hitMask & (1 << h)) !== 0) {
-      const lvl = minTargetReqLevel(goalSet, h);
-      if (lvl < curHeldMinLvl) curHeldMinLvl = lvl;
-    }
-  }
-
-  for (const [idx, p] of probs.hitProbs.entries()) {
-    const isP = goalSet.allTargets[idx]?.affixSide === "prefix";
-    const newTargetLvl = minTargetReqLevel(goalSet, idx);
-    // Conservatively drop Whittle safety guarantee if the newly landed target can sit below
-    // previously held targets (so it might now be the lowest-level affix on the item).
-    const nextW: WhittleSafetyCode =
-      (st.whittleState === 1 || st.whittleState === 2) &&
-      (st.hitMask === 0 || newTargetLvl < curHeldMinLvl)
-        ? 3
-        : st.whittleState;
-    dist.push([
-      {
-        ...st,
-        rarity: rar,
-        hitMask: st.hitMask | (1 << idx),
-        nPref: st.nPref + (isP ? 1 : 0),
-        nSuff: st.nSuff + (isP ? 0 : 1),
-        whittleState: nextW,
-        hasDesecrated: des,
-      },
-      p,
-    ]);
-  }
-
-  pushMiss(true, "low", probs.missPrefLowLvl);
-  pushMiss(true, "eq", probs.missPrefEqLvl);
-  pushMiss(true, "high", probs.missPrefHighLvl);
-  pushMiss(false, "low", probs.missSuffLowLvl);
-  pushMiss(false, "eq", probs.missSuffEqLvl);
-  pushMiss(false, "high", probs.missSuffHighLvl);
-  if (probs.jackpotProb > 1e-12) {
-    dist.push([freshState, probs.jackpotProb]);
-  }
-  return mergeTransitions(dist);
 }

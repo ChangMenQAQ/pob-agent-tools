@@ -51,6 +51,61 @@
       "weight": 1000,
       "confidence": "empirical_tablet",
       "note": "Baseline Precursor Tablet weight anchor; override individual rare tablet mods here as rolling samples accrue."
+    },
+    "Rings:CastSpeedJewellery1": {
+      "weight": 1000,
+      "confidence": "empirical_estimate",
+      "note": "Verified against Craft of Exile PoE2 0.5.5.5 emulator (poe2db dump carries drop_chance=1 placeholder)."
+    },
+    "Rings:CastSpeedJewellery2": {
+      "weight": 1000,
+      "confidence": "empirical_estimate",
+      "note": "Verified against Craft of Exile PoE2 0.5.5.5 emulator (poe2db dump carries drop_chance=1 placeholder)."
+    },
+    "Rings:CastSpeedJewellery3": {
+      "weight": 1000,
+      "confidence": "empirical_estimate",
+      "note": "Verified against Craft of Exile PoE2 0.5.5.5 emulator (poe2db dump carries drop_chance=1 placeholder)."
+    },
+    "Rings:CastSpeedJewellery4": {
+      "weight": 1000,
+      "confidence": "empirical_estimate",
+      "note": "Verified against Craft of Exile PoE2 0.5.5.5 emulator (poe2db dump carries drop_chance=1 placeholder)."
+    },
+    "Rings:CastSpeedJewellery5": {
+      "weight": 1000,
+      "confidence": "empirical_estimate",
+      "note": "Verified against Craft of Exile PoE2 0.5.5.5 emulator (poe2db dump carries drop_chance=1 placeholder)."
+    },
+    "Amulets:CastSpeedJewellery1": {
+      "weight": 1000,
+      "confidence": "empirical_estimate",
+      "note": "Verified against Craft of Exile PoE2 0.5.5.5 emulator (poe2db dump carries drop_chance=1 placeholder)."
+    },
+    "Amulets:CastSpeedJewellery2": {
+      "weight": 1000,
+      "confidence": "empirical_estimate",
+      "note": "Verified against Craft of Exile PoE2 0.5.5.5 emulator (poe2db dump carries drop_chance=1 placeholder)."
+    },
+    "Amulets:CastSpeedJewellery3": {
+      "weight": 1000,
+      "confidence": "empirical_estimate",
+      "note": "Verified against Craft of Exile PoE2 0.5.5.5 emulator (poe2db dump carries drop_chance=1 placeholder)."
+    },
+    "Amulets:CastSpeedJewellery4": {
+      "weight": 1000,
+      "confidence": "empirical_estimate",
+      "note": "Verified against Craft of Exile PoE2 0.5.5.5 emulator (poe2db dump carries drop_chance=1 placeholder)."
+    },
+    "Amulets:CastSpeedJewellery5": {
+      "weight": 1000,
+      "confidence": "empirical_estimate",
+      "note": "Verified against Craft of Exile PoE2 0.5.5.5 emulator (poe2db dump carries drop_chance=1 placeholder)."
+    },
+    "Amulets:CastSpeedJewellery6": {
+      "weight": 1000,
+      "confidence": "empirical_estimate",
+      "note": "Verified against Craft of Exile PoE2 0.5.5.5 emulator (poe2db dump carries drop_chance=1 placeholder)."
     }
   }
 }

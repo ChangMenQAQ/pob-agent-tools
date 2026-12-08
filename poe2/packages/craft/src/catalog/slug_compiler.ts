@@ -262,7 +262,7 @@ export function compileSlugMods(
           confidence = "empirical_estimate";
         } else if (hasMeasured) {
           weight = rawW;
-          confidence = "verified_community";
+          confidence = rawW <= 1 ? "unmeasured" : "verified_community";
         } else {
           weight = rawW > 1 ? rawW : unmeasuredDefaultW;
           confidence = "unmeasured";
