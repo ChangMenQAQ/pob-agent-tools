@@ -1,5 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-only
 export {
+  COOKBOOK_DIAGNOSE_NOTES_CAP,
+  COOKBOOK_GATE_QUESTION_MAX_CHARS,
+  COOKBOOK_SLUG_RE,
+  COOKBOOK_SUMMARY_MAX_CHARS,
+  COOKBOOK_SUMMARY_ZH_MAX_CHARS,
+  type CookbookArchivedEntry,
+  type CookbookCategory,
+  type CookbookCompoundTrigger,
+  type CookbookEntryFrontmatter,
+  CookbookEntryFrontmatterSchema,
+  type CookbookEvidenceTier,
+  type CookbookRuntimeBundle,
+  CookbookRuntimeBundleSchema,
+  type CookbookRuntimeEntry,
+  type CookbookSeverity,
+  type CookbookSource,
+  type CookbookTriggers,
+  type DiagnoseCookbookNote,
+  DiagnoseCookbookNoteSchema,
+} from "./cookbook.js";
+export {
   type AffixSide,
   AffixSideSchema,
   type BasePoolInspection,

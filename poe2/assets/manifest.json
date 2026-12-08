@@ -5,8 +5,8 @@
   "assetRoot": "assets",
   "counts": {
     "lua": 22,
-    "data": 11,
-    "total": 33
+    "data": 12,
+    "total": 34
   },
   "requiredRuntimeEntries": {
     "lua": [
@@ -14,6 +14,7 @@
     ],
     "data": [
       "data/mechanics_facts.json",
+      "data/mechanics_cookbook.json.gz",
       "data/modsview_weights.json.gz",
       "data/poe2_en_bases.json.gz",
       "data/poe2_craft_l10n.json.gz",
@@ -97,8 +98,8 @@
     },
     {
       "file": "lua/red_text_probe.lua",
-      "bytes": 18216,
-      "sha256": "2e6ec626b933be1670cbb1c491bc82a0c91007e25f782ae4e54ceac8f047ea92"
+      "bytes": 19806,
+      "sha256": "1d8f23040e5f451d13aa70167a9242256b38f495c8c5475f6de4188d5471b537"
     },
     {
       "file": "lua/trade_kernel.lua",
@@ -149,6 +150,11 @@
       "file": "data/han_fold.json",
       "bytes": 45094,
       "sha256": "aa2c3995b818811d5db3830de9d4fea3b505422423af378ba3c75835a5ed2823"
+    },
+    {
+      "file": "data/mechanics_cookbook.json.gz",
+      "bytes": 1999,
+      "sha256": "38d9f5a71d89f179e615f7607fb367e3b2635f14559c259532d3172e9503e4e1"
     },
     {
       "file": "data/mechanics_facts.json",
