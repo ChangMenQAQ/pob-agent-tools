@@ -187,7 +187,7 @@ export function appendRareExaltAndDesecrate(
   }
 }
 
-function splitDesecratedJunkRemoval(
+export function splitDesecratedJunkRemoval(
   st: SspV2State,
   removedSide: AffixSide,
   junkOnRemovedSide: number,
@@ -235,23 +235,9 @@ export function appendRareWhittleAndAnnul(
           : "废词与目标词最低等级平局，削切存在 50% 误伤风险",
       ],
     ];
-    if (junkP > 0 && junkS > 0) {
-      // Both omens on one Chaos Orb is verified (CoE 0.5.5.5 `OmenOnChaosLowestLevelMod` +
-      // `OmenOnChaosPrefix`/`Suffix` are not mutually exclusive): the removal narrows to the
-      // lowest required-level affix of that side, so the side choice is deterministic here.
-      whittleConfigs.push([
-        ["Omen of Whittling", "Omen of Sinistral Erasure"],
-        1.0,
-        0.0,
-        "削切 + 左抹消预兆：按同侧最低需求等级锁定剔除前缀废词",
-      ]);
-      whittleConfigs.push([
-        ["Omen of Whittling", "Omen of Dextral Erasure"],
-        0.0,
-        1.0,
-        "削切 + 右抹消预兆：按同侧最低需求等级锁定剔除后缀废词",
-      ]);
-    }
+    // Only the global `Omen of Whittling` lives here. `Whittling + Sinistral/Dextral Erasure`
+    // is owned by `appendPerSideWhittleActions`, which alone can prove a side is safe via
+    // `sideWhittleMask`; the global whittleState only proves `min(all junk) < min(all targets)`.
     for (const [omens, pJp, pJs, note] of whittleConfigs) {
       for (const [lname, floor] of CHAOS_ORB_FLOORS) {
         const dist: Array<readonly [SspV2State, number]> = [];
@@ -270,6 +256,9 @@ export function appendRareWhittleAndAnnul(
             nPref: st.nPref - (remP ? 1 : 0),
             nSuff: st.nSuff - (remP ? 0 : 1),
             whittleState: nextWhittle,
+            // The removed side may still hold junk, but no longer a proven-safe lowest one: keep
+            // the mask honest so the solver cannot chain "free" per-side whittles.
+            sideWhittleMask: (st.sideWhittleMask ?? 0) & ~(remP ? 1 : 2),
             heavyPad: junkTot - 1 > 0 ? st.heavyPad : false,
           };
           const subBranches = splitDesecratedJunkRemoval(

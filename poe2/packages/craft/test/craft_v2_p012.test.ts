@@ -17,7 +17,10 @@ import {
   resolveGoalSet,
   verifyCraftPlaybook,
 } from "../src/index.js";
-import { synthesizeHyperedgeActions } from "../src/ssp_v2/hypergraph_actions.js";
+import {
+  type HyperedgeAction,
+  synthesizeHyperedgeActions,
+} from "../src/ssp_v2/hypergraph_actions.js";
 import { compileJackpotPoolForBase } from "../src/ssp_v2/jackpot_whitelist.js";
 import { OrderBookPriceModel } from "../src/ssp_v2/orderbook_prices.js";
 import { V2PoolCache } from "../src/ssp_v2/pool_cache.js";
@@ -157,7 +160,7 @@ describe("PoE2 Craft v2 P0+P1+P2 hardening", () => {
     );
   });
 
-  it("P0: per-side Whittling + Erasure edges exist (strictly-lower only) and are 6 per state", () => {
+  it("P0: one owner for Whittling+Erasure, gated by sideWhittleMask, never double-counted", () => {
     const ring = engine.resolveBase("Amethyst Ring");
     const goal = resolveGoalSet(engine, ring.poe2dbSlug, 82, {
       mustHave: ["T1 maximum Mana", "T1 Cast Speed"],
@@ -166,49 +169,88 @@ describe("PoE2 Craft v2 P0+P1+P2 hardening", () => {
     const jpPool = compileJackpotPoolForBase(null, false, ring.poe2dbSlug, [], goal.allTargets);
     const cache = new V2PoolCache(engine, ring, 82, goal, priceModel, jpPool);
     const fresh = createFreshV2State();
-    const whittleErasure = (acts: readonly { omens: readonly string[] }[]) =>
-      acts.filter(
-        (a) => a.omens.includes("Omen of Whittling") && a.omens.some((o) => o.includes("Erasure")),
-      );
-
-    // 3P/3S with whittleState=1 and both side bits set: 3 chaos tiers x 2 sides = 6 per-side edges,
-    // plus `appendRareWhittleAndAnnul`'s own jackpot-aware pair (6 more) because the global whittle
-    // is still safe. CoE live 0.5.5.5 `poe2_chaos()` consumes both omens on one Chaos Orb.
-    const wideSt: SspV2State = {
-      rarity: "RARE",
-      hitMask: 0b0111,
-      nPref: 3,
-      nSuff: 3,
-      whittleState: 1,
-      sideWhittleMask: 0b11,
-      heavyPad: false,
-      hasCrafted: false,
-      hasAbyssMark: false,
-      hasDesecrated: false,
-      desecratedJunkSide: null,
-      fracturedTargetIdx: -1,
-    };
-    const sideWhittles = whittleErasure(
-      synthesizeHyperedgeActions(wideSt, fresh, cache, 5, DEFAULT_V2_GATE_CONFIG).actions,
-    );
-    assert.equal(sideWhittles.length, 12, "6 per-side + 6 global Whittling+Erasure edges");
-    assert.ok(sideWhittles.some((a) => a.omens.includes("Omen of Sinistral Erasure")));
-    assert.ok(sideWhittles.some((a) => a.omens.includes("Omen of Dextral Erasure")));
-
-    const perSideOnly = whittleErasure(
+    const actsFor = (over: Partial<SspV2State>) =>
       synthesizeHyperedgeActions(
-        { ...wideSt, whittleState: 3 },
+        {
+          rarity: "RARE",
+          hitMask: 0b0111,
+          nPref: 3,
+          nSuff: 3,
+          whittleState: 1,
+          sideWhittleMask: 0,
+          heavyPad: false,
+          hasCrafted: false,
+          hasAbyssMark: false,
+          hasDesecrated: false,
+          desecratedJunkSide: null,
+          fracturedTargetIdx: -1,
+          ...over,
+        },
         fresh,
         cache,
         5,
         DEFAULT_V2_GATE_CONFIG,
-      ).actions,
-    );
-    assert.equal(perSideOnly.length, 6, "exactly 6 per-side edges when global whittle is unsafe");
+      ).actions;
+    const whittleErasure = (acts: readonly HyperedgeAction[]) =>
+      acts.filter(
+        (a) => a.omens.includes("Omen of Whittling") && a.omens.some((o) => o.includes("Erasure")),
+      );
+    const plainWhittle = (acts: readonly HyperedgeAction[]) =>
+      acts.filter(
+        (a) => a.omens.includes("Omen of Whittling") && !a.omens.some((o) => o.includes("Erasure")),
+      );
+    const uniqueKeys = (acts: readonly HyperedgeAction[]) =>
+      new Set(acts.map((a) => `${a.leverName}|${a.omens.join("+")}`)).size;
 
-    // Tie negative sample: the bit is only set for junk STRICTLY below that side's targets.
-    // `IncreasedMana5` (lvl 33) targeted while a lvl-33 prefix is junk is a tie -> no safe bit, and
-    // the only Whittling+Erasure edges may be the risk-flagged (tie) ones.
+    // Both side bits: 3 chaos tiers x 2 sides, and no duplicate (lever, omens) pair because
+    // `appendRareWhittleAndAnnul` now only emits the global Whittling omen.
+    const both = whittleErasure(actsFor({ sideWhittleMask: 0b11 }));
+    assert.equal(both.length, 6);
+    assert.equal(uniqueKeys(both), 6, "no duplicated (lever, omens) Whittling+Erasure action");
+    assert.equal(plainWhittle(actsFor({ sideWhittleMask: 0b11 })).length, 3);
+
+    // Only the prefix side is proven safe: Dextral must never appear (it would be 100% brick).
+    const left = whittleErasure(actsFor({ sideWhittleMask: 0b01 }));
+    assert.equal(left.length, 3);
+    assert.ok(left.every((a) => a.omens.includes("Omen of Sinistral Erasure")));
+    assert.equal(
+      left.some((a) => a.omens.includes("Omen of Dextral Erasure")),
+      false,
+      "an unsafe suffix side must not get a Dextral Erasure edge",
+    );
+
+    // Mirror: only the suffix side is proven safe.
+    const right = whittleErasure(actsFor({ sideWhittleMask: 0b10 }));
+    assert.equal(right.length, 3);
+    assert.ok(right.every((a) => a.omens.includes("Omen of Dextral Erasure")));
+    assert.equal(
+      right.some((a) => a.omens.includes("Omen of Sinistral Erasure")),
+      false,
+    );
+
+    // A global tie proves nothing per side, so only the risk-flagged global whittle remains.
+    const tie = actsFor({ whittleState: 2, sideWhittleMask: 0 });
+    assert.equal(whittleErasure(tie).length, 0);
+    const tiePlain = plainWhittle(tie);
+    assert.equal(tiePlain.length, 3);
+    assert.ok(tiePlain.every((a) => a.whittleTieRisk));
+
+    // Global whittle unsafe but both sides proven safe: still 6, still unique.
+    const unsafeGlobal = whittleErasure(actsFor({ whittleState: 3, sideWhittleMask: 0b11 }));
+    assert.equal(unsafeGlobal.length, 6);
+    assert.equal(uniqueKeys(unsafeGlobal), 6);
+  });
+
+  it("P0: sideWhittleMask is only set for junk strictly below that side's targets", () => {
+    const ring = engine.resolveBase("Amethyst Ring");
+    const goal = resolveGoalSet(engine, ring.poe2dbSlug, 82, {
+      mustHave: ["T1 maximum Mana", "T1 Cast Speed"],
+    }).resolved;
+    const priceModel = new OrderBookPriceModel(pb, null);
+    const jpPool = compileJackpotPoolForBase(null, false, ring.poe2dbSlug, [], goal.allTargets);
+    const cache = new V2PoolCache(engine, ring, 82, goal, priceModel, jpPool);
+
+    // `IncreasedMana5` (lvl 33) targeted while a lvl-33 prefix is junk is a tie -> no safe bit.
     const manaT5 = engine.getModTiers("Rings", "normal").find((m) => m.modId === "IncreasedMana5");
     const lifeT2 = engine.getModTiers("Rings", "normal").find((m) => m.modId === "IncreasedLife2");
     const firePctT3 = engine
@@ -218,7 +260,6 @@ describe("PoE2 Craft v2 P0+P1+P2 hardening", () => {
     assert.equal(firePctT3.requiredLevel, manaT5.requiredLevel, "tie fixture must share a level");
     assert.ok(lifeT2.requiredLevel < manaT5.requiredLevel, "strict fixture must sit below");
 
-    // Target by mod id so the resolved ladder level is exactly IncreasedMana5's (lvl 33).
     const tieGoal = resolveGoalSet(engine, "Rings", 82, { mustHave: ["IncreasedMana5"] }).resolved;
     const tieState = craftingStateToV2State(
       createCraftingState(ring, 82, {
@@ -229,17 +270,7 @@ describe("PoE2 Craft v2 P0+P1+P2 hardening", () => {
       cache.modWeightsById,
     );
     assert.equal(tieState.whittleState, 2);
-    assert.equal(
-      tieState.sideWhittleMask ?? 0,
-      0,
-      "an equal-level prefix junk/target pair must not set the safe per-side whittle bit",
-    );
-    assert.ok(
-      whittleErasure(
-        synthesizeHyperedgeActions(tieState, fresh, cache, 5, DEFAULT_V2_GATE_CONFIG).actions,
-      ).every((a) => "whittleTieRisk" in a && a.whittleTieRisk === true),
-      "on a tie only the risk-flagged whittle edges may exist, never a 100% safe per-side edge",
-    );
+    assert.equal(tieState.sideWhittleMask ?? 0, 0, "a tie must not set the safe per-side bit");
 
     // Strictly-lower positive control: junk (lvl 6) below the lvl-33 target sets the bit.
     const strictState = craftingStateToV2State(

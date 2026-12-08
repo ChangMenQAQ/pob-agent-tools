@@ -425,8 +425,10 @@ export function computeNextStepOutcomes(
     totW = grouped.totalWeight;
     conf = elig.length > 0 ? lowestConfidence(elig.map(([m]) => m.weightConfidence)) : "unmeasured";
     // Consumed catalyst quality rides on an unpublished weight scalar, so those odds can never
-    // claim a verified weight source.
-    if (parsed.hasCatalyst) conf = lowestConfidence([conf, "empirical_estimate"]);
+    // claim a verified weight source; a quality-0 item boosts nothing, so the omen alone must not
+    // downgrade the report.
+    if (parsed.hasCatalyst && state.quality > 0)
+      conf = lowestConfidence([conf, "empirical_estimate"]);
   }
 
   let probSum = 0;

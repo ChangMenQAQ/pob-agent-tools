@@ -92,9 +92,14 @@ export function buildAddTransitions(
   const pushMiss = (isPref: boolean, rel: "low" | "eq" | "high", p: number): void => {
     if (p <= 1e-12) return;
     const nextW = combineWhittleWithNewJunk(st.whittleState, rel);
+    // `sideWhittleMask` now survives every branch that still holds junk. A bit is only *added*
+    // for a freshly landed junk while the global whittle is unsafe (nextW >= 2): once nextW === 1
+    // the plain `Omen of Whittling` edge already removes that same lowest junk, so the extra bit
+    // would duplicate it and multiply the state space (it pushed the Soaring Spear graph past the
+    // 8k forward cap and lost a cheaper route).
     const keepSideW =
-      rar === "RARE" && st.hitMask !== 0 && (nextW === 2 || nextW === 3)
-        ? rel === "low"
+      rar === "RARE" && st.hitMask !== 0 && nextW !== 0
+        ? rel === "low" && nextW !== 1
           ? curSideW | (isPref ? 1 : 2)
           : curSideW
         : 0;

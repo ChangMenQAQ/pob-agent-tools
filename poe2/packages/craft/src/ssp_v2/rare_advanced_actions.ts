@@ -28,6 +28,7 @@ import {
   mergeTransitions,
   type V2PoolCache,
 } from "./pool_cache.js";
+import { splitDesecratedJunkRemoval } from "./rare_actions.js";
 import { countJunkSides, encodeV2State } from "./state_codec.js";
 import type { SspV2State } from "./types.js";
 
@@ -322,7 +323,7 @@ export function appendPerSideWhittleActions(
       ? ([[false, "Omen of Dextral Erasure", junkS]] as const)
       : []),
   ];
-  for (const [remP, erasureOmen] of configs) {
+  for (const [remP, erasureOmen, sideJunk] of configs) {
     const nextJunk = junkTot - 1;
     const sub: SspV2State = {
       ...st,
@@ -333,16 +334,47 @@ export function appendPerSideWhittleActions(
       heavyPad: nextJunk > 0 ? st.heavyPad : false,
     };
     for (const [lname, floor] of CHAOS_ORB_FLOORS) {
-      const probs = cache.normalAddProbs(
-        sub.nPref < base.maxPrefixes,
-        sub.nSuff < base.maxSuffixes,
-        floor,
-        sub.hitMask,
-        sub.heavyPad,
+      const dist: Array<readonly [SspV2State, number]> = [];
+      let conf: WeightConfidence = "verified_community";
+      let jpProb = 0;
+      let jpResaleW = 0;
+      const jpByResale = new Map<number, number>();
+      // Same desecrated-junk split and jackpot accounting as `appendRareWhittleAndAnnul`.
+      for (const [branch, branchW] of splitDesecratedJunkRemoval(
+        st,
+        remP ? "prefix" : "suffix",
+        sideJunk,
+        sub,
+        1.0,
+      )) {
+        const probs = cache.normalAddProbs(
+          branch.nPref < base.maxPrefixes,
+          branch.nSuff < base.maxSuffixes,
+          floor,
+          branch.hitMask,
+          branch.heavyPad,
+        );
+        conf = probs.confidence;
+        for (const [ns, p] of buildAddTransitions(branch, freshState, goalSet, probs)) {
+          dist.push([ns, branchW * p]);
+        }
+        if (probs.jackpotProb > 0) {
+          jpProb += branchW * probs.jackpotProb;
+          jpResaleW += branchW * probs.jackpotProb * probs.jackpotAvgResaleEx;
+          for (const [jpP, resale] of probs.jackpotOutcomes) {
+            jpByResale.set(resale, (jpByResale.get(resale) ?? 0) + branchW * jpP);
+          }
+        }
+      }
+      const jpOutcomes: Array<readonly [number, number]> = [...jpByResale.entries()].map(
+        ([resale, p]) => [p, resale] as const,
       );
-      const trans = buildAddTransitions(sub, freshState, goalSet, probs);
-      pushLever(lname, ["Omen of Whittling", erasureOmen], trans, probs.confidence, {
-        note: `分侧削切（Whittling + ${erasureOmen}）：按同侧最低需求等级定点剔除${remP ? "前缀" : "后缀"}废词，跨侧保护对侧低级毕业词（平级等概率，由 whittleState=2 路径建模）`,
+      pushLever(lname, ["Omen of Whittling", erasureOmen], mergeTransitions(dist), conf, {
+        replacementReturnProb: jpProb,
+        jackpotProb: jpProb,
+        jackpotResaleEx: jpProb > 0 ? jpResaleW / jpProb : 0,
+        jackpotOutcomes: jpOutcomes,
+        note: `分侧削切（Whittling + ${erasureOmen}）：按同侧最低需求等级定点剔除${remP ? "前缀" : "后缀"}废词，跨侧保护对侧低级毕业词（平级不置安全位，不给该侧边）`,
       });
     }
   }
